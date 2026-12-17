@@ -5,6 +5,7 @@ from struct import pack, unpack
 import hmac
 import os
 import plistlib
+import select
 import socket
 import subprocess
 import sys
@@ -43,6 +44,13 @@ def receive_report(sock, master):
     _, auth = protect(master, 3, 0, 0, b"")
     assert hmac.compare_digest(hmac.digest(auth, packet[:-10], sha1)[:10], packet[-10:])
     return addr
+
+
+def send_report(sock, peer, master, index):
+    # An empty receiver report keeps the track alive without adding decoded frames.
+    _, auth = protect(master, 3, 0, 0, b"")
+    report = pack(">III", 0x80c90001, 0x14253647, 0x80000000 | index)
+    sock.sendto(report + hmac.digest(auth, report, sha1)[:10], peer)
 
 
 def picture(avc):
@@ -200,9 +208,15 @@ def exercise(conn, mode, displayed=None):
         expect_pli()
         for index, unit in enumerate(picture(pt == 123)):
             send(video, video_peer, key, pt, 65540 + index, unit, index == 2, timestamp=50400)
-        # Outlive the client checks, including multiple WebView2 launches after bad packets.
-        conn.settimeout(22 if mode in ("media_recover", "media_audio_limit") else 10)
-        assert not rfb.recv(1)
+        # Keep both tracks active during a cold launch and decoder restarts. The
+        # audio inactivity error at 12 s must not masquerade as retry exhaustion.
+        for index in range(13):
+            if select.select([conn], [], [], 5)[0]:
+                assert not rfb.recv(1)
+                return
+            send_report(audio, audio_peer, offer[82:128], index)
+            send_report(video, video_peer, key, index)
+        raise AssertionError(f"{mode}: client still connected after 65 s")
 
 
 if __name__ == "__main__":

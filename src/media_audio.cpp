@@ -109,7 +109,7 @@ struct RemoteAudio::Impl {
             ++owner.audioFrames;
         });
         while (!stop) {
-            if (decoder.failed() || ((!decoder.ready() || inFlight) && GetTickCount64() - last > 8000))
+            if (decoder.failed() || audioTimedOut(GetTickCount64() - last, decoder.ready(), inFlight))
                 return decoder.ready();
             if (muted || owner.silent()) speaker.silence();
             // Submit one unit at a time. Keep subsequent audio queued if the

@@ -1,6 +1,7 @@
 #include "session.hpp"
 #include "apple_policy.hpp"
 #include "link_watch.hpp"
+#include "media_audio.hpp"
 #include "file_progress.hpp"
 #include <algorithm>
 #include <chrono>
@@ -141,15 +142,23 @@ static void exercise(int port, const std::string& mode) {
         const bool unavailable = mode == "media_no_runtime" || mode == "media_audio_limit";
         const unsigned expected = mode == "media_avc" ? 5 : mode == "media_recover" ? 4 :
                                   mode == "media_no_runtime" ? 0 : 1;
-        // These fixtures launch WebView2 several times. The original deadline
-        // still applies to the first picture and to single-decoder cases.
-        if (mode == "media_recover" || mode == "media_audio_limit") limit += 12s;
-        while (!session.soundError && (unavailable || session.audioFrames < expected) &&
-               std::chrono::steady_clock::now() < limit)
+        waitFor(2); // Video must recover within the original limit, even on a cold audio start.
+        const auto audioStart = std::chrono::steady_clock::now();
+        // Allow for a cold profile, one decode and scheduling overhead.
+        auto audioLimit = audioStart + (mode == "media_no_runtime" ? 8s : 40s);
+        if (mode == "media_recover" || mode == "media_audio_limit") audioLimit += 12s;
+        while (!session.done() && !session.soundError && (unavailable || session.audioFrames < expected) &&
+               std::chrono::steady_clock::now() < audioLimit)
             std::this_thread::sleep_for(1ms);
+        if (session.done() || session.soundError != unavailable || session.audioFrames != expected) {
+            auto waited = std::chrono::steady_clock::now() - audioStart;
+            std::cerr << mode << ": waited " << std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()
+                      << " ms for audio, frames=" << session.audioFrames << "/" << expected
+                      << ", soundError=" << session.soundError << ", session=" << session.detail() << '\n';
+        }
+        CHECK(!session.done());
         CHECK(session.soundError == unavailable);
         CHECK(session.audioFrames == expected);
-        waitFor(2);
         std::this_thread::sleep_for(100ms);
         CHECK(session.updates == 2);
         session.stop();
@@ -328,6 +337,16 @@ static void pacing() {
     CHECK(policy.interval() == 0);
 }
 
+static void checkAudioTiming() {
+    using apple::media::audioTimedOut;
+    CHECK(!audioTimedOut(13500, false, false)); // Starting WebView2 on a fresh machine.
+    CHECK(!audioTimedOut(29999, false, false));
+    CHECK(audioTimedOut(30000, false, false));
+    CHECK(!audioTimedOut(7999, true, true));
+    CHECK(audioTimedOut(8000, true, true));
+    CHECK(!audioTimedOut(60000, true, false)); // No outstanding audio packet.
+}
+
 static void checkLinkTiming() {
     using Event = LinkWatch::Event;
     LinkWatch link;
@@ -375,6 +394,7 @@ int main(int argc, char** argv) {
         CHECK(argc == 3);
         if (std::string_view(argv[2]) == "transfer") progressTiming();
         if (std::string_view(argv[2]) == "idle") checkLinkTiming();
+        if (std::string_view(argv[2]) == "media") checkAudioTiming();
         pacing();
         exercise(std::stoi(argv[1]), argv[2]);
     } catch (const std::exception& error) {
