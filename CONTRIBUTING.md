@@ -101,7 +101,9 @@ Windows 直接输入表情暂缓开发，不纳入 v1.0 验收。通过远端 Ma
 
 `tools/package.py` 生成便携包、同版本离线源码包、无 Git 历史的仓库快照、单独的 EXE 和 SHA-256 清单。离线包提供 `vendor-cache`，无需重新下载依赖。编译器和系统 SDK 由构建环境提供。要从源码重建静态依赖，可用 CMake 的 `cmake -E tar xf` 解开每个 `.src.tar.zst`，在 MSYS2 UCRT64 环境中按各自的 PKGBUILD 构建。
 
-构建版本以根目录 VERSION 为准，例如 0.12.0-beta.1。CMake 生成 Windows 资源和程序清单，预览版序号为 1 至 65534，正式版的第四段为 65535。更新开发版本时同步修改双语 README 的构建示例和更新记录。发布前解压源码包重新构建，再从便携包启动程序并跑窗口测试。将同版本源码、程序包和校验清单一起提供下载。CI 配置只上传工作流构件，不创建公开发布。
+构建版本以根目录 VERSION 为准，例如 0.12.0-beta.1。CMake 生成 Windows 资源和程序清单，预览版序号为 1 至 65534，正式版的第四段为 65535。更新开发版本时同步修改双语 README 的构建示例和更新记录。发布前解压源码包重新构建，再从便携包启动程序并跑窗口测试。将同版本源码、程序包和校验清单一起提供下载。
+
+普通推送和拉取请求只做构建和检查。手动运行 Windows x64 可以下载未签名测试包。向本仓库推送新版本标签会触发自动发布，必须配套使用下方的本地签名命令。版本标签的 CI 测试包只供排查问题。公开下载使用发布机签过名的那组文件。
 
 每次向 GitHub 发布通过验收的新版本，都要同步发布对应的 Release。开发期间，首页保留最新公开下载。准备发布时，在待发布提交中同时更新中英文 README 顶部的免安装包、离线源码包、发布说明链接，以及 SIGNING.md 的验证示例和更新记录。公开主分支在附件验证通过后才更新。
 
@@ -162,15 +164,19 @@ python tools/verify_release.py "dist/approved/CorgiDesk-v$version" --fingerprint
 
 #### 同步发布到 GitHub
 
-在发布机安装 GitHub CLI 并登录维护账号。确保 `origin` 指向本项目的 GitHub HTTPS 地址，使用已核对的签名指纹和上一步的发行目录。先按公开文件清单准备好一个以当前 GitHub 主分支为父提交的公开提交，复核提交邮箱和文件内容。保留内部历史，勿把尚未发布的开发提交推上公开主分支。
+在发布机安装 GitHub CLI 并登录维护账号。确保 `origin` 指向本项目的 GitHub HTTPS 地址。先将 `.github/workflows` 和 `tools` 的变更单独审查并合入主分支。再从最新的公开主分支准备一个仅含公开文件的版本提交，核对邮箱、版本号、发布说明和双语下载链接。保留内部历史。发布说明放在构建目录，保持工作区干净。此时暂不推送主分支和标签。
+
+在该版本提交的干净工作区完成构建和验收，用已核对的指纹执行下列命令。它会自动从离线源码包重建、对比程序、在本机用 GPG 签署清单，随后推送标签并上传七个文件到 Release 草稿。如果已按上节完成签名，把 `--build build` 换成 `--folder "dist/approved/CorgiDesk-v$version"`，可直接使用已验证的文件。
 
 ```powershell
-$commit = git rev-parse codex/github-main
-python tools/publish_release.py publish --folder "dist/approved/CorgiDesk-v$version" --fingerprint "$fp" --commit "$commit" --notes release-notes.md
-if ($LASTEXITCODE -ne 0) { throw '发布未完成，请核实标签、草稿、附件和主分支' }
+$commit = git rev-parse HEAD
+python tools/publish_release.py publish --build build --fingerprint "$fp" --commit "$commit" --notes build/release-notes.md
+if ($LASTEXITCODE -ne 0) { throw '发布准备失败，请核对签名、标签和草稿附件' }
 ```
 
-工具先核对签名、公开提交与仓库快照，然后推送对应标签，上传七个附件到草稿并核对哈希。带 `-beta.` 的版本标为预发布。公开后再下载验签，通过才推送同一提交到 GitHub 的 `main`。若主分支更新失败，用相同的提交和发行文件重试。工具不会替换已有标签或附件。主分支 CI 会执行只读的 `check` 检查，确认同版本 Release 已公开、下载入口正确、七个文件可下载并通过验证。签名私钥只保留在发布机。
+命令成功表示草稿已就绪。打开 [Windows x64](https://github.com/chenhm26/CorgiDesk/actions/workflows/windows.yml) 查看该标签的运行结果。只有 Windows 构建、测试和打包都通过后，`publish` 作业才会下载草稿，核对标签、提交、签名、全部文件哈希和仓库快照，随后公开 Release。带 `-beta.` 的版本标为预发布。公开文件重新下载验签通过后才快进更新 `main`。主分支的普通推送还会只读核对当前版本的公开下载。签名私钥只保留在发布机。
+
+如果测试失败，草稿不会公开。如果只有标签，缺少签名草稿或附件，工作流会停止。修复上传问题时，核对原签名文件，只补齐缺失附件，再重跑原标签的失败作业。公开后检查失败时，先核对公开附件和主分支，再重跑。工具不会覆盖已有附件或强制更新分支。需要修改已推送的代码时使用新版本号，保留原标签。
 
 #### 后续的 Windows 签名
 

@@ -138,7 +138,7 @@ class PublicationTests(unittest.TestCase):
     def test_upload_failure_does_not_advance_main(self):
         def git(*args):
             return {"remote": publish_release.URL + ".git", "ls-remote": "base\trefs/heads/main",
-                    "show": "base", "push": ""}[args[0]]
+                    "show": "base", "diff": "", "push": ""}[args[0]]
 
         with patch.object(publish_release, "git", side_effect=git) as command, \
                 patch.object(publish_release, "check_bundle", return_value=self.hashes), \
@@ -147,6 +147,107 @@ class PublicationTests(unittest.TestCase):
             publish_release.publish(ROOT, "B" * 40, "a" * 40, ROOT / "CHANGELOG.md")
         pushes = [call.args[-1] for call in command.call_args_list if call.args[0] == "push"]
         self.assertEqual(pushes, ["a" * 40 + ":refs/tags/v" + package.VERSION])
+
+    def test_local_publish_only_stages_a_signed_draft(self):
+        commit = "a" * 40
+        replies = {"remote": publish_release.URL + ".git", "ls-remote": "base\trefs/heads/main",
+                   "show": "base", "diff": "", "push": ""}
+        with patch.object(publish_release, "git", side_effect=lambda *args: replies[args[0]]) as git, \
+                patch.object(publish_release, "check_bundle", return_value=self.hashes), \
+                patch.object(publish_release, "view", return_value=self.release(True)), \
+                patch.object(publish_release, "gh", side_effect=["[]", ""]) as gh:
+            publish_release.publish(ROOT, "B" * 40, commit, ROOT / "CHANGELOG.md")
+        pushes = [call.args[-1] for call in git.call_args_list if call.args[0] == "push"]
+        self.assertEqual(pushes, [commit + ":refs/tags/" + publish_release.TAG])
+        self.assertIn("--draft", gh.call_args.args)
+        self.assertIn("--verify-tag", gh.call_args.args)
+
+    def test_unreviewed_release_code_stops_before_tag_push(self):
+        replies = {"remote": publish_release.URL + ".git", "ls-remote": "base\trefs/heads/main",
+                   "show": "base", "diff": ".github/workflows/windows.yml"}
+        with patch.object(publish_release, "git", side_effect=lambda *args: replies[args[0]]), \
+                patch.object(publish_release, "check_bundle", return_value=self.hashes), \
+                patch.object(publish_release, "gh") as gh, self.assertRaisesRegex(ValueError, "main"):
+            publish_release.publish(ROOT, "B" * 40, "a" * 40, ROOT / "CHANGELOG.md")
+        gh.assert_not_called()
+
+    def tag_event(self):
+        return dict(GITHUB_EVENT_NAME="push", GITHUB_REPOSITORY=publish_release.REPO,
+                    GITHUB_REF="refs/tags/" + publish_release.TAG, GITHUB_SHA="a" * 40)
+
+    def test_only_the_tested_release_tag_can_publish(self):
+        for change in (dict(GITHUB_EVENT_NAME="pull_request"), dict(GITHUB_EVENT_NAME="workflow_dispatch"),
+                       dict(GITHUB_REPOSITORY="fork/test"), dict(GITHUB_REF="refs/heads/main"),
+                       dict(GITHUB_REF="refs/tags/v0.0.0"), dict(GITHUB_SHA="b" * 40)):
+            with self.subTest(change=change), patch.object(publish_release, "git", return_value="a" * 40), \
+                    patch.object(publish_release, "gh") as gh, self.assertRaises(ValueError):
+                publish_release.finish("A" * 40, {**self.tag_event(), **change})
+            gh.assert_not_called()
+
+    def test_deleted_moved_and_stale_tags_stop_publication(self):
+        for main, tag in (("base", None), ("base", "different"), ("newer", "a" * 40)):
+            with self.subTest(main=main, tag=tag), patch.object(publish_release, "git", return_value="base"), \
+                    patch.object(publish_release, "remote_refs", return_value=(main, tag)), \
+                    self.assertRaises(ValueError):
+                publish_release.check_remote_tag("a" * 40)
+
+    @contextmanager
+    def release_job(self):
+        with patch.object(publish_release, "git", return_value="a" * 40), \
+                patch.object(publish_release, "gh") as gh, \
+                patch.object(publish_release, "check_remote_tag", return_value="base") as tag, \
+                patch.object(publish_release, "check_bundle", return_value=self.hashes) as bundle, \
+                patch.object(publish_release, "publish_draft") as promote, \
+                patch.object(publish_release, "check_online", return_value=self.hashes) as online, \
+                patch.object(publish_release, "advance_main") as advance:
+            yield gh, tag, bundle, promote, online, advance
+
+    def test_tag_job_verifies_draft_and_downloads_before_advancing(self):
+        with self.release_job() as (gh, tag, bundle, promote, online, advance):
+            events = []
+            bundle.side_effect = lambda *_: events.append("verify") or self.hashes
+            promote.side_effect = lambda *_: events.append("publish")
+            online.side_effect = lambda *_: events.append("download") or self.hashes
+            advance.side_effect = lambda *_: events.append("advance")
+            publish_release.finish("A" * 40, self.tag_event())
+            self.assertEqual(events, ["verify", "publish", "download", "advance"])
+            self.assertEqual(gh.call_args.args[:3], ("release", "download", publish_release.TAG))
+            self.assertEqual(bundle.call_args.args[1:], ("A" * 40, "a" * 40))
+            promote.assert_called_once_with(self.hashes)
+            advance.assert_called_once_with("a" * 40)
+
+    def test_invalid_signature_or_changed_tag_never_promotes_draft(self):
+        for error in ("signature", "ref"):
+            with self.subTest(error=error), self.release_job() as (_, tag, bundle, promote, _, advance):
+                if error == "signature":
+                    bundle.side_effect = ValueError("signature")
+                else:
+                    tag.side_effect = ["base", ValueError("ref")]
+                with self.assertRaisesRegex(ValueError, error):
+                    publish_release.finish("A" * 40, self.tag_event())
+                promote.assert_not_called()
+                advance.assert_not_called()
+
+    def test_different_public_downloads_never_advance_main(self):
+        with self.release_job() as (_, _, _, _, online, advance):
+            online.return_value = {}
+            with self.assertRaises(ValueError):
+                publish_release.finish("A" * 40, self.tag_event())
+            advance.assert_not_called()
+
+    def test_a_verified_rerun_does_not_push_main_again(self):
+        with self.release_job() as (_, tag, _, _, _, advance):
+            tag.return_value = "a" * 40
+            publish_release.finish("A" * 40, self.tag_event())
+            advance.assert_not_called()
+
+    def test_main_update_never_uses_force(self):
+        with patch.object(publish_release.subprocess, "run") as run:
+            publish_release.advance_main("a" * 40)
+        args = run.call_args.args[0]
+        self.assertIn("force=false", args)
+        self.assertIn("sha=" + "a" * 40, args)
+        self.assertTrue(run.call_args.kwargs["check"])
 
 
 class ReleaseTests(unittest.TestCase):

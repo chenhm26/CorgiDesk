@@ -2,6 +2,7 @@
 import argparse
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -106,46 +107,100 @@ def check_online(fingerprint):
         check_links(name, (package.ROOT / name).read_text(encoding="utf-8"))
     with TemporaryDirectory() as tmp:
         gh("release", "download", TAG, "--dir", tmp)
-        check_release(release, signed_hashes(Path(tmp), fingerprint))
+        hashes = signed_hashes(Path(tmp), fingerprint)
+        check_release(release, hashes)
     print(f"Verified the public downloads for {TAG}")
+    return hashes
+
+
+def remote_refs():
+    tag = "refs/tags/" + TAG
+    refs = git("ls-remote", "--refs", URL + ".git", "refs/heads/main", tag)
+    heads = {name: sha for sha, name in (row.split() for row in refs.splitlines())}
+    return heads.get("refs/heads/main"), heads.get(tag)
+
+
+def check_remote_tag(commit):
+    main, tag = remote_refs()
+    if not tag:
+        raise ValueError(f"Missing remote tag {TAG}")
+    check_target(commit, git("show", "-s", "--format=%P", commit).split(), main, tag)
+    return main
 
 
 def publish(folder, fingerprint, commit, notes):
+    """Stage on the signing machine. Only the successful tag job can go live."""
     if not re.fullmatch("[0-9a-f]{40}", commit) or not notes.is_file():
         raise ValueError("Supply a full public commit SHA and a release notes file")
     if git("remote", "get-url", "--push", "--all", "origin") != URL + ".git":
         raise ValueError("Check the HTTPS push URL for origin")
     hashes = check_bundle(folder, fingerprint, commit)
-    ref = "refs/tags/" + TAG
-    branch = "refs/heads/main"
-    refs = git("ls-remote", "--refs", "origin", branch, ref)
-    heads = {name: sha for sha, name in (row.split() for row in refs.splitlines())}
-    check_target(commit, git("show", "-s", "--format=%P", commit).split(), heads.get(branch), heads.get(ref))
+    main, tag = remote_refs()
+    check_target(commit, git("show", "-s", "--format=%P", commit).split(), main, tag)
+    if git("diff", "--name-only", main, commit, "--", ".github/workflows", "tools"):
+        raise ValueError("Review and merge workflow and tool changes to main before tagging")
     existing = json.loads(gh("release", "list", "--limit", "100", "--json", "tagName"))
-    if ref not in heads:
-        git("push", "--no-follow-tags", "origin", f"{commit}:{ref}")
+    if not tag:
+        git("push", "--no-follow-tags", "origin", f"{commit}:refs/tags/{TAG}")
     if not any(item["tagName"] == TAG for item in existing):
         gh("release", "create", TAG, "--draft", "--verify-tag", "--target", commit,
            "--title", f"CorgiDesk {TAG} · Windows x64", "--notes-file", str(notes),
            *(["--prerelease"] if BETA else []), *(str(folder / name) for name in hashes))
+    release = view()
+    check_release(release, hashes)
+    if release["isDraft"]:
+        print(f"Signed draft staged. Check the Windows x64 run for {TAG} at {URL}/actions")
+    else:
+        print(f"Existing release verified: {URL}/releases/tag/{TAG}")
+
+
+def advance_main(commit):
+    # The API rejects non-fast-forward updates even if main moved during verification.
+    subprocess.run(["gh", "api", "--method", "PATCH", f"repos/{REPO}/git/refs/heads/main",
+                    "-f", f"sha={commit}", "-F", "force=false", "--silent"], check=True)
+
+
+def finish(fingerprint, env):
+    """Publish the exact signed draft tested by a version-tag push."""
+    commit = env.get("GITHUB_SHA", "")
+    if (env.get("GITHUB_REPOSITORY") != REPO or env.get("GITHUB_EVENT_NAME") != "push"
+            or env.get("GITHUB_REF") != "refs/tags/" + TAG or not re.fullmatch("[0-9a-f]{40}", commit)
+            or git("rev-parse", "HEAD") != commit):
+        raise ValueError(f"Expected a push of {REPO} tag {TAG} at the tested commit")
+    check_remote_tag(commit)
+    with TemporaryDirectory() as tmp:
+        gh("release", "download", TAG, "--dir", tmp)
+        hashes = check_bundle(Path(tmp), fingerprint, commit)
+    check_remote_tag(commit)
     publish_draft(hashes)
-    check_online(fingerprint)
-    if heads[branch] != commit:
-        git("push", "--no-follow-tags", "origin", f"{commit}:{branch}")
+    if check_online(fingerprint) != hashes:
+        raise ValueError("Public downloads differ from the verified draft")
+    if check_remote_tag(commit) != commit:
+        advance_main(commit)
     print(f"{URL}/releases/tag/{TAG}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "publish"])
+    parser.add_argument("action", choices=["check", "publish", "finish"])
     parser.add_argument("--fingerprint", required=True)
-    parser.add_argument("--folder", type=Path)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--folder", type=Path)
+    inputs.add_argument("--build", type=Path, help="Rebuild and GPG-sign a local Release build before staging")
     parser.add_argument("--commit")
     parser.add_argument("--notes", type=Path)
     args = parser.parse_args()
     if args.action == "check":
         check_online(args.fingerprint)
-    elif not (args.folder and args.commit and args.notes):
-        parser.error("publish requires --folder, --commit and --notes")
+    elif args.action == "finish":
+        finish(args.fingerprint, os.environ)
+    elif not ((args.folder or args.build) and args.commit and args.notes and args.notes.is_file()):
+        parser.error("publish requires --build or --folder, --commit and --notes")
     else:
+        if args.build:
+            if git("rev-parse", "HEAD") != args.commit or git("status", "--porcelain"):
+                parser.error("Sign only a clean checkout of the reviewed public commit")
+            output = package.ROOT / "dist" / "approved"
+            package.bundle(args.build.resolve(), output, gpg_fingerprint=args.fingerprint)
+            args.folder = output / package.TAG
         publish(args.folder.resolve(), args.fingerprint, args.commit, args.notes.resolve())

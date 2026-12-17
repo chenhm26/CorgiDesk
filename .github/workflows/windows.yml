@@ -36,9 +36,38 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 4
           ctest --test-dir build --no-tests=error --output-on-failure
-          python tools/package.py build
+      - name: Package an unsigned test build
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        shell: msys2 {0}
+        run: python tools/package.py build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         with:
           name: CorgiDesk-windows-x64-unsigned-ci
           path: dist/CorgiDesk-v*/*
           if-no-files-found: error
+
+  publish:
+    if: >-
+      github.repository == 'chenhm26/CorgiDesk' &&
+      github.event_name == 'push' && github.event.created &&
+      startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    concurrency: corgidesk-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require previously reviewed publishing code on main
+        shell: pwsh
+        run: git diff --exit-code --no-ext-diff origin/main HEAD -- .github/workflows tools
+      - name: Verify the signed draft, publish and check public downloads
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_release.py finish --fingerprint 0EAEF453DB88BA45E1523C50A86D7B42D372114F
