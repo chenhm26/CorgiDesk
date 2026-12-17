@@ -135,15 +135,15 @@ void Window::loadHistory() {
                    L"Cannot read local history. Open Recent to check it.");
     if (historyError || !history.needsUpgrade()) return;
 
-    Dialog legacy{Dialog::Legacy, chinese, tr(L"旧版连接记录", L"Previous connections")};
+    Dialog legacy{Dialog::Legacy, chinese, tr(L"未加密的连接记录", L"Unencrypted history")};
     legacy.initialize = [&](HWND dialog) {
-        SetDlgItemTextW(dialog, 501, tr(L"旧版在本机以明文保存了 Mac 地址，可能还包含用户名。\r\n删除后无法恢复。",
-            L"Older versions saved Mac addresses and possibly usernames in plain text on this PC. Deletion is permanent."));
+        SetDlgItemTextW(dialog, 501, tr(L"本机有未加密的 Mac 地址，可能还包含用户名。\r\n删除后无法恢复。",
+            L"This PC stores Mac addresses and possibly usernames in plain text. Deletion is permanent."));
         SetDlgItemTextW(dialog, 502, tr(L"加密保留后，连接时会自动填入这些信息。\r\n保留期从今天起算，90 天未使用的记录会自动清理。",
             L"Encrypted entries will autofill and expire after 90 days of inactivity. The first 90 days start today."));
         SetDlgItemTextW(dialog, 503, tr(L"暂不处理会保留明文文件并暂停保存。\r\n你可以在「最近连接」中重新选择。",
             L"Deciding later keeps the plaintext file and pauses saving. Open Recent to decide later."));
-        SetDlgItemTextW(dialog, IDNO, tr(L"删除旧记录", L"Delete entries"));
+        SetDlgItemTextW(dialog, IDNO, tr(L"删除记录", L"Delete entries"));
         SetDlgItemTextW(dialog, IDCANCEL, tr(L"暂不处理", L"Decide later"));
         SetDlgItemTextW(dialog, IDYES, tr(L"加密并保留", L"Encrypt and keep"));
     };
@@ -152,8 +152,8 @@ void Window::loadHistory() {
     else if (result == IDYES) historyError = !history.upgrade();
     else if (result == IDNO) historyError = !history.discardLegacy();
     if (historyError)
-        error = tr(L"未能处理旧记录，明文文件可能仍在。请检查文件权限。",
-                   L"Could not update old history. Plaintext may remain. Check file permissions.");
+        error = tr(L"未能处理连接记录，明文文件可能仍在。请检查文件权限。",
+                   L"Could not update history. Plaintext may remain. Check file permissions.");
 }
 
 void Window::setHistory(bool open) {
@@ -186,8 +186,8 @@ void Window::restoreAccount() {
 
 void Window::toggleRemember(Id id) {
     if (history.needsUpgrade()) {
-        error = tr(L"保存已暂停，请先在「最近连接」处理旧记录。",
-                   L"Saving paused. Open Recent to review the old file first.");
+        error = tr(L"保存已暂停，请在「最近连接」中处理明文记录。",
+                   L"Saving paused. Open Recent to review plaintext history.");
         return;
     }
     if (id == RememberAccount && !rememberAddress) {

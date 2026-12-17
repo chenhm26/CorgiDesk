@@ -29,7 +29,7 @@ py tools/package.py build
 - `src/feedback.cpp` 控制动效计时器、提示音和本机偏好。两段原创 WAV 由资源脚本嵌入，异步播放。只有连接等待和过渡期间需要动画定时器。窗口测试在临时配置目录中关闭提示音。
 - 柯基图标的矢量源文件是 `assets/icon.svg`。任务栏和连接页共用 `assets/CorgiDesk.ico`，连接页读取其中的 128 像素图标。更新时请从 SVG 导出 16、20、24、32、40、48、64、96、128 和 256 像素的透明 PNG，合成 ICO，并更新中英文截图。
 - `src/history.cpp` 仅在用户选择保存、客户端收到首帧后记录地址、端口、可选用户名和时间。历史按主机和端口去重，最多 10 条，加载和更新时清理 90 天未使用的记录。取消保存立即移除对应值，密码不得进入历史。
-- `history.txt` 内为当前用户的 Windows DPAPI 密文。旧版 UTF-16LE 明文须经用户确认才能导入，日期从导入算起。临时文件也只写密文。读写或解密失败时保留原文件。
+- `history.txt` 内为当前用户的 Windows DPAPI 密文。本机的 UTF-16LE 明文记录须经用户确认才能导入，日期从导入算起。临时文件也只写密文。读写或解密失败时保留原文件。
 - `PRIVACY.md` 和 `PRIVACY.en.md` 随包分发，也通过 `assets/CorgiDesk.rc.in` 嵌入 EXE。`src/privacy.cpp` 直接读取资源并离线显示，请保持两份说明为 UTF-8 纯文本段落。
 - `src/viewport.hpp` 只使用本地物理像素，绘制和鼠标换算共用同一矩形。
 - `src/transport.cpp` 使用 WinSock 处理 DNS、非阻塞 TCP 和事件等待。`session.cpp` 在网络线程中驱动苹果会话，处理画面、输入和取消。`apple_wire.hpp` 按网络字节序读写，有界缓冲区允许跨包解析。
@@ -46,7 +46,7 @@ py tools/package.py build
 
 ## 验证范围
 
-`tests/history_test.cpp` 验证密文读写、损坏保护、90 天边界、旧版导入、端口、IPv6、中文、排序、容量及跨窗口删除。`tests/history_ui.py` 用临时目录和系统 DPAPI 独立检查实际写入，覆盖默认不保存、只记地址、另存用户名、失败登录、取消即删、重启回填、键鼠操作、旧版三种选择和中英文隐私说明。另在「关于」中打开许可全文，滚动至末尾，返回简介并检查滚动位置。打包前会逐一核对 EXE 中的五份许可原文。生成发布截图请只使用虚构地址和用户名。
+`tests/history_test.cpp` 验证密文读写、损坏保护、90 天边界、明文记录导入、端口、IPv6、中文、排序、容量及跨窗口删除。`tests/history_ui.py` 用临时目录和系统 DPAPI 独立检查实际写入，覆盖默认不保存、只记地址、另存用户名、失败登录、取消即删、重启回填、键鼠操作、处理明文记录的三种选择和中英文隐私说明。另在「关于」中打开许可全文，滚动至末尾，返回简介并检查滚动位置。打包前会逐一核对 EXE 中的五份许可原文。生成发布截图请只使用虚构地址和用户名。
 
 `tests/loopback.py` 模拟苹果握手、Mac 账号登录、光标、原始图块和尺寸更新，覆盖拒绝其他握手、缺少扩展、异常长度、未知编码、取消和分段传输大画面。`tests/connection_test.cpp` 检查网络字节序、缓冲边界、局部更新和按键映射。
 
@@ -149,7 +149,7 @@ python tools/verify_release.py "dist/approved/CorgiDesk-v$version" --fingerprint
 py tools/package.py build --sign-with $env:CORGIDESK_CERT_THUMBPRINT --timestamp-server $env:CORGIDESK_TIMESTAMP_SERVER
 ```
 
-只对临时副本执行 SHA-256 签名，要求签名有效、证书指纹匹配且带时间戳。校验通过后才生成压缩包和校验清单。失败时停止打包，保留原程序和旧版本。请勿提交私钥或证书密码。
+只对临时副本执行 SHA-256 签名，要求签名有效、证书指纹匹配且带时间戳。校验通过后才生成压缩包和校验清单。失败时停止打包，保留原程序和已有的发布文件。请勿提交私钥或证书密码。
 
 ### 依赖维护
 

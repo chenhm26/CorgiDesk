@@ -6,9 +6,7 @@
 
 下载便携包时，同时下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。仅下载便携包时，下面示例的最后一项换成 `CorgiDesk-v0.10.0-beta.6-windows-x64.zip`。
 
-v0.10.0-beta.3 的原始本地预览包没有 GPG 或 Windows 签名。可用 `Get-FileHash -Algorithm SHA256 .\CorgiDesk.exe` 与 `SHA256SUMS.txt` 中的同名项比较。两份文件来自同一下载地址时，校验值一致只能说明它们相符，无法证明发布者身份。
-
-### 核对带 GPG 签名的版本
+### 核对 GPG 签名和 SHA-256
 
 发布公钥只使用 `CorgiDesk Release` 这个名称。任何人都可以创建同名密钥，请务必核对完整指纹。
 
@@ -32,9 +30,7 @@ python tools/verify_release.py "$folder" --fingerprint "$fp" --only CorgiDesk.ex
 
 For the portable ZIP, download `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `CorgiDesk-release-key.asc` alongside it. Use `--only CorgiDesk-v0.10.0-beta.6-windows-x64.zip` in the example below.
 
-The original v0.10.0-beta.3 local preview has neither a GPG signature nor a Windows signature. Compare `Get-FileHash -Algorithm SHA256 .\CorgiDesk.exe` with its line in `SHA256SUMS.txt`. A matching checksum from the same download site cannot establish publisher identity.
-
-### Verify a GPG-signed release
+### Verify the GPG signature and SHA-256 checksums
 
 The release key uses the name `CorgiDesk Release`. Anyone can copy that name. Always verify the full fingerprint.
 

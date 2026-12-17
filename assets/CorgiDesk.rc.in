@@ -62,7 +62,7 @@ END
 
 23 DIALOGEX 0, 0, 360, 170
 STYLE APP_DIALOG
-CAPTION "Previous connections"
+CAPTION "Unencrypted history"
 FONT 9, "Segoe UI"
 BEGIN
     CLOSE_BUTTON

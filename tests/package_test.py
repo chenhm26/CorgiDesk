@@ -66,6 +66,20 @@ class VerifyReleaseTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_public_guides_start_with_the_first_public_preview(self):
+        for name in package.COMMON + ["CONTRIBUTING.md"]:
+            if not name.endswith(".md"):
+                continue
+            with self.subTest(name=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"(?i)旧版|旧记录|on upgrade|older versions|local candidate")
+                self.assertNotRegex(text, r"(?i)(?:0\.10\.0-|\s)beta\.[1-5]\b")
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("首次公开预览", changelog)
+        self.assertIn("First public preview", changelog)
+        notices = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        self.assertIn("Copyright 2026 CorgiDesk contributors", notices)
+
     def test_illustrated_mac_setup_is_available_offline_in_both_languages(self):
         for language, suffix in (("zh", ""), ("en", ".en")):
             guide = f"MAC_SETUP{suffix}.md"

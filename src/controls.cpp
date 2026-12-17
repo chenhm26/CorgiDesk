@@ -173,7 +173,7 @@ void Window::drawLogin() {
     remember(RememberAccount, 224, rememberAccount, tr(L"记住用户名", L"Remember username"),
              rememberAddress && !history.needsUpgrade());
     auto hint = history.needsUpgrade()
-        ? tr(L"保存已暂停，请在「最近连接」中处理旧版明文记录。",
+        ? tr(L"保存已暂停，请在「最近连接」中处理明文记录。",
              L"Saving paused. Open Recent to review plaintext history.")
         : tr(L"记录仅在本机加密保存，不保存密码。", L"History is encrypted on this PC. Passwords are never saved.");
     c.label(hint, box(left, 420, formRight - left, 28), 13, ui.muted);
@@ -251,8 +251,8 @@ void Window::drawHistory() {
         auto help = tr(L"勾选「记住连接地址」并成功连接后即可查看。",
                        L"Select Remember address and connect to a Mac.");
         if (history.needsUpgrade())
-            help = tr(L"保存已暂停。重新打开「最近连接」可处理旧记录。",
-                      L"Saving paused. Reopen Recent to review the old file.");
+            help = tr(L"保存已暂停。重新打开「最近连接」可处理明文记录。",
+                      L"Saving paused. Reopen Recent to review entries.");
         if (historyError)
             help = tr(L"请检查文件权限，或清空损坏的记录后重试。",
                       L"Check permissions or clear the damaged history.");

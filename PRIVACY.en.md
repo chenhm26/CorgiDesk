@@ -1,4 +1,4 @@
-CorgiDesk privacy notice · 16 December 2026
+CorgiDesk privacy notice · 17 December 2026
 
 You can connect without saving anything. CorgiDesk never saves your login password or uploads your history, screen, keystrokes or clipboard contents to the developer.
 
@@ -6,7 +6,7 @@ Local history
 
 Both options start off for a new Mac. With Remember address enabled, CorgiDesk saves the hostname or IP, port and last successful connection time for reuse once the desktop appears. Remember username also saves the short name for that Mac.
 
-Windows DPAPI encrypts up to 10 entries for the current Windows user. The default file is %LOCALAPPDATA%\CorgiDesk\history.txt. If the CorgiDesk folder is absent, the app looks for KoalaDesk and then FrameFit. It uses the first existing folder without copying your history. After 90 days without a successful connection, an entry is removed the next time you start CorgiDesk, open Recent or update history. Viewing the list does not extend retention.
+Windows DPAPI encrypts up to 10 entries for the current Windows user. The default file is %LOCALAPPDATA%\CorgiDesk\history.txt. If the default folder is absent, CorgiDesk can use an existing compatible data folder without copying or merging entries. After 90 days without a successful connection, an entry is removed the next time you start CorgiDesk, open Recent or update history. Viewing the list does not extend retention.
 
 Theme and motion follow Windows by default. When you change the theme, motion or connection chimes, CorgiDesk saves your choices in preferences.ini in the same folder. This file contains no connection details. Clearing history keeps these preferences. To restore defaults, close CorgiDesk and delete preferences.ini.
 
@@ -14,7 +14,7 @@ Review and deletion
 
 Uncheck an option to delete the saved value immediately, even without reconnecting. Removing an address also removes its username. You can still use the text in the form for this login. In Recent, use Remove for one entry or Clear all for the entire list. Clear history before deleting the portable app. Deleting the app alone leaves history on this PC.
 
-On upgrade, you can encrypt and keep old entries, delete them or decide later. Old entries have no individual dates, so their retention starts at import. Deferring leaves the old plaintext file in place and pauses saving. Reopen Recent to decide.
+If CorgiDesk finds unencrypted connection history on this PC, you can encrypt and keep the entries, delete them or decide later. The 90-day period starts when you import them. Deciding later leaves the plaintext file in place and pauses saving. Open Recent to choose again.
 
 Connections and sharing
 

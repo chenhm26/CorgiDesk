@@ -46,6 +46,7 @@ def viewer(folder, upgrade=None):
         if upgrade:
             dialog = owned_dialog(window, 501)
             check_dialog(window, dialog, action=6)
+            assert value_of(dialog) in ("未加密的连接记录", "Unencrypted history")
             assert send(dialog, 0x400, 0, 0) & 0xffff == 2  # DM_GETDEFID: decide later
             snapshot(dialog, "legacy")
             send(user.GetDlgItem(dialog, upgrade), 0xf5, 0, 0)
@@ -333,7 +334,7 @@ def accounts(folder, one, two):
 
 
 def exercise(folder):
-    # A pre-rename install keeps using its existing directory, including after Clear all.
+    # Keep using the same profile directory, including after Clear all.
     path = Path(folder) / "FrameFit" / "history.txt"
     path.parent.mkdir()
     with viewer(folder) as win, closing(listener()) as server, closing(listener()) as other:
@@ -463,4 +464,4 @@ if __name__ == "__main__":
         accounts(settings, one, two)
     with tempfile.TemporaryDirectory() as settings:
         exercise(settings)
-    print("Opt-in, DPAPI, immediate deletion, legacy upgrades and bilingual privacy notice passed")
+    print("Opt-in, DPAPI, immediate deletion, plaintext import and bilingual privacy notice passed")

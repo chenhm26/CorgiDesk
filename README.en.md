@@ -8,7 +8,7 @@
 
 **First time?** Follow the [illustrated Mac setup guide](MAC_SETUP.en.md) or click **Setup guide** on the connection screen for offline instructions.
 
-This is a public preview. Extract the ZIP and open `CorgiDesk.exe`. See [Verify downloads](SIGNING.md) to check the GPG signature and SHA-256 checksums. The EXE has no Windows Authenticode signature.
+This is the first public preview of CorgiDesk. Extract the ZIP and open `CorgiDesk.exe`. See [Verify downloads](SIGNING.md) to check the GPG signature and SHA-256 checksums. The EXE has no Windows Authenticode signature.
 
 **Control your Mac from Windows using the Screen Sharing service built into macOS.** Sign in with your Mac account to share the clipboard, transfer files and switch displays. CorgiDesk requires the native Apple RFB 3.889 extensions.
 
@@ -57,12 +57,9 @@ Click **Recent** or press Down in the address field. The list opens on the right
 
 On startup, CorgiDesk fills in the most recent saved Mac. Hostnames, IPs and different ports count separately. Windows DPAPI encrypts the address, optional username and last successful connection time for the current Windows user in `%LOCALAPPDATA%\CorgiDesk\history.txt`. Avoid saving entries on a shared Windows account.
 
-On upgrade, the app looks under `%LOCALAPPDATA%` for `CorgiDesk`, `KoalaDesk` and `FrameFit` in that order. It uses the first existing folder without copying or merging entries.
-
 - The list holds up to 10 entries. Entries unused for 90 days are removed on the next startup, opening of Recent or history update. Failed logins and browsing the list do not extend retention.
 - Uncheck **Remember username** to delete just the saved name or **Remember address** to delete the whole entry immediately. No reconnection is needed. The current form stays usable for this login.
 - Use **Remove** or Delete to remove one entry, or confirm **Clear all** to empty the list. Clear history before removing the portable app.
-- On upgrade, choose to encrypt and keep old entries, delete them or decide later. Legacy entries have no individual dates, so retention starts at import. Deferring keeps the original plaintext file and pauses saving. Open **Recent** to decide later. Older versions cannot read encrypted history.
 
 [Recent connections shown in Chinese](docs/history.png)
 

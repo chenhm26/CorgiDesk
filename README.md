@@ -4,11 +4,11 @@
 
 [English](README.en.md) · [隐私说明](PRIVACY.md) · [安全反馈](SECURITY.md) · [下载验证](SIGNING.md) · [更新记录](CHANGELOG.md) · [名称与图标](BRANDING.md) · Windows x64 · v0.10.0-beta.6 · GPL-2.0-or-later
 
-**[下载 Windows x64 免安装版](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-windows-x64.zip)** · [离线源码包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-source.zip) · [全部文件与更新说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues)
+**[下载 Windows x64 免安装版](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-windows-x64.zip)** · [离线源码包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-source.zip) · [全部文件与发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues)
 
 **第一次连接？** 看[四步图文教程 · 设置 Mac 屏幕共享](MAC_SETUP.md)，或在连接页点「新手教程」离线查看。
 
-这是公开预览版。解压后双击 `CorgiDesk.exe`，Mac 端只需开启「屏幕共享」。[下载验证](SIGNING.md)介绍如何核对 GPG 签名和 SHA-256。EXE 暂无 Windows 数字签名。
+这是 CorgiDesk 的首次公开预览。解压后双击 `CorgiDesk.exe`，Mac 端只需开启「屏幕共享」。[下载验证](SIGNING.md)介绍如何核对 GPG 签名和 SHA-256。EXE 暂无 Windows 数字签名。
 
 CorgiDesk 使用 Mac 账号登录，支持跨设备复制粘贴、传送文件和切换显示器。连接需要 macOS 原生屏幕共享协议（Apple RFB 3.889）及其扩展。
 
@@ -52,12 +52,9 @@ CorgiDesk 使用 Mac 账号登录，支持跨设备复制粘贴、传送文件�
 
 启动时仅回填最近保存的 Mac。主机名、IP 或端口不同会分开记录。地址、可选用户名及最后成功连接时间由当前 Windows 用户的 DPAPI 加密，默认存放在 `%LOCALAPPDATA%\CorgiDesk\history.txt`。同一 Windows 账号下仍可查看，请勿在共享账号下保存。
 
-从旧版升级时，程序会在 `%LOCALAPPDATA%` 下依次查找 `CorgiDesk`、`KoalaDesk` 和 `FrameFit`，使用第一个已存在的目录，不复制或合并记录。
-
 - 最多保留 10 条。满 90 天未使用的记录会在下次启动、打开「最近连接」或更新历史时清除。登录失败和查看列表都不会延长保存时间。
 - 取消「记住用户名」立即删除已保存的用户名。取消「记住连接地址」立即删除整条记录。无需重连，输入框中的内容仍可用于本次登录。
 - 点击「移除」或按 Delete 删除单条，也可以点「清空记录」并确认。删除便携程序前请先清空记录。
-- 旧版明文记录可选择加密保留、删除或暂不处理。旧版没有逐条日期，保留期从导入日算起。暂不处理会保留原明文文件并暂停保存，可从「最近连接」重新选择。旧版无法读取新版的加密记录。
 
 ## 远程桌面与快捷操作
 

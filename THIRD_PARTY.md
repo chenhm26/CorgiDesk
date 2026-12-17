@@ -1,6 +1,6 @@
 # Third-party software
 
-CorgiDesk uses the following components. Copyright 2026 FrameFit, PomeDesk, KoalaDesk and CorgiDesk contributors, licensed under [GPL-2.0-or-later](LICENSE). Upstream copyrights and license terms are retained. The Windows package is distributed with a corresponding source package. Open **About → Licenses** in the standalone executable to read the GPL v2 and the notices for the WebView2 Loader, remotex / zDesk, zlib and winpthreads offline.
+CorgiDesk uses the following components. Copyright 2026 CorgiDesk contributors, licensed under [GPL-2.0-or-later](LICENSE). Upstream copyrights and license terms are retained. The Windows package is distributed with a corresponding source package. Open **About → Licenses** in the standalone executable to read the GPL v2 and the notices for the WebView2 Loader, remotex / zDesk, zlib and winpthreads offline.
 
 | Component | Version | Use and notices |
 | --- | --- | --- |
