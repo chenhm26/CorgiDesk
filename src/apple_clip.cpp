@@ -1,0 +1,267 @@
+#include "apple_clip.hpp"
+#include "transfer_paths.hpp"
+
+#define ZLIB_CONST
+#include <zlib.h>
+#include <stdexcept>
+#include <charconv>
+
+namespace fit::apple {
+
+namespace {
+constexpr std::string_view utf8 = "public.utf8-plain-text";
+constexpr std::string_view utf16 = "public.utf16-plain-text";
+
+void appendNumber(std::string& out, uint32_t value) {
+    for (int shift : {24, 16, 8, 0}) out.push_back(char(value >> shift));
+}
+
+void appendField(std::string& out, std::string_view value) {
+    appendNumber(out, uint32_t(value.size()));
+    out.append(value);
+}
+
+struct Malformed {};
+
+class Archive {
+public:
+    explicit Archive(std::string_view bytes) : remaining(bytes) {}
+
+    bool empty() const { return remaining.empty(); }
+
+    uint32_t number() {
+        if (remaining.size() < 4) throw Malformed{};
+        uint32_t n = 0;
+        for (unsigned char byte : remaining.substr(0, 4)) n = (n << 8) | byte;
+        remaining.remove_prefix(4);
+        return n;
+    }
+
+    std::string_view field() {
+        auto size = number();
+        if (size > remaining.size()) throw Malformed{};
+        auto value = remaining.substr(0, size);
+        remaining.remove_prefix(size);
+        return value;
+    }
+
+private:
+    std::string_view remaining;
+};
+
+ClipResult wideText(std::string_view bytes, size_t limit) {
+    if (bytes.size() % 2) return {ClipCode::Invalid};
+    const bool little = bytes.starts_with("\xff\xfe");
+    if (little || bytes.starts_with("\xfe\xff")) bytes.remove_prefix(2);
+    if (bytes.size() / 2 > limit) return {ClipCode::TooLarge};
+    std::wstring value;
+    while (!bytes.empty()) {
+        const auto* p = reinterpret_cast<const unsigned char*>(bytes.data());
+        value.push_back(wchar_t(little ? p[0] | (p[1] << 8) : (p[0] << 8) | p[1]));
+        bytes.remove_prefix(2);
+    }
+    return fromWindows(value, limit);
+}
+
+std::string fileAddress(std::string_view url) {
+    if (url.size() > 12288 || url.find_first_of("?#") != url.npos) return {};
+    std::string path;
+    if (url.ends_with('\0')) url.remove_suffix(1);
+    if (url.starts_with("file://localhost/")) url.remove_prefix(16);
+    else if (url.starts_with("file:///")) url.remove_prefix(7);
+    else return {};
+    while (!url.empty()) {
+        if (url.front() != '%') path.push_back(url.front());
+        else {
+            if (url.size() < 3) return {};
+            unsigned value{};
+            auto first = url.data() + 1;
+            auto result = std::from_chars(first, first + 2, value, 16);
+            if (result.ptr != first + 2 || result.ec != std::errc{}) return {};
+            path.push_back(char(value));
+            url.remove_prefix(2);
+        }
+        url.remove_prefix(1);
+    }
+    if (path.ends_with('/')) path.pop_back();
+    return validMacPath(path) ? path : std::string{};
+}
+
+struct PasteItem {
+    std::string_view narrow, wide;
+    std::string path;
+    bool icon{};
+
+    ClipResult text(size_t limit = clipLimit) const {
+        if (!narrow.empty()) return checkedText(std::string(narrow), limit);
+        if (!wide.empty()) return wideText(wide, limit);
+        return {ClipCode::Empty};
+    }
+};
+
+// Only an explicit path request accepts text as an address. Finder can return
+// separate pasteboard items or a single list with one selection per line.
+ClipCode appendLines(std::vector<std::string>& selection, std::string_view lines, bool labels) {
+    if (lines.ends_with('\n')) lines.remove_suffix(1);
+    for (;;) {
+        if (selection.size() >= fileCountLimit) return ClipCode::TooMany;
+        auto split = lines.find('\n');
+        auto line = lines.substr(0, split);
+        if (labels) {
+            if (line.empty() || line.size() > 1024 || line == "." || line == ".." ||
+                line.find_first_of("/\\:\t") != line.npos) return ClipCode::InvalidFile;
+        } else {
+            if (line.size() >= 2 && (line.front() == '\'' || line.front() == '"') &&
+                line.front() == line.back()) line = line.substr(1, line.size() - 2);
+            if (line.ends_with('/')) line.remove_suffix(1);
+            if (!validMacPath(line)) return ClipCode::Invalid;
+        }
+        selection.emplace_back(line);
+        if (split == lines.npos) break;
+        lines.remove_prefix(split + 1);
+    }
+    return ClipCode::Path;
+}
+
+ClipResult selection(const std::vector<PasteItem>& items, bool copy) {
+    ClipResult result{ClipCode::Path};
+    for (auto& item : items) {
+        if (result.paths.size() == fileCountLimit) return {ClipCode::TooMany};
+        if (!item.path.empty()) {
+            result.paths.push_back(item.path);
+            continue;
+        }
+        if (copy && !item.icon) return {ClipCode::InvalidFile};
+        auto value = item.text(copy ? clipLimit : archiveLimit);
+        if (value.code != ClipCode::Text)
+            return {copy ? ClipCode::InvalidFile : value.code == ClipCode::Empty ? ClipCode::Invalid : value.code};
+        auto code = appendLines(result.paths, value.text, copy);
+        if (code != ClipCode::Path) return {code};
+        if (copy) result.code = ClipCode::FinderName;
+    }
+    for (auto i = result.paths.begin(); i != result.paths.end(); ++i)
+        if (std::find(result.paths.begin(), i, *i) != i)
+            return {copy ? ClipCode::InvalidFile : ClipCode::Invalid};
+    if (result.code == ClipCode::FinderName && result.paths.size() == 1)
+        return {ClipCode::FinderName, std::move(result.paths.front())};
+    return result;
+}
+
+ClipResult extract(std::string_view bytes, PasteType requested) {
+    Archive archive(bytes);
+    std::string_view image;
+    const bool copy = requested == PasteType::Copy;
+    const bool wantFiles = requested == PasteType::Path || copy;
+    bool fileList = false, hasAddress = false, hasLabel = false;
+    PasteItem plain;
+    std::vector<PasteItem> items;
+    while (!archive.empty()) {
+        PasteItem item;
+        auto count = archive.number();
+        if (count > 4096) return {ClipCode::Invalid};
+        for (; count; --count) {
+            auto type = archive.field();
+            archive.number(); // Translation flag
+            auto tags = archive.number();
+            if (tags > 4096) return {ClipCode::Invalid};
+            for (; tags; --tags) {
+                archive.field();
+                archive.field();
+            }
+            auto data = archive.field();
+            if (type == "public.png" || (image.empty() && (type == "public.tiff" ||
+                type == "NeXT TIFF v4.0 pasteboard type" || type == "public.jpeg"))) image = data;
+            if (wantFiles) {
+                if (type == "public.file-url" || (type == "public.url" && data.starts_with("file://"))) {
+                    auto path = fileAddress(data);
+                    if (path.empty() || (!item.path.empty() && item.path != path))
+                        return {copy ? ClipCode::InvalidFile : ClipCode::Invalid};
+                    item.path = std::move(path);
+                    hasAddress = true;
+                }
+                if (type == "NSFilenamesPboardType") fileList = true;
+                if (type == "com.apple.icns" && !data.empty()) item.icon = true;
+            }
+            if (item.wide.empty() && type == utf16) item.wide = data;
+            if (item.narrow.empty() && (type == utf8 || type == "public.plain-text" ||
+                                        type == "NSStringPboardType")) item.narrow = data;
+        }
+        if (plain.wide.empty()) plain.wide = item.wide;
+        if (plain.narrow.empty()) plain.narrow = item.narrow;
+        if (wantFiles) {
+            if (items.size() == fileCountLimit) return {ClipCode::TooMany};
+            if (item.icon && (!item.narrow.empty() || !item.wide.empty())) hasLabel = true;
+            items.push_back(std::move(item));
+        }
+    }
+    if (requested == PasteType::Image) {
+        if (image.empty()) return {ClipCode::Empty};
+        if (image.size() > imageLimit) return {ClipCode::TooLarge};
+        return {ClipCode::Image, std::string(image)};
+    }
+    if (fileList && !hasAddress) return {ClipCode::InvalidFile};
+    if (hasAddress || (copy && hasLabel) || (requested == PasteType::Path && !items.empty()))
+        return selection(items, copy);
+    return plain.text();
+}
+} // namespace
+
+std::string packText(std::string_view normalized, PasteType type) {
+    bool image = type == PasteType::Image;
+    if (normalized.empty() || normalized.size() > (image ? imageLimit : clipLimit))
+        throw std::invalid_argument("Invalid Apple clipboard length");
+    std::string raw;
+    appendNumber(raw, 1);
+    appendField(raw, image ? "public.png" : utf8);
+    appendNumber(raw, 0);
+    appendNumber(raw, 0);
+    appendField(raw, normalized);
+
+    // Screen Sharing sends a sync-flushed zlib stream without an end block.
+    std::string data(compressBound(raw.size()) + 8, '\0');
+    z_stream stream{};
+    if (deflateInit(&stream, image ? Z_BEST_SPEED : Z_BEST_COMPRESSION) != Z_OK)
+        throw std::runtime_error("Apple clipboard compression initialization failed");
+    stream.next_in = reinterpret_cast<Bytef*>(raw.data());
+    stream.avail_in = uInt(raw.size());
+    stream.next_out = reinterpret_cast<Bytef*>(data.data());
+    stream.avail_out = uInt(data.size());
+    const int status = deflate(&stream, Z_SYNC_FLUSH);
+    deflateEnd(&stream);
+    if (status != Z_OK || stream.avail_in || !stream.avail_out)
+        throw std::runtime_error("Apple clipboard compression failed");
+
+    std::string packet(8, '\0');
+    packet[0] = 0x1f;
+    appendNumber(packet, uint32_t(raw.size()));
+    appendNumber(packet, stream.total_out);
+    packet.append(data, 0, stream.total_out);
+    return packet;
+}
+
+ClipResult unpackText(std::string_view compressed, uint32_t size, PasteType type) {
+    auto limit = type == PasteType::Image ? imageArchiveLimit : archiveLimit;
+    if (size > limit || compressed.size() > limit) return {ClipCode::TooLarge};
+    if (!size && compressed.empty()) return {ClipCode::Empty};
+    if (compressed.empty()) return {ClipCode::Invalid};
+
+    std::string raw(size + 1, '\0');
+    z_stream stream{};
+    if (inflateInit(&stream) != Z_OK) return {ClipCode::Invalid};
+    stream.next_in = reinterpret_cast<const Bytef*>(compressed.data());
+    stream.avail_in = uInt(compressed.size());
+    stream.next_out = reinterpret_cast<Bytef*>(raw.data());
+    stream.avail_out = uInt(raw.size());
+    const int status = inflate(&stream, Z_SYNC_FLUSH);
+    inflateEnd(&stream);
+    const bool flushed = status == Z_OK && compressed.ends_with(std::string_view("\0\0\xff\xff", 4));
+    if ((!flushed && status != Z_STREAM_END) || stream.avail_in || stream.total_out != size)
+        return {ClipCode::Invalid};
+    try {
+        return extract(std::string_view(raw.data(), size), type);
+    } catch (const Malformed&) {
+        return {ClipCode::Invalid};
+    }
+}
+
+} // namespace fit::apple

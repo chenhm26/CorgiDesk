@@ -1,0 +1,258 @@
+"""Release checks run on synthetic files. Never write to the user's dist folder."""
+from contextlib import contextmanager
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import DEFAULT, patch
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import package
+import check_dependencies
+import verify_release
+
+
+class VerifyReleaseTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.names = ["CorgiDesk.exe"] + [f"{package.TAG}-{kind}.zip"
+                                         for kind in ("windows-x64", "source", "repository")]
+        lines = []
+        for name in self.names:
+            data = name.encode("ascii")
+            (self.root / name).write_bytes(data)
+            lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}\r\n")
+        self.sums = "".join(lines).encode("ascii")
+
+    def test_complete_set_and_single_download(self):
+        self.assertEqual(list(verify_release.check_files(self.root, self.sums)), self.names)
+        (self.root / self.names[0]).unlink()
+        self.assertEqual(list(verify_release.check_files(self.root, self.sums, self.names[1])), self.names[1:2])
+        with self.assertRaises(FileNotFoundError):
+            verify_release.check_files(self.root, self.sums)
+
+    def test_missing_signature_never_falls_back_to_checksums(self):
+        (self.root / "SHA256SUMS.txt").write_bytes(self.sums)
+        with self.assertRaises(FileNotFoundError):
+            verify_release.verify(self.root, "A" * 40)
+
+    def test_rejects_changed_or_unlisted_download(self):
+        (self.root / self.names[0]).write_bytes(b"edited")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            verify_release.check_files(self.root, self.sums)
+        with self.assertRaises(ValueError):
+            verify_release.check_files(self.root, self.sums, "other.exe")
+
+    def test_rejects_ambiguous_or_unsafe_manifest(self):
+        exe = b"CorgiDesk.exe"
+        for invalid in (b"", self.sums + self.sums, self.sums.split(b"\n", 1)[1],
+                        self.sums.replace(exe, b"../" + exe), self.sums.replace(exe, b"C:\\file"),
+                        self.sums.replace(package.TAG.encode(), b"CorgiDesk-v0.0.1", 1),
+                        self.sums.replace(b"-source.zip", b"-repository.zip")):
+            with self.subTest(data=invalid[:8]), self.assertRaises(ValueError):
+                verify_release.check_files(self.root, invalid)
+
+    def test_pin_requires_a_full_fingerprint(self):
+        self.assertEqual(verify_release.fingerprint("ab " * 20), "AB" * 20)
+        for value in ("", "A" * 16, "F" * 39, "z" * 40, "--help"):
+            with self.assertRaises(ValueError):
+                verify_release.fingerprint(value)
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_illustrated_mac_setup_is_available_offline_in_both_languages(self):
+        for language, suffix in (("zh", ""), ("en", ".en")):
+            guide = f"MAC_SETUP{suffix}.md"
+            self.assertIn(guide, package.COMMON)
+            self.assertIn(f"({guide})", (ROOT / f"README{suffix}.md").read_text(encoding="utf-8"))
+            text = (ROOT / guide).read_text(encoding="utf-8")
+            for step in range(1, 5):
+                art = f"docs/setup-{language}-{step}.png"
+                self.assertIn(art, package.COMMON)
+                self.assertIn(art, text)
+                self.assertTrue((ROOT / art).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_public_preview_links_point_to_versioned_release_and_private_reports(self):
+        project = "https://github.com/chenhm26/CorgiDesk"
+        for name in ("README.md", "README.en.md"):
+            readme = (ROOT / name).read_text(encoding="utf-8")
+            for kind in ("windows-x64", "source"):
+                self.assertIn(f"{project}/releases/download/v{package.VERSION}/{package.TAG}-{kind}.zip", readme)
+            self.assertIn(f"{project}/issues", readme)
+        security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertEqual(security.count(project + "/security/advisories/new"), 2)
+
+    def test_package_entry_points(self):
+        for command in (["tools/package.py"], ["-m", "tools.package"]):
+            with self.subTest(command=command):
+                result = subprocess.run([sys.executable, *command, "--help"], cwd=ROOT, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"--gpg-fingerprint", result.stdout)
+
+    def test_update_review_uses_numeric_versions_and_ignores_unstable_files(self):
+        index = ('<a href="sample-8.1.9.tar.xz">x</a><a href="sample-8.1.10.tar.xz">x</a>'
+                 '<a href="sample-9.0-rc1.tar.xz">x</a><a href="sample-10.0.tar.xz.asc">x</a>')
+        self.assertEqual(check_dependencies.latest(index, "sample-", ".tar.xz"), "8.1.10")
+
+    def test_update_review_checks_all_pinned_libraries(self):
+        self.assertEqual(set(check_dependencies.pins()), {"webview2-loader", "nettle", "gmp", "zlib"})
+        with self.assertRaises(ValueError):
+            check_dependencies.latest("empty", "sample-", "-x86_64.pkg.tar.zst")
+
+    def test_missing_embedded_licenses_prevent_distribution(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "CorgiDesk.exe"
+            target.write_bytes(b"no license data")
+            with self.assertRaisesRegex(ValueError, "LICENSE"):
+                package.check_licenses(target, Path(folder))
+
+    def test_existing_output_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as folder:
+            build = Path(folder)
+            output = build / package.TAG
+            output.mkdir()
+            old = output / "CorgiDesk.exe"
+            old.write_bytes(b"previous")
+            with self.assertRaises(FileExistsError):
+                package.bundle(build, build)
+            self.assertEqual(old.read_bytes(), b"previous")
+
+    def test_public_files_are_safe_and_include_maintenance_materials(self):
+        files = set(package.source_files())
+        self.assertTrue({"SECURITY.md", "CHANGELOG.md", "BRANDING.md", "VERSION",
+                         ".github/ISSUE_TEMPLATE/bug_report.md", ".github/pull_request_template.md",
+                         ".github/dependabot.yml", "tools/sign.ps1", "tools/check_dependencies.py"} <= files)
+        self.assertFalse(any(p.startswith((".git/", "build", "vendor-cache/", "dist/")) for p in files))
+        self.assertTrue({"tools/verify_release.py", "tests/gpg_release.py"} <= files)
+        self.assertIn("SIGNING.md", package.COMMON)
+        for readme in ("README.md", "README.en.md"):
+            self.assertIn("(SIGNING.md)", (ROOT / readme).read_text(encoding="utf-8"))
+        self.assertNotIn("IMPLEMENTATION_PLAN.md", files)
+        self.assertNotIn("cmake/build-media.sh", files)
+        self.assertNotIn("cmake/AppleMedia.cmake", files)
+        self.assertIn("src/media_audio.cpp", files)
+
+    def test_fictional_mac_file_url_is_not_a_windows_drive(self):
+        package.check_text("tests/example.py", "file:///Users/demo/Document")
+
+    def test_rejects_sensitive_text_without_echoing_it(self):
+        for value in ["-----BEGIN " + "PRIVATE KEY-----", "github_" + "pat_" + "a" * 65,
+                      "C:" + "/Users/" + "privateuser", "x" + "@example.invalid"]:
+            with self.subTest(value=value[:3]), self.assertRaises(ValueError) as error:
+                package.check_text("src/example.cpp", value)
+            self.assertNotIn(value, str(error.exception))
+
+    def test_rejects_armored_private_key_in_release_text(self):
+        with self.assertRaises(ValueError):
+            package.check_text("README.md", "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----")
+
+    def test_requested_gpg_signing_requires_a_full_fingerprint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for invalid in ("", "A" * 16):
+                with self.assertRaisesRegex(ValueError, "fingerprint"):
+                    package.bundle(root, root, gpg_fingerprint=invalid)
+            self.assertFalse((root / package.TAG).exists())
+
+    def test_only_dedicated_public_identity_can_be_exported(self):
+        pin = "A" * 40
+        identity = b"uid:::::::::CorgiDesk Release:\n"
+        primary = b"pub:::::::::\nfpr:::::::::" + pin.encode() + b":\n"
+        extra = b"uid:::::::::Personal <user" + b"@example.invalid>:\n"
+        package.check_release_identity(primary + identity, pin)
+        for data in (primary, primary + extra, primary + identity + extra,
+                     primary + identity + b"uat:::::::::photo:\n", (primary + identity) * 2,
+                     primary.replace(b"A", b"B") + identity):
+            with self.subTest(size=len(data)), self.assertRaises(ValueError) as error:
+                package.check_release_identity(data, pin)
+            self.assertNotIn("Personal", str(error.exception))
+            self.assertNotIn("@", str(error.exception))
+
+    @contextmanager
+    def release_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "CorgiDesk.exe").write_bytes(b"original")
+            for component in ("webview2-loader", "zlib"):
+                license_dir = root / "_deps/ucrt64/share/licenses" / component
+                license_dir.mkdir(parents=True)
+                (license_dir / "LICENSE").write_bytes(b"fixture")
+            with patch.multiple(package, check_version=DEFAULT, check_licenses=DEFAULT, dependencies=DEFAULT,
+                                stage_public_key=DEFAULT, verify_rebuild=DEFAULT, sign=DEFAULT,
+                                sign_manifest=DEFAULT) as calls:
+                yield root, calls
+            self.assertEqual((root / "CorgiDesk.exe").read_bytes(), b"original")
+
+    def test_rebuild_failure_blocks_both_signers(self):
+        windows = {"thumbprint": "A" * 40, "timestamp": "https://example.invalid"}
+        gpg = {"gpg_fingerprint": "B" * 40}
+        for options in (windows, gpg, {**windows, **gpg}):
+            with self.subTest(options=options), self.release_build() as (root, calls):
+                calls["verify_rebuild"].side_effect = ValueError("different program")
+                with self.assertRaisesRegex(ValueError, "different program"):
+                    package.bundle(root, root, **options)
+                calls["sign"].assert_not_called()
+                calls["sign_manifest"].assert_not_called()
+                self.assertFalse((root / package.TAG).exists())
+
+    def test_both_signatures_cover_the_correct_bytes(self):
+        with self.release_build() as (root, calls):
+            def simulate_windows(exe, thumbprint, timestamp):
+                calls["verify_rebuild"].assert_called_once()
+                self.assertEqual(exe.read_bytes(), b"original")
+                exe.write_bytes(b"windows signed fixture")
+
+            def simulate_gpg(output, fingerprint):
+                calls["sign"].assert_called_once()
+                sums = (output / verify_release.MANIFEST).read_bytes()
+                self.assertEqual(len(verify_release.check_files(output, sums)), 4)
+                with ZipFile(output / f"{package.TAG}-windows-x64.zip") as portable:
+                    self.assertEqual(portable.read("CorgiDesk.exe"), b"windows signed fixture")
+
+            calls["sign"].side_effect = simulate_windows
+            calls["sign_manifest"].side_effect = simulate_gpg
+            package.bundle(root, root, "A" * 40, "https://example.invalid", "B" * 40)
+            calls["sign_manifest"].assert_called_once()
+
+    def test_development_package_needs_no_rebuild_or_signature(self):
+        with self.release_build() as (root, calls):
+            package.bundle(root, root)
+            calls["verify_rebuild"].assert_not_called()
+            calls["sign"].assert_not_called()
+            calls["sign_manifest"].assert_not_called()
+            self.assertEqual(len(list((root / package.TAG).iterdir())), 5)
+
+    def test_gpg_failure_discards_staged_files(self):
+        with self.release_build() as (root, calls):
+            calls["sign_manifest"].side_effect = FileNotFoundError("GnuPG")
+            with self.assertRaisesRegex(FileNotFoundError, "GnuPG"):
+                package.bundle(root, root, gpg_fingerprint="F" * 40)
+            calls["sign_manifest"].assert_called_once()
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["CorgiDesk.exe", "_deps"])
+
+    def test_unsigned_file_cannot_pass_a_signing_request(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "CorgiDesk.exe"
+            target.write_bytes(b"unsigned")
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                package.sign(target, "0" * 40, "https://example.invalid/timestamp")
+            self.assertEqual(failure.exception.returncode, 2)
+            self.assertEqual(target.read_bytes(), b"unsigned")
+
+    def test_missing_signing_settings_do_not_fall_back_to_unsigned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for thumbprint, timestamp in (("", ""), ("0" * 40, None), (None, "https://example.invalid")):
+                with self.subTest(thumbprint=thumbprint), self.assertRaisesRegex(ValueError, "sign-with"):
+                    package.bundle(root, root, thumbprint, timestamp)
+            self.assertFalse((root / package.TAG).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

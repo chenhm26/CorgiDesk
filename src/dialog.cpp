@@ -1,0 +1,379 @@
+#include "dialog.hpp"
+#include "window.hpp"
+
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
+#include <windowsx.h>
+
+namespace fit {
+namespace {
+constexpr UINT_PTR iconTimer = 1;
+
+struct Layout {
+    int resource, width, height;
+    wchar_t icon;
+    int focus;
+};
+
+Layout layoutFor(Dialog::Kind kind) {
+    switch (kind) {
+    case Dialog::About:     return {21, 646, 550, L'\uE946', IDOK};
+    case Dialog::Privacy:   return {21, 646, 550, L'\uEA18', IDOK};
+    case Dialog::Clipboard: return {20, 568, 354, L'\uE77F', 211};
+    case Dialog::Send:      return {22, 600, 490, L'\uE898', IDCANCEL};
+    case Dialog::Receive:   return {22, 600, 364, L'\uE896', IDCANCEL};
+    case Dialog::Legacy:    return {23, 576, 338, L'\uE81C', IDCANCEL};
+    case Dialog::Clear:     return {24, 480, 234, L'\uE74D', IDNO};
+    case Dialog::Guide:     return {25, 646, 510, L'\uE736', IDOK};
+    }
+    throw std::invalid_argument("Unknown dialog");
+}
+
+struct Frame {
+    Dialog& spec;
+    const Window& window;
+    Layout layout;
+    float scale = 1;
+    HFONT body{}, emphasis{}, icon{};
+    IconMotion tile{}, close{};
+    ~Frame() {
+        if (icon) DeleteObject(icon);
+        if (body) DeleteObject(body);
+        if (emphasis) DeleteObject(emphasis);
+    }
+
+    int px(int n) const { return int(std::lround(n * scale)); }
+    void arrange(HWND dialog, const RECT* suggested = nullptr);
+    void paint(HWND dialog, HDC dc) const;
+};
+
+void Frame::arrange(HWND dialog, const RECT* suggested) {
+    auto owner = GetWindow(dialog, GW_OWNER);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    auto screen = suggested ? MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST)
+                            : MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(screen, &monitor);
+    auto area = monitor.rcWork;
+    RECT parent{};
+    GetWindowRect(owner, &parent);
+    const int w = layout.width, h = layout.height;
+    scale = std::min({GetDpiForWindow(dialog) / 96.f, (area.right - area.left) / float(w + 24),
+                      (area.bottom - area.top) / float(h + 24)});
+    LONG x = suggested ? suggested->left : (parent.left + parent.right - px(w)) / 2;
+    LONG y = suggested ? suggested->top : (parent.top + parent.bottom - px(h)) / 2;
+    SetWindowPos(dialog, nullptr, std::clamp(x, area.left, area.right - px(w)),
+                 std::clamp(y, area.top, area.bottom - px(h)), px(w), px(h),
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+    auto font = [&](const wchar_t* face, int weight) {
+        return CreateFontW(-px(14), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+    };
+    auto face = spec.chinese ? L"Microsoft YaHei UI" : L"Segoe UI";
+    auto oldBody = body, oldEmphasis = emphasis, oldIcon = icon;
+    body = font(face, FW_NORMAL);
+    emphasis = font(face, FW_SEMIBOLD);
+    icon = font(L"Segoe MDL2 Assets", FW_NORMAL);
+    auto place = [&](int id, int left, int top, int width, int height, HFONT type) {
+        auto control = GetDlgItem(dialog, id);
+        MoveWindow(control, px(left), px(top), px(width), px(height), FALSE);
+        if (type) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(type), FALSE);
+    };
+    place(IDCLOSE, w - 56, 18, 36, 36, icon);
+    if (spec.kind == Dialog::Legacy) {
+        place(IDNO, 28, h - 55, 130, 38, body);
+        place(IDCANCEL, w - 294, h - 55, 108, 38, body);
+        place(IDYES, w - 174, h - 55, 146, 38, emphasis);
+    } else {
+        if (spec.kind == Dialog::Guide)
+            place(602, w - 256, h - 55, 108, 38, body);
+        else if (spec.kind != Dialog::Privacy && spec.kind != Dialog::About)
+            place(spec.kind == Dialog::Clear ? IDNO : IDCANCEL, w - 256, h - 55, 108, 38, body);
+        place(spec.kind == Dialog::Clear ? IDYES : IDOK, w - 136, h - 55, 108, 38, emphasis);
+    }
+
+    switch (spec.kind) {
+    case Dialog::Guide:
+        place(601, 28, 91, w - 56, 68, body);
+        break;
+    case Dialog::About: case Dialog::Privacy:
+        if (spec.kind == Dialog::About) place(302, w - 256, h - 55, 108, 38, body);
+        else ShowWindow(GetDlgItem(dialog, 302), SW_HIDE);
+        place(301, 28, 90, w - 40, h - 190, nullptr);
+        break;
+    case Dialog::Clipboard:
+        place(211, 28, 88, w - 56, 30, emphasis);
+        place(212, 28, 123, w - 56, 46, body);
+        place(205, 28, 189, w - 56, 30, emphasis);
+        place(208, 28, 224, w - 56, 46, body);
+        break;
+    case Dialog::Send:
+    case Dialog::Receive: {
+        place(401, 28, 89, w - 56, 26, emphasis);
+        const bool send = spec.kind == Dialog::Send;
+        const int listHeight = send ? 84 : 92;
+        place(402, 40, 130, w - 80, listHeight, body);
+        auto list = GetDlgItem(dialog, 402);
+        ShowScrollBar(list, SB_VERT, FALSE);
+        auto dc = GetDC(list);
+        auto saved = SelectObject(dc, body);
+        TEXTMETRICW metrics{};
+        GetTextMetricsW(dc, &metrics);
+        SelectObject(dc, saved);
+        ReleaseDC(list, dc);
+        if (SendMessageW(list, EM_GETLINECOUNT, 0, 0) * metrics.tmHeight > px(listHeight))
+            ShowScrollBar(list, SB_VERT, TRUE);
+        if (send) {
+            place(404, 28, 240, w - 56, 24, emphasis);
+            place(403, 66, 276, w - 272, 23, body);
+            // After a Finder selection the last component identifies the folder.
+            if (!suggested) {
+                auto path = GetDlgItem(dialog, 403);
+                int end = GetWindowTextLengthW(path);
+                SendMessageW(path, EM_SETSEL, end, end);
+                SendMessageW(path, EM_SCROLLCARET, 0, 0);
+            }
+            place(406, w - 182, 266, 154, 42, emphasis);
+            for (int i = 0; i < 4; ++i)
+                place(407 + i, 28 + i * 138, 320, 130, 32, body);
+        }
+        place(405, 28, send ? 364 : 247, w - 56, 44, body);
+        break;
+    }
+    case Dialog::Legacy:
+        place(501, 28, 94, w - 56, 50, body);
+        place(502, 28, 150, w - 56, 50, body);
+        place(503, 28, 206, w - 56, 50, body);
+        break;
+    case Dialog::Clear:
+        place(501, 28, 94, w - 56, 60, body);
+        break;
+    }
+    if (oldBody) DeleteObject(oldBody);
+    if (oldEmphasis) DeleteObject(oldEmphasis);
+    if (oldIcon) DeleteObject(oldIcon);
+}
+
+void Frame::paint(HWND dialog, HDC dc) const {
+    RECT r{};
+    GetClientRect(dialog, &r);
+    const auto& ui = window.colors();
+    const float w = r.right / scale, h = r.bottom / scale;
+    Canvas c;
+    c.preparePrint(dc, r.right, r.bottom);
+    c.begin(ui.surface);
+    c.ui(scale);
+    bool danger = spec.kind == Dialog::Clear;
+    c.fill(box(28, 17, 38, 38), danger ? ui.dangerFill : ui.wash, 10);
+    c.symbol(layout.icon, box(28, 17, 38, 38), 21, danger ? ui.danger : ui.accent, tile.at(GetTickCount64()));
+    c.label(spec.title, box(80, 0, w - 152, 72), 20, ui.ink, true);
+    c.line(0, 72, w, 72, ui.separator);
+    c.line(0, h - 72, w, h - 72, ui.separator);
+    if (!spec.footer.empty()) c.label(spec.footer, box(28, h - 72, w - 180, 72), 13, ui.muted);
+    if (spec.kind == Dialog::Clipboard) c.line(28, 177, w - 28, 177, ui.separator);
+    if (spec.kind == Dialog::Guide) spec.drawGuide(c, ui);
+    if (spec.kind == Dialog::Send || spec.kind == Dialog::Receive) {
+        auto list = box(28, 120, w - 56, spec.kind == Dialog::Send ? 104 : 112);
+        bool active = GetFocus() == GetDlgItem(dialog, 402);
+        c.fill(list, ui.panel, 8);
+        c.outline(list, active ? ui.accent : ui.border, 8, active ? 1.8f : 1.f);
+        if (spec.kind == Dialog::Send) {
+            active = GetFocus() == GetDlgItem(dialog, 403);
+            auto stroke = spec.invalidPath ? ui.danger : active ? ui.accent : ui.border;
+            c.outline(box(28, 266, w - 222, 42), stroke, 8, active || spec.invalidPath ? 1.8f : 1.f);
+            c.symbol(L'\uF12B', box(40, 266, 18, 42), 16, active || spec.invalidPath ? stroke : ui.muted);
+        }
+    }
+    c.finish();
+}
+
+// Keep the buttons' native keyboard and accessibility semantics.
+INT_PTR drawButton(HWND dialog, LPARAM lp, Frame& frame) {
+    const auto& ui = frame.window.colors();
+    auto draw = reinterpret_cast<NMCUSTOMDRAW*>(lp);
+    if (draw->hdr.code != NM_CUSTOMDRAW || draw->dwDrawStage != CDDS_PREPAINT) return FALSE;
+    auto control = draw->hdr.hwndFrom;
+    auto type = GetWindowLongW(control, GWL_STYLE) & BS_TYPEMASK;
+    bool toggle = type == BS_AUTOCHECKBOX;
+    if (!toggle && type != BS_PUSHBUTTON && type != BS_DEFPUSHBUTTON) return FALSE;
+    auto id = draw->hdr.idFrom;
+    auto now = GetTickCount64();
+    if (id == IDCLOSE && frame.window.motionEnabled()) {
+        float next = draw->uItemState & CDIS_SELECTED ? -1.f : draw->uItemState & CDIS_HOT ? 1.f : 0.f;
+        if (next != frame.close.target) {
+            frame.close.move(next, now);
+            SetTimer(dialog, iconTimer, 16, nullptr);
+        }
+    }
+    auto dc = draw->hdc;
+    auto saved = SaveDC(dc);
+    if (!saved) return FALSE;
+    RECT r = draw->rc;
+    FillRect(dc, &r, background(dc, ui.surface));
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)));
+    SetBkMode(dc, TRANSPARENT);
+    bool hot = draw->uItemState & (CDIS_HOT | CDIS_SELECTED);
+    COLORREF accent = nativeColor(hot ? ui.primaryHot : ui.primary);
+    wchar_t caption[128]{};
+    GetWindowTextW(control, caption, int(std::size(caption)));
+    if (toggle) {
+        bool on = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        bool enabled = IsWindowEnabled(control);
+        int h = (r.bottom - r.top) * 2 / 3, w = h * 7 / 4;
+        int x = r.right - w - 2, y = (r.bottom + r.top - h) / 2;
+        SetDCBrushColor(dc, !enabled ? nativeColor(ui.separator) : on ? accent : nativeColor(ui.track));
+        RoundRect(dc, x, y, x + w, y + h, h, h);
+        SetDCBrushColor(dc, RGB(255, 255, 255));
+        if (on) x += w - h;
+        Ellipse(dc, x + 2, y + 2, x + h - 2, y + h - 2);
+        SetTextColor(dc, nativeColor(enabled ? ui.ink : ui.disabled));
+        r.right -= w + 10;
+    } else {
+        bool primary = id == IDOK || (id == IDYES && frame.spec.kind == Dialog::Legacy);
+        bool danger = (id == IDYES && frame.spec.kind == Dialog::Clear) ||
+                      (id == IDNO && frame.spec.kind == Dialog::Legacy);
+        bool closeIcon = id == IDCLOSE;
+        int corner = (r.bottom - r.top) * 2 / 5;
+        const bool selected = frame.spec.selectedFolder && id == UINT(frame.spec.selectedFolder);
+        auto fill = hot ? ui.hover : selected ? ui.selected : ui.raised;
+        if (danger) fill = hot ? blend(ui.dangerFill, ui.dangerBorder, 0.5f) : ui.dangerFill;
+        if (id == 406) fill = hot ? ui.selected : ui.wash;
+        if (closeIcon) fill = hot ? ui.dangerFill : ui.surface;
+        SetDCBrushColor(dc, primary ? accent : nativeColor(fill));
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, corner, corner);
+        auto ink = !IsWindowEnabled(control) ? ui.disabled :
+                   danger || (closeIcon && hot) ? ui.danger : (selected || id == 406) ? ui.accent : ui.ink;
+        SetTextColor(dc, nativeColor(primary ? white : ink));
+        if (closeIcon) {
+            lstrcpyW(caption, L"\uE8BB");
+            OffsetRect(&r, 0, -std::lround(2 * frame.close.at(now) * frame.scale));
+        }
+    }
+    DrawTextW(dc, caption, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (toggle ? DT_LEFT : DT_CENTER));
+    if ((draw->uItemState & CDIS_FOCUS) && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        if (toggle) {
+            SIZE size{};
+            GetTextExtentPoint32W(dc, caption, lstrlenW(caption), &size);
+            r.right = std::min(r.right, r.left + size.cx + 4);
+        }
+        InflateRect(&r, toggle ? 0 : -5, -4);
+        DrawFocusRect(dc, &r);
+    }
+    RestoreDC(dc, saved);
+    SetWindowLongPtrW(dialog, DWLP_MSGRESULT, CDRF_SKIPDEFAULT);
+    return TRUE;
+}
+
+void applyTheme(HWND dialog, Frame& frame) {
+    BOOL dark = frame.window.colors().dark;
+    DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    if (auto list = GetDlgItem(dialog, 402))
+        SetWindowTheme(list, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    if (frame.spec.applyTheme) frame.spec.applyTheme(dialog);
+    RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+INT_PTR CALLBACK dialogProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCALCSIZE) return TRUE;
+    auto frame = reinterpret_cast<Frame*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (msg == WM_INITDIALOG) {
+        frame = reinterpret_cast<Frame*>(lp);
+        SetWindowLongPtrW(dialog, DWLP_USER, lp);
+        auto& spec = frame->spec;
+        SetWindowTextW(dialog, spec.title.c_str());
+        SetDlgItemTextW(dialog, IDCLOSE, spec.chinese ? L"关闭" : L"Close");
+        if (spec.initialize) spec.initialize(dialog);
+        frame->arrange(dialog);
+        applyTheme(dialog, *frame);
+        if (frame->window.motionEnabled()) {
+            frame->tile.play(GetTickCount64());
+            SetTimer(dialog, iconTimer, 16, nullptr);
+        }
+        auto focus = GetDlgItem(dialog, frame->layout.focus);
+        SetFocus(IsWindowEnabled(focus) ? focus : GetDlgItem(dialog, IDCANCEL));
+        return FALSE;
+    }
+    if (!frame) return FALSE;
+    auto& spec = frame->spec;
+    switch (msg) {
+    case WM_TIMER: {
+        if (wp != iconTimer) return FALSE;
+        if (!frame->window.motionEnabled()) {
+            frame->tile = {};
+            frame->close = {};
+        }
+        if (GetTickCount64() >= std::max(frame->tile.until(), frame->close.until())) KillTimer(dialog, iconTimer);
+        RECT tile{0, 0, frame->px(76), frame->px(72)};
+        InvalidateRect(dialog, &tile, FALSE);
+        InvalidateRect(GetDlgItem(dialog, IDCLOSE), nullptr, FALSE);
+        return TRUE;
+    }
+    case WM_NCHITTEST: {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(dialog, &p);
+        int hit = p.y < frame->px(72) && ChildWindowFromPoint(dialog, p) == dialog ? HTCAPTION : HTCLIENT;
+        SetWindowLongPtrW(dialog, DWLP_MSGRESULT, hit);
+        return TRUE;
+    }
+    case WM_DPICHANGED:
+        frame->arrange(dialog, reinterpret_cast<RECT*>(lp));
+        InvalidateRect(dialog, nullptr, TRUE);
+        return TRUE;
+    case refreshPalette:
+        applyTheme(dialog, *frame);
+        return TRUE;
+    case WM_ERASEBKGND: return TRUE;
+    case WM_PAINT: case WM_PRINTCLIENT: {
+        PAINTSTRUCT paint{};
+        HDC dc = wp ? reinterpret_cast<HDC>(wp) : BeginPaint(dialog, &paint);
+        try {
+            frame->paint(dialog, dc);
+        } catch (HRESULT) {
+            OutputDebugStringW(L"CorgiDesk could not render a dialog.\n");
+        }
+        if (!wp) EndPaint(dialog, &paint);
+        return TRUE;
+    }
+    case WM_CLOSE:
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    case WM_COMMAND: {
+        int id = LOWORD(wp), event = HIWORD(wp);
+        if (event == EN_SETFOCUS || event == EN_KILLFOCUS) InvalidateRect(dialog, nullptr, FALSE);
+        if (spec.command && spec.command(dialog, id, event)) return TRUE;
+        if (id == IDCLOSE) id = IDCANCEL;
+        if (id != IDCANCEL && id != IDOK && id != IDYES && id != IDNO) return FALSE;
+        EndDialog(dialog, id);
+        return TRUE;
+    }
+    case WM_CTLCOLORDLG: case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_NOTIFY: {
+        HIGHCONTRASTW contrast{sizeof(HIGHCONTRASTW), 0, nullptr};
+        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+            (contrast.dwFlags & HCF_HIGHCONTRASTON)) return FALSE;
+        if (msg == WM_NOTIFY) return drawButton(dialog, lp, *frame);
+        const auto& ui = frame->window.colors();
+        auto dc = reinterpret_cast<HDC>(wp);
+        int id = GetDlgCtrlID(reinterpret_cast<HWND>(lp));
+        bool muted = id == 212 || id == 208 || id == 405 || id == 502 || id == 503;
+        auto ink = id == 405 && spec.invalidPath ? ui.danger : muted ? ui.muted : ui.ink;
+        SetTextColor(dc, nativeColor(ink));
+        return reinterpret_cast<INT_PTR>(background(dc, id == 402 ? ui.panel : ui.surface));
+    }
+    }
+    return FALSE;
+}
+} // namespace
+
+INT_PTR Dialog::show(HWND owner) {
+    auto window = reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
+    if (!window) return -1;
+    Frame frame{*this, *window, layoutFor(kind)};
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(frame.layout.resource), owner,
+                           dialogProc, reinterpret_cast<LPARAM>(&frame));
+}
+
+} // namespace fit

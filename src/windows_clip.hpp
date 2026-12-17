@@ -1,0 +1,16 @@
+#pragma once
+
+#include "cliptext.hpp"
+
+namespace fit {
+
+bool clipboardFocus(HWND owner);
+DWORD clipboardSequence(HWND owner);
+ClipCode writeWindowsFiles(HWND owner, DWORD expectedSequence, const std::vector<std::wstring>& paths);
+void releaseWindowsFiles(HWND owner);
+bool hasWindowsFiles(HWND owner);
+std::vector<std::wstring> readWindowsFiles(HWND owner);
+ClipResult readWindowsText(HWND owner);
+ClipCode writeWindowsText(HWND owner, DWORD expectedSequence, const std::string& text);
+
+} // namespace fit

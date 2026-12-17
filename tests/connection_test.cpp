@@ -1,0 +1,166 @@
+#include "session.hpp"
+#include "apple_wire.hpp"
+#include "keyboard.hpp"
+
+#include <chrono>
+#include <iostream>
+#include <thread>
+
+using namespace fit;
+using namespace std::chrono_literals;
+
+#define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
+
+static void checkFrames() {
+    Patches patches;
+    for (int i = 0; i < 97; ++i) addPatch(patches, {2 * i, 0, 1, 1});
+    CHECK(patches.size() == 1 && patches[0] == Box(0, 0, 193, 1));
+    addPatch(patches, {0, 1, 193, 1});
+    CHECK(patches.size() == 1 && patches[0] == Box(0, 0, 193, 2));
+    Frames frames;
+    uint32_t source[12]{1,2,3,4,5,6,7,8,9,10,11,12};
+    CHECK(frames.publish(4, 3, source, 4, {{0, 0, 4, 3}}));
+    source[1] = 200;
+    CHECK(!frames.publish(4, 3, source, 4, {{1, 0, 1, 1}}));
+    frames.read([](int w, int h, const uint32_t* data, const auto& rects) {
+        CHECK(w == 4 && h == 3 && data[1] == 200 && data[11] == 12);
+        CHECK(rects.size() == 1 && rects[0] == Box(0, 0, 4, 3));
+    });
+    source[1] = 0;
+    source[6] = 900;
+    CHECK(frames.publish(4, 3, source, 4, {{2, 1, 1, 1}}));
+    frames.read([](int, int, const uint32_t* data, const auto& rects) {
+        CHECK(data[1] == 200 && data[6] == 900);
+        CHECK(rects.size() == 1 && rects[0] == Box(2, 1, 1, 1));
+    });
+    source[0] = 100;
+    source[11] = 1200;
+    CHECK(frames.publish(4, 3, source, 4, {{0, 0, 1, 1}}));
+    CHECK(!frames.publish(4, 3, source, 4, {{3, 2, 1, 1}}));
+    frames.read([](int, int, const uint32_t* data, const auto& rects) {
+        CHECK(rects.size() == 2 && data[0] == 100 && data[1] == 200 && data[11] == 1200);
+    });
+    CHECK(frames.publish(2, 1, source, 4, {{0, 0, 2, 1}}));
+    frames.read([](int w, int h, const uint32_t* data, const auto& rects) {
+        CHECK(w == 2 && h == 1 && data[1] == 0 && rects[0] == Box(0, 0, 2, 1));
+    });
+}
+
+static void checkWire() {
+    apple::Buffer data;
+    data.writeU8(0x12);
+    CHECK(!data.hasData(2) && data.pos() == 0);
+    data.writeU8(0x34);
+    data.writeU32(0xfedcba98);
+    CHECK(data.peekU32(2) == 0xfedcba98 && data.pos() == 0);
+    CHECK(data.readU16() == 0x1234 && data.pos() == 2);
+    data.pad(65536);
+    data.skip(3);
+    data.writeU16(0xabcd);
+    CHECK(data.readU8() == 0x98);
+    data.skip(65536);
+    CHECK(data.readU16() == 0xabcd && !data.hasData(1));
+    CHECK(data.pos() == 65544);
+    try {
+        data.readU32();
+        CHECK(false);
+    } catch (const std::out_of_range&) {}
+    try {
+        data.pad(SIZE_MAX);
+        CHECK(false);
+    } catch (const std::length_error&) {}
+}
+
+static void checkKeyboard() {
+    CHECK(keysym(VK_CONTROL, 0, true) == 0xffeb);
+    CHECK(keysym(VK_CONTROL, 0, false) == 0xffe3);
+    CHECK(keysym(VK_CONTROL, 1 << 24, true) == 0xffe4);
+    CHECK(keysym(VK_SHIFT, 0x36 << 16, true) == 0xffe2);
+    CHECK(keysym(VK_RETURN, 1 << 24, true) == 0xff8d);
+    CHECK(keysym(VK_NUMPAD9, 0, true) == 0xffb9);
+    CHECK(keysym(VK_F24, 0, true) == 0xffd5);
+}
+
+static void checkSession(int port, std::string mode) {
+    Options options;
+    options.endpoint = {L"127.0.0.1", static_cast<uint16_t>(port)};
+    options.username = "fixture";
+    options.advertiseClipboard = mode == "no_encryption" || mode == "bad_encryption";
+    if (mode == "bandwidth") options.profile = Profile::Bandwidth;
+    if (mode == "lan") options.profile = Profile::Local;
+    options.password = "test";
+    Session client(std::move(options), [] {});
+    auto deadline = std::chrono::steady_clock::now() + 7s;
+    bool sent = false;
+    while (!client.done() && std::chrono::steady_clock::now() < deadline) {
+        if (mode == "cancel") {
+            std::this_thread::sleep_for(100ms);
+            client.stop();
+            break;
+        }
+        if (client.updates && mode == "raw") {
+            client.frames.read([](int w, int h, const uint32_t* data, const auto&) {
+                CHECK(w == 4096 && h == 2160);
+                CHECK(data[0] == 0x563412 && data[4095] == 0x563412 && data[w * h - 1] == 0x563412);
+            });
+            client.stop();
+            return;
+        }
+        if (client.updates >= 1 && !sent) {
+            auto cursor = client.takeCursor();
+            CHECK(cursor && cursor->size == Point(2, 2));
+            CHECK(cursor->hotspot == Point(1, 1));
+            CHECK(cursor->rgba[0] == 255 && cursor->rgba[3] == 255 && cursor->rgba[7] == 0);
+            client.frames.read([](int w, int h, const uint32_t* data, const auto&) {
+                CHECK(w == 64 && h == 32);
+                CHECK((data[0] & 0xffffff) == 0xff0000);
+                CHECK((data[4 * w + 5] & 0xffffff) == 0x00ff00);
+                CHECK((data[7 * w + 6] & 0xffffff) == 0x00ff00);
+            });
+            client.pointer({13, 21}, 1);
+            client.pointer({13, 21}, 0);
+            client.key(65, 'a', true);
+            client.release();
+            sent = true;
+        }
+        std::this_thread::sleep_for(2ms);
+    }
+    CHECK(client.done());
+    if (mode == "cancel") {
+        CHECK(client.failure() == Failure::None);
+    } else if (mode == "standard" || mode == "legacy" || mode == "no_extensions" || mode == "empty_commands") {
+        CHECK(!sent && !client.updates && client.failure() == Failure::AppleRequired);
+    } else if (mode == "unsupported" || mode == "password_only") {
+        CHECK(client.failure() == Failure::Method);
+    } else if (mode == "no_encryption" || mode == "bad_encryption") {
+        CHECK(!sent && !client.updates && !client.encrypted);
+        CHECK(!client.appleClipboard && !client.appleFiles && !client.takeClipboard());
+        CHECK(client.failure() == (mode == "no_encryption" ? Failure::EncryptionRequired : Failure::Protocol));
+    } else if (mode == "denied") {
+        CHECK(client.failure() == Failure::Auth);
+    } else if (mode == "bad_bounds" || mode == "unknown" || mode == "unexpected_text") {
+        CHECK(client.failure() == Failure::Protocol && !client.updates);
+    } else if (mode == "oversize") {
+        CHECK(client.failure() == Failure::Size);
+    } else {
+        if (client.failure() != Failure::Closed)
+            throw std::runtime_error("Unexpected disconnect: " + client.detail());
+        CHECK(client.encrypted && sent && client.updates >= 2);
+        client.frames.read([](int w, int h, const uint32_t* data, const auto&) {
+            CHECK(w == 40 && h == 20 && (data[799] & 0xffffff) == 0x0000ff);
+        });
+    }
+}
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 1) {
+            checkFrames();
+            checkWire();
+            checkKeyboard();
+        } else checkSession(std::stoi(argv[1]), argv[2]);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

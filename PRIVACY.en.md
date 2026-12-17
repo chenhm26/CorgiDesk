@@ -1,0 +1,37 @@
+CorgiDesk privacy notice · 16 December 2026
+
+You can connect without saving anything. CorgiDesk never saves your login password or uploads your history, screen, keystrokes or clipboard contents to the developer.
+
+Local history
+
+Both options start off for a new Mac. With Remember address enabled, CorgiDesk saves the hostname or IP, port and last successful connection time for reuse once the desktop appears. Remember username also saves the short name for that Mac.
+
+Windows DPAPI encrypts up to 10 entries for the current Windows user. The default file is %LOCALAPPDATA%\CorgiDesk\history.txt. If the CorgiDesk folder is absent, the app looks for KoalaDesk and then FrameFit. It uses the first existing folder without copying your history. After 90 days without a successful connection, an entry is removed the next time you start CorgiDesk, open Recent or update history. Viewing the list does not extend retention.
+
+Theme and motion follow Windows by default. When you change the theme, motion or connection chimes, CorgiDesk saves your choices in preferences.ini in the same folder. This file contains no connection details. Clearing history keeps these preferences. To restore defaults, close CorgiDesk and delete preferences.ini.
+
+Review and deletion
+
+Uncheck an option to delete the saved value immediately, even without reconnecting. Removing an address also removes its username. You can still use the text in the form for this login. In Recent, use Remove for one entry or Clear all for the entire list. Clear history before deleting the portable app. Deleting the app alone leaves history on this PC.
+
+On upgrade, you can encrypt and keep old entries, delete them or decide later. Old entries have no individual dates, so their retention starts at import. Deferring leaves the old plaintext file in place and pauses saving. Reopen Recent to decide.
+
+Connections and sharing
+
+CorgiDesk uses the system resolver for hostnames and your credentials to sign in to the selected Mac. It exchanges screen and input data with the Mac.
+
+Clipboard sharing starts off and resets to off on disconnect. The two devices check for clipboard and file transfer support at connection time without exchanging clipboard contents. You can opt in at sign-in or switch sharing on or off under Clipboard in the viewer toolbar. Copy and paste can transfer content between devices only while sharing is on. Sharing stays off if the Mac does not offer its native clipboard.
+
+Images, files and folders require an encrypted session. When you select, drop or paste items, CorgiDesk scans names, paths, sizes and subfolders locally, including hidden items. After you confirm, it sends the destination path, folder structure, names and content to the Mac. Cancellation or disconnection can leave partial items on the Mac.
+
+When you press Left Ctrl+C in Finder, CorgiDesk requests file addresses and content. If only names and icons are available, it sends Option + Command + C and checks the paths against your selection before downloading. Copy files and folders from Finder, Send copied items to selected Finder folder, and Use selection also send this shortcut and ask you to review the paths. These path requests replace the Mac clipboard contents.
+
+For clipboard downloads, CorgiDesk creates a separate Clip- folder in the local data folder described above. It puts the top-level paths on the Windows clipboard once the full batch is ready. Replacing the clipboard or exiting normally clears the cache. Save items copied in Finder stages each file or folder in your chosen directory and renames it on completion. CorgiDesk attempts to clean up incomplete items on cancellation or failure. A crash or files in use can leave cached data behind. Completed saves and pasted copies remain.
+
+High Performance uses encrypted UDP for video and system sound and may blank the physical Mac display. Mute stops local playback. Standard mode receives no audio.
+
+On receiving High Performance audio, the app starts a hidden local WebView2 instance. Only audio is passed to its embedded decoding page, which does not visit external websites. The app temporarily extracts the loader to the local data folder described above and removes it when the audio session closes normally. WebView2 retains runtime data in the WebView2 subfolder. Runtime updates and diagnostics are governed by Microsoft and system settings.
+
+Anyone using the same Windows account may see saved entries. CorgiDesk cannot verify the identity of the Mac. Check its address and use a trusted LAN or authenticated VPN. The protocol negotiates desktop encryption after account sign-in. If encryption is unavailable or negotiation fails, the viewer disconnects before exchanging screen, input or clipboard content.
+
+Use GitHub Issues for ordinary questions. Follow SECURITY.md to report security concerns privately. Omit real addresses, logins, passwords, history files and sensitive screenshots.

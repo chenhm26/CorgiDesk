@@ -1,0 +1,255 @@
+"""Apple Standard quality loopback. Synthetic accounts and screen data only."""
+from contextlib import closing
+from pathlib import Path
+from struct import pack, unpack
+from tempfile import TemporaryDirectory
+import subprocess
+import sys
+import time
+import zlib
+
+from loopback import handshake, listener, read, rect, update
+from apple_records import Records, aes
+
+
+def counted(body):
+    return pack(">I", len(body)) + body
+
+
+def repeat(command, count):
+    count -= 17
+    assert 128 <= count < 16384
+    return f"{command:03b}11111{128 | (count & 127):08b}{count >> 7:08b}"
+
+
+def adaptive(commands, data=""):
+    def packed(bits):
+        bits += "01101101"
+        bits = bits.ljust((len(bits) + 7) // 8 * 8, "0")
+        return int(bits, 2).to_bytes(len(bits) // 8, "big")
+    command = packed("0" + commands)
+    return bytes([0, 6, 15, 0, 0, 6 + len(command)]) + command + packed(data)
+
+
+def setup(conn, mode):
+    assert read(conn, 20) == pack(">Bxxx4B3H3B3x", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+    encodings(conn, mode)
+    w, h = (1920, 1080) if mode in ("controls", "slow") else (16, 8)
+    assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, w, h)
+    return True
+
+
+def encodings(conn, mode):
+    msg, count = unpack(">BxH", read(conn, 4))
+    assert msg == 2
+    enc = unpack(">" + "i" * count, read(conn, count * 4))
+    assert {0, 6, -223, -224, 1104, 1105} <= set(enc)
+    assert (1011 in enc) == (mode != "full")
+    if mode != "full":
+        assert enc.index(1011) < enc.index(6)
+
+
+def layout(w, h, factor):
+    data = pack(">5HIIHdd40x", 5, 1920, 1080, w, h, 1, 4, 1, 1.0, factor)
+    return update(rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data))
+
+
+def pushing(w, h, interval=0):
+    return pack(">BBHI4H", 9, 0, 1, interval, 0, 0, w, h)
+
+
+def desktop(sock, mode, commands):
+    channel = Records(sock)
+    w, h = (1920, 1080) if mode in ("controls", "slow") else (16, 8)
+    assert handshake(sock, "mac", w, h, commands=commands | {18}, clipboard=False, channel=channel)
+    assert setup(channel, mode)
+    return channel
+
+
+def control(conn):
+    # Input still uses the original coordinates until the Mac confirms scaling.
+    conn = desktop(conn, "controls", {8, 9, 10, 23, 33})
+    conn.sendall(layout(1920, 1080, 1))
+    assert read(conn, 10) == pack(">Bxd", 8, 2 / 3)
+    assert read(conn, 16) == pushing(1920, 1080)
+    conn.sendall(layout(1280, 720, 2 / 3))
+    assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 1280, 720)
+    assert read(conn, 16) == pushing(1280, 720)
+    conn.sendall(update(rect(0, 0, 0, 0, 1011, counted(b"\x02" + bytes([1]) * 128)),
+                        rect(0, 0, 8, 8, 1011, counted(adaptive("0000"))),
+                        rect(8, 0, 8, 8, 1011, counted(adaptive("0000"))))[:-6])
+    # Hold the final bytes back until the viewer has sent input.
+    assert read(conn, 12) == b"".join(pack(">BBHH", 5, btn, 960, 540) for btn in (2, 0))
+    for dx, dy in ((0, 40), (-10, 0)):
+        event = read(conn, 58)
+        assert event[:8] == bytes.fromhex("170000360001000b")
+        assert unpack(">iii", event[26:38]) == (dx, dy, 0)
+        assert unpack(">IHH", event[50:]) == (2, 960, 540)
+    assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 0xffe7) for down in (1, 0))
+    assert read(conn, 4) == bytes.fromhex("0a000000")
+    assert read(conn, 4) == bytes.fromhex("0a000001")
+    assert read(conn, 16) == pushing(1280, 720, 0xffffffff)
+    assert read(conn, 10) == pack(">BB4H", 3, 1, 0, 0, 1280, 720)
+    assert read(conn, 16) == pushing(1280, 720)
+    conn.sendall(adaptive("0000")[-6:])
+    while conn.recv(4096):
+        pass
+
+
+def exercise(conn, mode, folder):
+    if mode.startswith("startup"):
+        conn = desktop(conn, mode, {9, 33})
+        conn.sendall(layout(16, 8, 1))
+        assert read(conn, 16) == pushing(16, 8)
+        stripe = bytes.fromhex("12345600") * 64
+        corner = rect(12, 0, 4, 2, 0, b"\xff" * 32)
+        if mode != "startup_complete":
+            # A changing notification in the top right is not a complete screen,
+            # even when its overlapping rectangles add up to the screen area.
+            conn.sendall(update(corner) * 16)
+            assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 8)
+            conn.sendall(update(corner))
+        if mode != "startup_timeout":
+            conn.sendall(update(rect(8, 0, 8, 8, 0, stripe)))
+            conn.sendall(update(rect(0, 0, 8, 8, 0, stripe)))
+        # A redundant full request would arrive here ahead of the key.
+        assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 97) for down in (1, 0))
+        return
+    if mode == "transfer":
+        from apple_transfer import transfer
+        channel = Records(conn)
+        assert handshake(conn, "mac", 16, 8, commands={18, 31, 33, 34}, channel=channel)
+        assert setup(channel, mode)
+        channel.send_record(update(rect(0, 0, 16, 8, 0, bytes(512))))
+        assert read(channel, 10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
+        return transfer(channel, Path(folder))
+    if mode == "display":
+        conn = desktop(conn, mode, {8, 9, 13, 33})
+
+        def show(screen, w, h, factor):
+            data = pack(">5HIIH", 5, w, h, w, h, screen, 4, 3)
+            for number, flags in [(14, 1), (42, 0), (43, 2)]:
+                data += pack(">ddI8H I16x", 1, factor, number, 0, 0, 1080, 1920,
+                             0, 0, 1080, 1920, flags)
+            conn.sendall(update(rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data),
+                                rect(0, 0, 8, 8, 0, bytes(256))))
+            if screen == 42 and w == 1920:
+                assert read(conn, 10) == pack(">Bxd", 8, 2 / 3)
+            assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, w, h)
+            assert read(conn, 16) == pushing(w, h)
+
+        show(0xffffffff, 3840, 1080, 1)
+        assert read(conn, 8) == pack(">BxxxI", 13, 42)
+        show(42, 1920, 1080, 1)
+        assert read(conn, 10) == pack(">Bxd", 8, 800 / 1920)
+        assert read(conn, 6) == pack(">BBHH", 5, 0, 100, 100)
+        show(42, 800, 450, 800 / 1920)
+        assert read(conn, 6) == pack(">BBHH", 5, 0, 240, 240)
+        for quality in ("full", "adaptive"):
+            encodings(conn, quality)
+            assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 800, 450)
+        assert read(conn, 10) == pack(">Bxd", 8, 1.0)
+        assert read(conn, 8) == pack(">BBxxI", 13, 1, 0)
+        show(0xffffffff, 3840, 1080, 1)
+        while conn.recv(4096):
+            pass
+        return
+    if mode == "controls":
+        return control(conn)
+    if mode == "slow":
+        channel = conn = desktop(conn, mode, {8, 9, 33})
+        conn.send_record(layout(1920, 1080, 1))
+        assert read(conn, 10) == pack(">Bxd", 8, 2 / 3)
+        assert read(conn, 16) == pushing(1920, 1080)
+        conn.send_record(layout(1280, 720, 2 / 3))
+        assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 1280, 720)
+        assert read(conn, 16) == pushing(1280, 720)
+        conn.send_record(update(rect(0, 0, 0, 0, 1011, counted(b"\x02" + bytes([1]) * 128))))
+        for pattern in ("10101010", "01010101"):
+            tile = "00000000" + pattern * 8
+            body = adaptive(repeat(3, 3600), tile * 3600)
+            conn.send_record(update(rect(0, 0, 480, 480, 1011, counted(body))), slow=True)
+        assert read(conn, 10) == pack(">Bxd", 8, 0.5)
+        assert read(conn, 16) == pushing(1280, 720, 20000)
+        conn.send_record(layout(960, 540, 0.5))
+        assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 960, 540)
+        assert read(conn, 16) == pushing(960, 540, 20000)
+        conn.send_record(update(rect(0, 0, 8, 8, 1011, counted(adaptive("0000")))))
+        while conn.recv(4096):
+            pass
+        return
+    if mode in ("encrypted", "damaged", "bad_record"):
+        channel = conn = desktop(conn, mode, {10, 16, 31, 33})
+        if mode == "bad_record":
+            channel.sock.sendall(pack(">H", 31))
+            assert not channel.recv(1)
+            return
+        if mode == "damaged":
+            channel.send_record(update(), corrupt=True)
+            assert not channel.recv(1)
+            return
+    else:
+        conn = desktop(conn, mode, {10, 31, 33})
+    if mode == "corrupt":
+        conn.sendall(update(rect(0, 0, 0, 0, 1011, pack(">I", 0xffffffff))))
+        assert not conn.recv(1)
+        return
+    stream = zlib.compressobj()
+
+    def lossless(pixels):
+        return counted(stream.compress(pixels) + stream.flush(zlib.Z_SYNC_FLUSH))
+
+    if mode == "full":
+        first = rect(0, 0, 16, 8, 6, lossless(b"\xff" * 512))
+        second = rect(0, 0, 8, 8, 6, lossless(bytes(256)))
+    else:
+        # A table-only update is not an image or a successful login.
+        conn.sendall(update(rect(0, 0, 0, 0, 1011, counted(b"\x02" + bytes([1]) * 128))))
+        assert read(conn, 10)[0] == 3
+        first = rect(0, 0, 16, 8, 1011, counted(adaptive("00010000")))
+        second = rect(0, 0, 8, 8, 1011, counted(adaptive("0110", "0" * 72)))
+    pointer = zlib.compress(b"\x00\x00\xff\xff" * 4 + bytes([255, 127, 64, 0]))
+    shape = rect(1, 0, 2, 2, 1104, pack(">I", 7) + counted(pointer))
+    payload = update(rect(0, 0, 0, 0, 1100), shape, first)
+    for cut in (3, 11, 5, 20, 1):
+        conn.sendall(payload[:cut])
+        payload = payload[cut:]
+        time.sleep(.01)
+    conn.sendall(payload)
+    assert read(conn, 10)[0] == 3
+    if mode == "encrypted":
+        for button in (1, 0):
+            click = read(conn, 18)
+            assert click[:2] == bytes([16, 5])
+            plain = aes(conn.key, click[2:], decrypt=True)
+            assert plain[10:] == pack(">BBHH", 255, button, 4, 3)
+    assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 97) for down in (1, 0))
+    conn.sendall(update(rect(0, 0, 8, 8, -223), rect(0, 0, 0, 0, 1104, pack(">II", 7, 0)),
+                        second, rect(0, 0, 0, 0, -224)))
+    while conn.recv(4096):
+        pass
+
+
+if __name__ == "__main__":
+    with closing(listener()) as server, TemporaryDirectory() as folder:
+        proc = subprocess.Popen([str(Path(sys.argv[1]).resolve()), str(server.getsockname()[1]), sys.argv[2]],
+                                cwd=folder if sys.argv[2] == "transfer" else None)
+        try:
+            with closing(server.accept()[0]) as peer:
+                exercise(peer, sys.argv[2], folder)
+            assert proc.wait(timeout=9) == 0
+            if sys.argv[2] == "transfer":
+                root = Path(folder)
+                assert {p.name for p in root.iterdir()} == {
+                    "A B.bin", "new.bin", "empty.bin", "late.bin", "Project", "large"}
+                assert (root / "Project" / "子目录" / "empty").is_dir()
+                assert (root / "Project" / "zero").read_bytes() == b""
+                assert (root / "Project" / "子目录" / "a.txt").read_bytes() == b"hello"
+                assert len(list((root / "large").iterdir())) == 257
+                assert (root / "late.bin").read_bytes() == b"original"
+                assert (root / "new.bin").read_bytes() == b"new"
+                assert (root / "empty.bin").stat().st_size == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()

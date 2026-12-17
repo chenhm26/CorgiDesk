@@ -1,0 +1,19 @@
+name: Review pinned dependencies
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 1 * *"
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python tools/check_dependencies.py

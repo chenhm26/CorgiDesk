@@ -1,0 +1,121 @@
+#include <windows.h>
+
+1 ICON "CorgiDesk.ico"
+1 RT_MANIFEST "CorgiDesk.manifest"
+30 RCDATA "PRIVACY.md"
+31 RCDATA "PRIVACY.en.md"
+32 RCDATA "LICENSE"
+33 RCDATA "licenses/remotex-MIT.txt"
+34 RCDATA "licenses/winpthreads.txt"
+35 RCDATA "@ucrt@/share/licenses/webview2-loader/LICENSE"
+36 RCDATA "@ucrt@/share/licenses/zlib/LICENSE"
+41 WAVE "connected.wav"
+42 WAVE "disconnected.wav"
+
+#define APP_DIALOG DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+#define CLOSE_BUTTON PUSHBUTTON "Close", IDCLOSE, 328, 8, 20, 19
+
+21 DIALOGEX 0, 0, 360, 274
+STYLE APP_DIALOG
+CAPTION "Privacy notice"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    CONTROL "", 301, "RICHEDIT50W", WS_TABSTOP | ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 13, 36, 334, 198
+    CLOSE_BUTTON
+    PUSHBUTTON "Licenses", 302, 194, 222, 62, 19
+    DEFPUSHBUTTON "Close", IDOK, 264, 222, 62, 19
+END
+
+20 DIALOGEX 0, 0, 360, 178
+STYLE APP_DIALOG
+CAPTION "Clipboard"
+FONT 9, "Segoe UI"
+BEGIN
+    CLOSE_BUTTON
+    AUTOCHECKBOX "Share Mac clipboard", 211, 15, 10, 270, 15, WS_TABSTOP
+    LTEXT "", 212, 15, 29, 270, 25
+    AUTOCHECKBOX "Share Ctrl+C / Ctrl+V", 205, 15, 57, 270, 15, WS_TABSTOP
+    LTEXT "", 208, 15, 76, 270, 33
+    PUSHBUTTON "Cancel", IDCANCEL, 168, 108, 55, 18
+    DEFPUSHBUTTON "Apply", IDOK, 230, 108, 55, 18
+END
+
+22 DIALOGEX 0, 0, 360, 222
+STYLE APP_DIALOG
+CAPTION "File transfer"
+FONT 9, "Segoe UI"
+BEGIN
+    CLOSE_BUTTON
+    LTEXT "", 401, 14, 11, 320, 23, SS_NOPREFIX
+    CONTROL "", 402, "EDIT", WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 14, 36, 320, 65
+    LTEXT "", 404, 14, 110, 320, 13, SS_NOPREFIX
+    CONTROL "", 403, "EDIT", WS_TABSTOP | ES_AUTOHSCROLL, 14, 125, 226, 17
+    PUSHBUTTON "Choose in Finder...", 406, 246, 125, 88, 17
+    PUSHBUTTON "Downloads", 407, 14, 147, 77, 17
+    PUSHBUTTON "Desktop", 408, 95, 147, 77, 17
+    PUSHBUTTON "Documents", 409, 176, 147, 77, 17
+    PUSHBUTTON "Pictures", 410, 257, 147, 77, 17
+    LTEXT "", 405, 14, 166, 320, 24, SS_NOPREFIX
+    DEFPUSHBUTTON "Cancel", IDCANCEL, 202, 194, 62, 21
+    PUSHBUTTON "Send", IDOK, 272, 194, 62, 21
+END
+
+23 DIALOGEX 0, 0, 360, 170
+STYLE APP_DIALOG
+CAPTION "Previous connections"
+FONT 9, "Segoe UI"
+BEGIN
+    CLOSE_BUTTON
+    LTEXT "", 501, 14, 45, 332, 30, SS_NOPREFIX
+    LTEXT "", 502, 14, 80, 332, 30, SS_NOPREFIX
+    LTEXT "", 503, 14, 115, 332, 30, SS_NOPREFIX
+    PUSHBUTTON "Delete", IDNO, 14, 142, 70, 20
+    DEFPUSHBUTTON "Later", IDCANCEL, 182, 142, 74, 20
+    PUSHBUTTON "Encrypt", IDYES, 264, 142, 82, 20
+END
+
+24 DIALOGEX 0, 0, 360, 120
+STYLE APP_DIALOG
+CAPTION "Clear history"
+FONT 9, "Segoe UI"
+BEGIN
+    CLOSE_BUTTON
+    LTEXT "", 501, 14, 48, 332, 36, SS_NOPREFIX
+    DEFPUSHBUTTON "Cancel", IDNO, 214, 92, 62, 20
+    PUSHBUTTON "Clear", IDYES, 284, 92, 62, 20
+END
+
+25 DIALOGEX 0, 0, 360, 264
+STYLE APP_DIALOG
+CAPTION "Setup guide"
+FONT 9, "Segoe UI"
+BEGIN
+    CLOSE_BUTTON
+    LTEXT "", 601, 14, 44, 332, 35, SS_NOPREFIX
+    PUSHBUTTON "Back", 602, 214, 225, 62, 20
+    DEFPUSHBUTTON "Next", IDOK, 284, 225, 62, 20
+END
+
+1 VERSIONINFO
+FILEVERSION @resource_version@
+PRODUCTVERSION @resource_version@
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "ProductName", "CorgiDesk\0"
+      VALUE "FileDescription", "CorgiDesk - macOS Screen Sharing client for Windows\0"
+      VALUE "FileVersion", "@CORGIDESK_VERSION@\0"
+      VALUE "ProductVersion", "@CORGIDESK_VERSION@\0"
+      VALUE "LegalCopyright", "Copyright 2026 CorgiDesk contributors\0"
+      VALUE "OriginalFilename", "CorgiDesk.exe\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

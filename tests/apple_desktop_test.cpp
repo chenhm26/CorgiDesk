@@ -1,0 +1,309 @@
+#include "session.hpp"
+#include "apple_policy.hpp"
+#include "file_progress.hpp"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+
+using namespace fit;
+using namespace std::chrono_literals;
+#define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
+
+static void exercise(int port, const std::string& mode) {
+    Options config;
+    config.endpoint = {L"127.0.0.1", static_cast<uint16_t>(port)};
+    config.username = "fixture";
+    config.password = "test";
+    config.advertiseClipboard = mode == "transfer";
+    config.highPerformance = mode.starts_with("media");
+    if (config.highPerformance) config.endpoint.host = L"127.0.0.2";
+    config.profile = mode == "full" ? Profile::Local : Profile::Bandwidth;
+    Session session(std::move(config), [] {});
+    if (mode.starts_with("media")) session.muted = true;
+    auto limit = std::chrono::steady_clock::now() + 8s;
+    auto waitFor = [&](unsigned count) {
+        while (!session.done() && session.updates < count && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        if (session.updates < count) throw std::runtime_error("Missing Mac picture " + session.detail());
+    };
+    if (mode == "media_timeout") limit += 10s;
+    if (mode == "media_refused" || mode == "media_unsupported" || mode == "media_timeout") {
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.failure() == Failure::Media && !session.updates);
+        return;
+    }
+    if (mode == "corrupt" || mode == "damaged" || mode == "bad_record") {
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(2ms);
+        CHECK(session.failure() == Failure::Protocol && !session.updates);
+        return;
+    }
+    if (mode == "slow") {
+        waitFor(3);
+        CHECK(session.encrypted);
+        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 960 && h == 540 && pixels[0] == 0xffffffff);
+        });
+        session.stop();
+        return;
+    }
+    waitFor(1);
+    if (mode.starts_with("startup")) {
+        CHECK(session.updates == 1);
+        session.frames.read([&](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 16 && h == 8);
+            if (mode == "startup_timeout") {
+                CHECK(pixels[12] == 0xffffffff && pixels[0] == 0);
+            } else {
+                CHECK(std::all_of(pixels, pixels + w * h, [](auto pixel) { return pixel == 0x563412; }));
+            }
+        });
+        if (mode == "startup_complete") std::this_thread::sleep_for(500ms);
+        session.key(42, 'a', true);
+        session.key(42, 'a', false);
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.done());
+        return;
+    }
+    if (mode == "media_bframes") {
+        waitFor(4);
+        CHECK(session.mediaActive && session.encoding == 123);
+        bool drawn = false;
+        session.frames.read([&](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 64 && h == 48 && (pixels[0] & 0xff0000) > 0xc00000 && (pixels[0] & 255) < 50);
+            drawn = true;
+        });
+        CHECK(drawn);
+        session.stop();
+        return;
+    }
+    if (mode == "media" || mode == "media_avc" || mode == "media_no_runtime" ||
+        mode == "media_recover" || mode == "media_audio_limit") {
+        CHECK(session.encrypted && session.mediaActive);
+        CHECK(session.encoding == 123 || (mode == "media" && session.encoding == 100));
+        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 64 && h == 48 && (pixels[0] & 0xff0000) > 0xc00000 && (pixels[0] & 255) < 50);
+        });
+        const bool unavailable = mode == "media_no_runtime" || mode == "media_audio_limit";
+        const unsigned expected = mode == "media_avc" ? 5 : mode == "media_recover" ? 4 :
+                                  mode == "media_no_runtime" ? 0 : 1;
+        // These fixtures launch WebView2 several times. The original deadline
+        // still applies to the first picture and to single-decoder cases.
+        if (mode == "media_recover" || mode == "media_audio_limit") limit += 12s;
+        while (!session.soundError && (unavailable || session.audioFrames < expected) &&
+               std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.soundError == unavailable);
+        CHECK(session.audioFrames == expected);
+        waitFor(2);
+        std::this_thread::sleep_for(100ms);
+        CHECK(session.updates == 2);
+        session.stop();
+        return;
+    }
+    if (mode == "transfer") {
+        auto reply = [&]() -> ClipResult {
+            while (!session.done() && std::chrono::steady_clock::now() < limit) {
+                if (auto r = session.takeClipboard()) return std::move(*r);
+                std::this_thread::sleep_for(1ms);
+            }
+            throw std::runtime_error("Transfer timed out " + session.detail());
+        };
+        CHECK(session.appleFiles && session.encrypted);
+        session.setClipboardEnabled(true);
+        session.image("png-payload");
+        CHECK(reply().code == ClipCode::ImageSent);
+        session.image();
+        auto image = reply();
+        CHECK(image.code == ClipCode::Image && image.text == "tiff-payload");
+        session.copyFromMac();
+        auto copied = reply();
+        CHECK(copied.code == ClipCode::Path && copied.paths == std::vector<std::string>{"/Users/test/A B.bin"});
+        session.macFilePath();
+        auto path = reply();
+        CHECK(path.code == ClipCode::Path && path.paths == std::vector<std::string>{"/Users/test/A B.bin"});
+        auto folder = std::filesystem::current_path();
+        auto local = (folder / L"A B.bin").wstring();
+        auto dest = (folder / L"new.bin").wstring();
+        auto empty = (folder / L"empty.bin").wstring();
+        limit += 20s;
+        session.downloadFile(path.paths.front(), local);
+        auto file = reply();
+        CHECK(file.code == ClipCode::File && file.text.empty());
+        CHECK(std::filesystem::file_size(local) == 33 * 1024 * 1024 + 17);
+        session.uploadFile(local);
+        CHECK(reply().code == ClipCode::FileSent);
+        session.downloadFile(path.paths.front(), local);
+        CHECK(reply().code == ClipCode::Exists);
+        session.downloadFile(path.paths.front(), (folder / L"late.bin").wstring());
+        CHECK(reply().code == ClipCode::Exists);
+        session.uploadFile(L"..\\unsafe");
+        CHECK(reply().code == ClipCode::Invalid);
+        session.uploadFile(local + L":stream");
+        CHECK(reply().code == ClipCode::Invalid);
+        session.downloadFile(path.paths.front(), empty);
+        CHECK(reply().code == ClipCode::File);
+        session.uploadFile(empty);
+        CHECK(reply().code == ClipCode::FileSent);
+        session.downloadFile(path.paths.front(), dest);
+        CHECK(reply().code == ClipCode::TooLarge);
+        // Traversal, short name, missing NUL before metadata, overlong data.
+        for (int i = 0; i < 4; ++i) {
+            session.downloadFile(path.paths.front(), dest);
+            CHECK(reply().code == ClipCode::Invalid);
+        }
+        session.downloadFile(path.paths.front(), dest);
+        waitFor(2);
+        CHECK(!std::filesystem::exists(dest));
+        auto progress = session.fileProgress();
+        CHECK(progress.ready && progress.bytes == 7 && progress.total == 70000);
+        session.setClipboardEnabled(false);
+        CHECK(!session.fileProgress().ready);
+        session.setClipboardEnabled(true);
+        session.downloadFile(path.paths.front(), dest);
+        CHECK(reply().code == ClipCode::File);
+        session.viewOnly(true);
+        session.uploadFile(local);
+        CHECK(reply().code == ClipCode::Unsupported);
+        session.viewOnly(false);
+        auto project = (folder / L"Project").wstring();
+        session.downloadFile("/Users/test/Project", project);
+        CHECK(reply().code == ClipCode::File);
+        session.uploadFile(project);
+        CHECK(reply().code == ClipCode::FileSent);
+        for (int i = 0; i < 9; ++i) {
+            session.downloadFile("/Users/test/Project", (folder / "broken").wstring());
+            auto failure = reply().code;
+            CHECK(failure == ClipCode::Invalid || failure == ClipCode::Unsupported ||
+                  failure == ClipCode::Exists || failure == ClipCode::InvalidFile);
+        }
+        session.downloadFile("/Users/test/Project", (folder / "large").wstring());
+        CHECK(reply().code == ClipCode::File);
+        session.downloadFile(path.paths.front(), (folder / L"interrupted.bin").wstring());
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.done());
+        session.stop();
+        return;
+    }
+    if (mode == "display") {
+        auto menu = session.picture();
+        CHECK(menu.available && menu.canSelect && !menu.canScale && menu.screens.size() == 2);
+        CHECK(menu.screens[1].id == 42 && menu.screens[1].pixels == Point(1920, 1080));
+        session.selectScreen(999); // not in the last layout
+        session.selectScreen(42);
+        waitFor(2);
+        CHECK(session.picture().selected == 42 && session.picture().canScale);
+        session.limitPicture(800);
+        session.pointer({100, 100}, 0);
+        waitFor(3);
+        CHECK(session.picture().limit == 800);
+        session.pointer({100, 100}, 0);
+        session.fullQuality(true);
+        session.fullQuality(false);
+        session.limitPicture(0);
+        session.selectScreen(0);
+        waitFor(4);
+        CHECK(!session.picture().selected && !session.picture().lossless);
+        session.stop();
+        return;
+    }
+    if (mode == "controls") {
+        CHECK(session.preciseScroll);
+        session.pointer({640, 360}, 4);
+        session.pointer({640, 360}, 0);
+        session.scroll({640, 360}, 0, 40);
+        session.scroll({640, 360}, -10, 0);
+        session.key(12, 0xffe9, true);
+        session.release();
+        session.viewOnly(true);
+        session.viewOnly(false);
+        session.suspend(true);
+        session.suspend(false);
+        waitFor(2);
+        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 1280 && h == 720 && pixels[8] == 0xffffffff);
+        });
+        session.stop();
+        return;
+    }
+    CHECK(session.encrypted);
+    CHECK(!session.appleClipboard);
+    CHECK(session.encoding == (mode == "full" ? 6 : 1011));
+    auto cursor = session.takeCursor();
+    CHECK(cursor && cursor->size == Point(2, 2) && cursor->hotspot == Point(1, 0));
+    CHECK(cursor->rgba[0] == 255 && cursor->rgba[2] == 0 && cursor->rgba[7] == 127);
+    session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+        CHECK(w == 16 && h == 8);
+        CHECK((pixels[0] & 0xffffff) == 0xffffff);
+        CHECK((pixels[127] & 0xffffff) == 0xffffff);
+    });
+    if (mode == "encrypted") {
+        session.pointer({4, 3}, 1, false, 2);
+        session.pointer({4, 3}, 0, false, 2);
+    }
+    session.key(42, 'a', true);
+    session.key(42, 'a', false);
+    waitFor(2);
+    CHECK(session.takeCursor());
+    session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+        CHECK(w == 8 && h == 8);
+        CHECK((pixels[63] & 0xffffff) == 0);
+    });
+    session.stop();
+}
+
+static void pacing() {
+    apple::Policy policy;
+    CHECK(policy.target(1920, 1080) == 2.0 / 3);
+    CHECK(policy.target(640, 480) == 1.0);
+    CHECK(!policy.sample(512, 400, 400));
+    CHECK(!policy.sample(48000, 300, 1000));
+    CHECK(policy.sample(48000, 300, 1600));
+    CHECK(policy.target(1920, 1080) == 0.5);
+    CHECK(policy.interval() > 0);
+    CHECK(!policy.sample(48000, 300, 1800)); // avoid rapid size changes
+    for (int i = 0; i < 35; ++i) policy.sample(48000, 40, 5000 + i * 500);
+    CHECK(policy.target(1920, 1080) == 2.0 / 3);
+    CHECK(policy.interval() == 0);
+}
+
+static void progressTiming() {
+    FileMeter meter(100);
+    CHECK(!meter.rate(100));
+    CHECK(meter.deadline() == 180100);
+    meter.update({1024, 4096, true}, 1100);
+    CHECK(meter.rate(1100) == 1024);
+    CHECK(meter.remaining(1100) == 3);
+    meter.update({1024, 4096, true}, 180000);
+    CHECK(meter.deadline() == 181100);
+    CHECK(meter.rate(180000) == 0);
+    meter.update({2048, 4096, true}, 180100);
+    CHECK(meter.deadline() == 360100);
+    meter.update({4096, 4096, true}, 250000);
+    CHECK(meter.remaining(250000) == 0);
+    FileMeter emptyTree(100);
+    emptyTree.update({0, 0, true, 1, 300}, 3000);
+    emptyTree.update({0, 0, true, 2, 300}, 5000);
+    CHECK(emptyTree.deadline() == 185000);
+    FileMeter large(500);
+    large.update({0x80000000, UINT32_MAX, true}, 1500);
+    CHECK(large.rate(1500) == 0x80000000);
+    CHECK(large.remaining(1500) == 1);
+}
+
+int main(int argc, char** argv) {
+    try {
+        CHECK(argc == 3);
+        if (std::string_view(argv[2]) == "transfer") progressTiming();
+        pacing();
+        exercise(std::stoi(argv[1]), argv[2]);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

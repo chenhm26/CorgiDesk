@@ -1,0 +1,115 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+
+namespace fit {
+
+struct Point {
+    int x{}, y{};
+    bool operator==(const Point&) const = default;
+};
+
+struct Box {
+    int x{}, y{}, width{}, height{};
+    bool operator==(const Box&) const = default;
+    bool contains(int px, int py) const {
+        return px >= x && py >= y && px < x + width && py < y + height;
+    }
+};
+
+// All coordinates are physical pixels in the desktop area, excluding the toolbar.
+class Viewport {
+public:
+    Box bounds() const { return image; }
+    bool fit() const { return automatic; }
+    double scale() const { return factor; }
+
+    void desktop(int width, int height) {
+        source = {width, height};
+        adapt();
+    }
+
+    void resize(int width, int height) {
+        auto old = center();
+        window = {width, height};
+        if (automatic) {
+            adapt();
+        } else {
+            auto next = center();
+            pan(next.x - old.x, next.y - old.y);
+        }
+    }
+
+    void adapt() {
+        automatic = true;
+        image = {};
+        factor = 1.0;
+        if (!ready()) return;
+        factor = std::min(double(window.x) / source.x, double(window.y) / source.y);
+        sizeImage();
+        align();
+    }
+
+    void original() {
+        if (!ready()) return;
+        automatic = false;
+        factor = 1.0;
+        sizeImage();
+        image.x = (window.x - source.x) / 2;
+        image.y = (window.y - source.y) / 2;
+    }
+
+    void zoom(double scale, Point anchor) {
+        if (!ready()) return;
+        automatic = false;
+        const auto previous = image;
+        factor = std::clamp(scale, 0.05, 4.0);
+        sizeImage();
+        image.x = anchor.x - int(std::lround(double(anchor.x - previous.x) * image.width / previous.width));
+        image.y = anchor.y - int(std::lround(double(anchor.y - previous.y) * image.height / previous.height));
+        align();
+    }
+
+    void pan(int dx, int dy) {
+        if (automatic || !ready()) return;
+        image.x += dx;
+        image.y += dy;
+        align();
+    }
+
+    std::optional<Point> remote(int x, int y, bool dragging = false) const {
+        if (!ready() || (!dragging && !image.contains(x, y))) return {};
+        // Map both endpoints exactly, including the last pixel of a scaled-down screen.
+        auto map = [](int p, int displayed, int pixels) {
+            if (displayed == 1) return pixels / 2;
+            if (p >= displayed - 1) return pixels - 1;
+            return int(double(std::max(p, 0)) * pixels / displayed);
+        };
+        return Point{map(x - image.x, image.width, source.x),
+                     map(y - image.y, image.height, source.y)};
+    }
+
+private:
+    bool ready() const { return source.x > 0 && source.y > 0 && window.x > 0 && window.y > 0; }
+    Point center() const { return {window.x / 2, window.y / 2}; }
+    void sizeImage() {
+        image.width = std::max(1, int(std::lround(source.x * factor)));
+        image.height = std::max(1, int(std::lround(source.y * factor)));
+    }
+    void align() {
+        auto constrain = [](int pos, int space) {
+            return space >= 0 ? space / 2 : std::clamp(pos, space, 0);
+        };
+        image.x = constrain(image.x, window.x - image.width);
+        image.y = constrain(image.y, window.y - image.height);
+    }
+
+    Point source, window;
+    Box image;
+    double factor = 1.0;
+    bool automatic = true;
+};
+
+} // namespace fit

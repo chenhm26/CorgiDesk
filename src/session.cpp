@@ -1,0 +1,797 @@
+#include "transport.hpp"
+#include "apple_session.hpp"
+#include "apple_desktop.hpp"
+#include "apple_channel.hpp"
+#include "apple_policy.hpp"
+#include "apple_files.hpp"
+#include "apple_media.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+
+namespace fit {
+
+static void wipe(std::string& text) {
+    SecureZeroMemory(text.data(), text.size());
+    text.clear();
+}
+
+// A push subscription may start with just a changing menu or notification.
+// Count covered pixels once, even if the same area changes many times.
+struct FirstPicture {
+    explicit FirstPicture(Point size) : covered(size_t(size.x) * size.y) {}
+
+    bool include(const Box& r, int stride) {
+        for (int y = r.y; y < r.y + r.height; ++y)
+            std::fill_n(covered.begin() + y * stride + r.x, r.width, true);
+        while (next < covered.size() && covered[next]) ++next;
+        return next == covered.size();
+    }
+
+    std::vector<bool> covered;
+    size_t next{};
+    uint64_t deadline{};
+    bool requested{};
+};
+
+class Session::Connection {
+    enum class State { Greeting, Methods, Login, Result, Init, Encryption, Desktop };
+    State state = State::Greeting;
+
+public:
+    Connection(Session& owner, Transport& transport)
+        : session(owner), network(transport), readOnly(owner.config.viewOnly) {
+        if (owner.config.highPerformance)
+            media = std::make_unique<apple::Media>(owner, network.descriptor(), owner.config.profile);
+    }
+
+    bool ready() const { return state == State::Desktop; }
+
+    bool advance() {
+        if (step() || channel.decryptRecord() || network.receive(channel.wireIn)) return true;
+        // When a frame stalls, present only its completed rectangles.
+        if (insideFrame) publish();
+        return false;
+    }
+
+    void flush() {
+        checkFirstPicture();
+        channel.encryptPending();
+        network.sendPending(channel.wireOut);
+    }
+
+    uint64_t bytes() const {
+        return channel.wireIn.pos() + channel.wireIn.size() + (media ? media->bytes() : 0);
+    }
+
+    void wait(DWORD timeout) {
+        if (firstPicture && firstPicture->deadline) {
+            auto now = GetTickCount64();
+            auto until = firstPicture->deadline;
+            timeout = std::min(timeout, until > now ? DWORD(until - now) : DWORD(0));
+        }
+        if (media && ready())
+            network.wait(session.wake, 40, media->event(false), media->event(true));
+        else network.wait(session.wake, timeout);
+    }
+
+    bool fileReady() const { return files.sending() && !channel.wireOut.size(); }
+
+    void sendNext() {
+        if (!fileReady()) return;
+        if (readOnly || activeId != session.clipId) files.cancel(channel.output());
+        else {
+            try {
+                files.sendChunk(channel.output());
+                publishProgress();
+            } catch (ClipCode error) {
+                files.cancel(channel.output());
+                report({error});
+            }
+        }
+    }
+
+    void pollMedia() {
+        if (media && media->poll()) session.notify();
+    }
+
+    void input(Command& cmd) {
+        if ((readOnly || (media && !media->active())) &&
+            (cmd.action == Action::Move || cmd.action == Action::Pointer ||
+             cmd.action == Action::KeyDown || cmd.action == Action::Scroll)) return;
+        switch (cmd.action) {
+        case Action::SelectScreen:
+            if (desktop.picture.canSelect && (cmd.symbol == 0 ||
+                std::ranges::any_of(desktop.picture.screens, [&](auto& s) { return s.id == cmd.symbol; }))) {
+                mac.setDisplay(channel.output(), cmd.symbol);
+                requestedScale = 0;
+            }
+            break;
+        case Action::Limit:
+            if (desktop.picture.canScale) {
+                desktop.picture.limit = cmd.code;
+                requestedScale = 0;
+                adjustScale();
+                publishPicture();
+            }
+            break;
+        case Action::Quality:
+            if (desktop.picture.available && desktop.picture.lossless != bool(cmd.code)) {
+                desktop.picture.lossless = cmd.code;
+                setEncodings();
+                requestPicture(false);
+                publishPicture();
+            }
+            break;
+        case Action::Move:
+        case Action::Pointer:
+            pointer = coordinates(cmd.position);
+            buttons = cmd.code;
+            // Apple swaps middle and secondary buttons.
+            buttons = (buttons & ~6) | ((buttons & 2) << 1) | ((buttons & 4) >> 1);
+            sendPointer(cmd.action == Action::Pointer, cmd.symbol);
+            break;
+        case Action::Scroll:
+            if (mac.supports(23)) {
+                pointer = coordinates(cmd.position);
+                mac.scroll(channel.output(), pointer.x, pointer.y, cmd.code, int32_t(cmd.symbol));
+            }
+            break;
+        case Action::Mode:
+            readOnly = cmd.code != 0;
+            if (readOnly) {
+                releaseInput();
+                files.cancel(channel.output());
+                mac.cancel();
+            }
+            mac.setMode(channel.output(), cmd.code != 0);
+            break;
+        case Action::Suspend:
+            if (media) break;
+            if (mac.supports(9) && paused != bool(cmd.code)) {
+                paused = cmd.code;
+                if (!paused) requestPicture(true);
+                armUpdates();
+            }
+            break;
+        case Action::KeyDown: {
+            // On Apple's agent Meta is Option, while Alt maps to Command.
+            auto symbol = cmd.symbol;
+            if (symbol == 0xffe9 || symbol == 0xffea) symbol -= 2;
+            // Keep the original symbol through auto-repeat and modifier changes.
+            auto key = pressed.try_emplace(cmd.code, symbol).first;
+            sendKey(key->second, true);
+            break;
+        }
+        case Action::KeyUp:
+            if (auto key = pressed.find(cmd.code); key != pressed.end()) {
+                sendKey(key->second, false);
+                pressed.erase(key);
+            }
+            break;
+        case Action::Refresh:
+            if (media) { media->refresh(); break; }
+            requestPicture(false);
+            break;
+        case Action::ClipOff:
+            files.cancel(channel.output());
+            mac.cancel();
+            break;
+        case Action::Image:
+        case Action::Path:
+        case Action::Upload:
+        case Action::Download:
+        case Action::Copy:
+        case Action::Pull:
+        case Action::Push:
+            if (cmd.clipId == session.clipId) transfer(cmd);
+            break;
+        case Action::Release:
+            releaseInput();
+            break;
+        }
+    }
+
+private:
+    bool step() {
+        auto& in = channel.input();
+        auto& out = channel.output();
+        switch (state) {
+        case State::Greeting: {
+            constexpr std::string_view hello = "RFB 003.889\n";
+            if (!in.hasData(hello.size())) return false;
+            auto banner = in.peek(hello.size());
+            if (std::memcmp(banner, hello.data(), hello.size())) throw Failure::AppleRequired;
+            out.writeBytes(banner, hello.size());
+            in.skip(hello.size());
+            state = State::Methods;
+            return true;
+        }
+        case State::Methods: {
+            constexpr uint8_t macAccount = 30;
+            if (!in.hasData(1)) return false;
+            auto count = *in.peek(1);
+            if (!in.hasData(1 + count)) return false;
+            auto types = in.peek(count, 1);
+            if (std::find(types, types + count, macAccount) == types + count) throw Failure::Method;
+            in.skip(1 + count);
+            out.writeU8(macAccount);
+            state = State::Login;
+            return true;
+        }
+        case State::Login:
+            if (!channel.login(session.config.username, session.config.password)) return false;
+            wipe(session.config.password);
+            state = State::Result;
+            return true;
+        case State::Result:
+            if (!in.hasData(4)) return false;
+            if (in.readU32() != 0) throw Failure::Auth;
+            out.writeU8(0x81); // Shared console with Apple capabilities.
+            state = State::Init;
+            return true;
+        case State::Init:
+            if (!mac.readInit(in, out, session.config.advertiseClipboard, readOnly)) return false;
+            apple::Desktop::checkSize({mac.width, mac.height});
+            channel.request();
+            state = State::Encryption;
+            return true;
+        case State::Encryption: {
+            std::optional<ClipResult> unused;
+            auto status = mac.readMessage(in, unused);
+            if (status != apple::Session::Read::Standard)
+                return status == apple::Session::Read::Consumed;
+            if (!channel.open()) return false;
+            session.encrypted = true;
+            break;
+        }
+        case State::Desktop:
+            return readDesktop(in);
+        }
+        session.appleClipboard = mac.clipboard;
+        session.appleFiles = mac.clipboard && mac.supports(34) && session.encrypted;
+        session.preciseScroll = mac.supports(23);
+        if (media && (!mac.supports(28) || !mac.supports(29) ||
+                      !mac.supports(9) || !session.encrypted)) throw Failure::Media;
+        state = State::Desktop;
+        startDesktop();
+        return true;
+    }
+
+    void sendKey(uint32_t symbol, bool down) {
+        auto& out = channel.output();
+        out.writeU8(4);
+        out.writeU8(down);
+        out.writeU16(0);
+        out.writeU32(symbol);
+    }
+
+    void releaseInput() {
+        for (const auto& key : pressed) sendKey(key.second, false);
+        pressed.clear();
+        if (buttons) {
+            buttons = 0;
+            sendPointer(true, 0);
+        }
+    }
+
+    Point coordinates(Point position) const {
+        auto original = [&](int coordinate, int extent) {
+            int pixel = std::clamp(coordinate, 0, extent - 1);
+            if (pixel == extent - 1 && extent > 1)
+                return std::min(65535, int(std::lround(extent / desktop.scale)) - 1);
+            return std::min(65535, int(std::lround(pixel / desktop.scale)));
+        };
+        return {original(position.x, desktop.size.x), original(position.y, desktop.size.y)};
+    }
+
+    void sendPointer(bool click, unsigned count) {
+        if (click && session.encrypted && mac.supports(16)) {
+            channel.click(buttons, pointer.x, pointer.y, count);
+            return;
+        }
+        // Mouse coordinates refer to the original pixels even on a scaled display.
+        auto& out = channel.output();
+        out.writeU8(5);
+        out.writeU8(buttons);
+        out.writeU16(pointer.x);
+        out.writeU16(pointer.y);
+    }
+
+    void armUpdates() {
+        mac.pushUpdates(channel.output(), desktop.size.x, desktop.size.y,
+                        paused ? UINT32_MAX : policy.interval());
+        armed = true;
+        if (firstPicture && !firstPicture->deadline)
+            firstPicture->deadline = GetTickCount64() + 250;
+    }
+
+    void checkFirstPicture() {
+        if (!firstPicture || !firstPicture->deadline) return;
+        auto now = GetTickCount64();
+        if (now < firstPicture->deadline) return;
+        if (!firstPicture->requested) {
+            // Let a normal burst of tiles finish before requesting one full update.
+            requestPicture(false);
+            firstPicture->requested = true;
+            firstPicture->deadline = now + 1500;
+        } else {
+            // A slow or sparse desktop must still become usable.
+            firstPicture.reset();
+            publish();
+        }
+    }
+
+    void publishPicture() {
+        auto& picture = desktop.picture;
+        picture.canSelect = mac.supports(13) && picture.screens.size() > 1;
+        picture.canScale = mac.supports(8) && desktop.singleDisplay;
+        std::lock_guard lock(session.queueMutex);
+        session.currentPicture = picture;
+    }
+
+    void adjustScale() {
+        if (!desktop.picture.canScale) return;
+        int w = int(std::lround(desktop.size.x / desktop.scale));
+        int h = int(std::lround(desktop.size.y / desktop.scale));
+        int edge = desktop.picture.limit;
+        double target = edge > 0 ? std::clamp(double(edge) / std::max(w, h), 0.0625, 1.0) : 1.0;
+        if (edge < 0 && session.config.profile == Profile::Bandwidth)
+            target = policy.target(w, h);
+        if (std::abs(target - desktop.scale) * std::max(w, h) <= 1.0) {
+            requestedScale = 0;
+        } else if (std::abs(target - requestedScale) * std::max(w, h) > 1.0) {
+            mac.setScale(channel.output(), target);
+            requestedScale = target;
+        }
+    }
+
+    void finishUpdate(apple::Buffer& in) {
+        if (media) {
+            layoutChanged = resized = updated = false;
+            return;
+        }
+        bool changed = false;
+        if (session.config.profile == Profile::Bandwidth && updated) {
+            auto now = GetTickCount64();
+            changed = policy.sample(in.pos() - updatePosition, now - updateStarted, now);
+        }
+        if (layoutChanged || changed) adjustScale();
+        if (mac.supports(9)) {
+            if (resized && !paused) requestPicture(false);
+            if (!armed || layoutChanged || resized || changed) armUpdates();
+        } else requestPicture(pictured);
+        layoutChanged = resized = updated = false;
+        publish();
+    }
+
+    void requestPicture(bool incremental) {
+        auto& out = channel.output();
+        out.writeU8(3);
+        out.writeU8(incremental);
+        out.pad(4);
+        out.writeU16(desktop.size.x);
+        out.writeU16(desktop.size.y);
+    }
+
+    void setPixelFormat() {
+        auto& out = channel.output();
+        out.writeU32(0);
+        out.writeU8(32);
+        out.writeU8(media ? 32 : 24);
+        out.writeU16(1); // Little-endian true color
+        for (int i = 0; i < 3; ++i) out.writeU16(255);
+        out.writeU8(16);
+        out.writeU8(8);
+        out.pad(4);
+    }
+
+    void startDesktop() {
+        desktop.resize({mac.width, mac.height}, bool(media));
+        if (media) {
+            auto display = media->display();
+            channel.output().writeBytes(reinterpret_cast<const uint8_t*>(display.data()), display.size());
+            setEncodings();
+            mac.pushUpdates(channel.output(), 1, 1, 1000000);
+            return;
+        }
+        setPixelFormat();
+        if (mac.supports(9)) firstPicture.emplace(desktop.size);
+        desktop.picture.available = true;
+        desktop.picture.lossless = session.config.profile == Profile::Local;
+        publishPicture();
+        setEncodings();
+        requestPicture(false);
+    }
+
+    void setEncodings() {
+        // Keep the Mac's codec order. In high performance mode only UDP supplies pictures.
+        constexpr int common[]{0, 1100, 1101, 1104, 1105, 1107, 1109, -223, -224};
+        auto& out = channel.output();
+        out.writeU16(0x0200);
+        out.writeU16(std::size(common) + (media || !desktop.picture.lossless ? 2 : 1));
+        if (media) out.writeU32(1010);
+        for (auto code : common) out.writeU32(code);
+        if (!media && !desktop.picture.lossless) out.writeU32(apple::AdaptiveTiles::encoding);
+        out.writeU32(media ? 16 : 6);
+    }
+
+    bool mediaReply() {
+        auto& in = channel.input();
+        if (!in.hasData(2)) return false;
+        size_t size = in.peekU16();
+        if (!in.hasData(2 + size)) return false;
+        in.skip(2);
+        auto response = media->reply({reinterpret_cast<const char*>(in.peek(size)), size});
+        in.skip(size);
+        if (response.empty()) setEncodings();
+        else {
+            channel.output().writeBytes(reinterpret_cast<const uint8_t*>(response.data()), response.size());
+            wipe(response);
+        }
+        return true;
+    }
+
+    bool skipPixels(const Box& rectangle, int type) {
+        auto& in = channel.input();
+        if (!skipBytes) {
+            if (type == 0) skipBytes = uint64_t(rectangle.width) * rectangle.height * 4;
+            else {
+                if (!in.hasData(4)) return false;
+                skipBytes = in.readU32();
+            }
+            if (skipBytes > 160000000) throw Failure::Protocol;
+        }
+        while (skipBytes) {
+            auto n = std::min<uint64_t>(skipBytes, 32768);
+            if (!in.hasData(n)) return false;
+            in.skip(n);
+            skipBytes -= n;
+        }
+        return true;
+    }
+
+    bool readAppleFrame(apple::Buffer& in) {
+        if (!insideFrame) {
+            if (!in.hasData(4)) return false;
+            in.skip(2);
+            rectangles = in.readU16();
+            insideFrame = true;
+            updatePosition = in.pos();
+            updateStarted = channel.receipt.started && channel.receipt.position == updatePosition - 4
+                                ? channel.receipt.started : GetTickCount64();
+        }
+        if (rectangles) {
+            if (!readingRect) {
+                if (!in.hasData(12)) return false;
+                region = {in.readU16(), in.readU16(), in.readU16(), in.readU16()};
+                kind = int32_t(in.readU32());
+                readingRect = true;
+            }
+            if (kind == -224) rectangles = 1;
+            else if (kind == -223) resize({region.width, region.height});
+            else if (!dataRect(region, kind)) return false;
+            readingRect = false;
+            --rectangles;
+        }
+        if (!rectangles) {
+            insideFrame = false;
+            finishUpdate(in);
+        }
+        return true;
+    }
+
+    bool readDesktop(apple::Buffer& in) {
+        if (insideFrame) return readAppleFrame(in);
+        std::optional<ClipResult> reply;
+        auto result = mac.readMessage(in, reply);
+        if (result == apple::Session::Read::Incomplete) return false;
+        if (result == apple::Session::Read::Standard) {
+            switch (*in.peek(1)) {
+            case 0: return readAppleFrame(in);
+            case 2: in.skip(1); return true; // Bell
+            case 0x22:
+                if (!session.appleFiles) throw Failure::Protocol;
+                if (activeId != session.clipId) files.cancel(channel.output());
+                if (!files.read(in, channel.output(), reply)) return false;
+                if (!reply) publishProgress();
+                break;
+            default: throw Failure::Protocol;
+            }
+        }
+        if (reply && session.clipboardEnabled && !readOnly) report(std::move(*reply));
+        return true;
+    }
+
+    void transfer(Command& cmd) {
+        activeId = cmd.clipId;
+        if (!session.encrypted || !session.clipboardEnabled || !mac.clipboard || readOnly)
+            return report({ClipCode::Unsupported});
+        auto& out = channel.output();
+        if (cmd.action == Action::Copy) return mac.request(out, activeId, {}, PasteType::Copy);
+        if (cmd.action == Action::Pull) return mac.request(out, activeId, {});
+        if (cmd.action == Action::Push) {
+            auto text = checkedText(std::move(cmd.text));
+            if (text.code != ClipCode::Text) return report(std::move(text));
+            return mac.request(out, activeId, std::move(text.text));
+        }
+        if (cmd.action == Action::Image) {
+            if (cmd.text.size() > imageLimit) return report({ClipCode::TooLarge});
+            return mac.request(out, activeId, std::move(cmd.text), PasteType::Image);
+        }
+        if (!session.appleFiles) return report({ClipCode::Unsupported});
+        if (cmd.action == Action::Path) return mac.request(out, activeId, {}, PasteType::Path);
+        try {
+            if (cmd.action == Action::Download)
+                files.download(out, activeId, cmd.text, std::move(cmd.localPath), std::move(cmd.cache));
+            else files.upload(out, activeId, cmd.localPath, cmd.text, std::move(cmd.plan));
+        } catch (ClipCode error) {
+            report({error});
+        }
+    }
+
+    void publishProgress() {
+        std::lock_guard lock(session.queueMutex);
+        if (activeId == session.clipId) session.progress = files.progress();
+    }
+
+    void report(ClipResult result) {
+        {
+            std::lock_guard lock(session.queueMutex);
+            if (activeId != session.clipId) return;
+            session.progress = {};
+            session.clipboard = std::move(result);
+        }
+        session.notify();
+    }
+
+    void resize(Point size) {
+        if (size == desktop.size) return;
+        // finishUpdate requests a full picture at the new dimensions.
+        firstPicture.reset();
+        desktop.resize(size, bool(media));
+        dirty.clear();
+        pictured = false;
+        resized = true;
+    }
+
+    bool dataRect(const Box& rectangle, int type) {
+        if (media && type == 1010) return mediaReply();
+        if (media && (type == 0 || type == 6 || type == 16)) return skipPixels(rectangle, type);
+        using Result = apple::Desktop::Result;
+        switch (desktop.read(channel.input(), type, rectangle)) {
+        case Result::Wait: return false;
+        case Result::Metadata: break;
+        case Result::Layout:
+            resize(desktop.layoutSize);
+            if (media) {
+                media->layout(desktop.size);
+                setPixelFormat();
+                mac.pushUpdates(channel.output(), 1, 1, 1000000);
+            } else publishPicture();
+            layoutChanged = true;
+            break;
+        case Result::Cursor: {
+            bool wake;
+            {
+                std::lock_guard lock(session.queueMutex);
+                wake = !session.cursor;
+                session.cursor = std::make_unique<CursorImage>(std::move(desktop.cursor));
+            }
+            if (wake) session.notify();
+            break;
+        }
+        case Result::Image:
+            if (firstPicture && firstPicture->include(rectangle, desktop.size.x))
+                firstPicture.reset();
+            pictured = updated = true;
+            session.encoding = type;
+            addPatch(dirty, rectangle);
+            break;
+        }
+        return true;
+    }
+
+    void publish() {
+        if (firstPicture || dirty.empty()) return;
+        auto [w, h] = desktop.size;
+        bool wake = session.frames.publish(w, h, desktop.pixels.data(), w, dirty);
+        dirty.clear();
+        ++session.updates;
+        if (wake) session.notify();
+    }
+
+    Session& session;
+    Transport& network;
+    apple::Session mac;
+    apple::Files files;
+    std::unique_ptr<apple::Media> media;
+    uint64_t skipBytes{};
+    bool readOnly{};
+    apple::Channel channel;
+    apple::Desktop desktop;
+    std::optional<FirstPicture> firstPicture;
+    apple::Policy policy;
+    bool armed{}, paused{}, layoutChanged{}, resized{}, updated{};
+    double requestedScale{};
+    uint64_t updateStarted{}, updatePosition{};
+    int rectangles{}, kind{};
+    Box region;
+    bool readingRect{}, pictured{};
+    bool insideFrame{};
+    uint32_t activeId{};
+    Patches dirty;
+    std::map<int, uint32_t> pressed;
+    Point pointer;
+    int buttons{};
+};
+
+Session::Session(Options options, std::function<void()> callback)
+    : config(std::move(options)), notify(std::move(callback)) {
+    wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!wake) throw std::runtime_error("Cannot create input event");
+    try {
+        worker = std::thread(&Session::run, this);
+    } catch (...) {
+        CloseHandle(wake);
+        throw;
+    }
+}
+
+Session::~Session() {
+    stop();
+    CloseHandle(wake);
+}
+
+void Session::stop() {
+    stopping = true;
+    SetEvent(wake);
+    if (worker.joinable()) worker.join();
+}
+
+void Session::enqueue(Command command) {
+    std::lock_guard lock(queueMutex);
+    if (command.action == Action::Move && !commands.empty() &&
+        commands.back().action == Action::Move && commands.back().code == command.code) {
+        commands.back() = command;
+        return;
+    }
+    if (commands.size() >= 2048) {
+        commands.clear();
+        commands.push_back({Action::Release});
+    }
+    commands.push_back(std::move(command));
+    SetEvent(wake);
+}
+
+void Session::pointer(Point p, int mask, bool movement, unsigned clicks) {
+    enqueue({movement ? Action::Move : Action::Pointer, mask, clicks, p});
+}
+
+void Session::scroll(Point p, int dx, int dy) {
+    enqueue({Action::Scroll, dx, uint32_t(dy), p});
+}
+
+void Session::viewOnly(bool enabled) { enqueue({Action::Mode, enabled}); }
+void Session::suspend(bool paused) { enqueue({Action::Suspend, paused}); }
+
+std::unique_ptr<CursorImage> Session::takeCursor() {
+    std::lock_guard lock(queueMutex);
+    return std::move(cursor);
+}
+
+void Session::key(int id, uint32_t symbol, bool down) {
+    enqueue({down ? Action::KeyDown : Action::KeyUp, id, symbol});
+}
+
+void Session::release() { enqueue({Action::Release}); }
+void Session::refresh() { enqueue({Action::Refresh}); }
+Picture Session::picture() {
+    std::lock_guard lock(queueMutex);
+    return currentPicture;
+}
+void Session::selectScreen(uint32_t id) { enqueue({Action::SelectScreen, 0, id}); }
+void Session::limitPicture(int edge) { enqueue({Action::Limit, edge}); }
+void Session::fullQuality(bool enabled) { enqueue({Action::Quality, enabled}); }
+
+void Session::setClipboardEnabled(bool enabled) {
+    if (clipboardEnabled.exchange(enabled) == enabled) return;
+    {
+        std::lock_guard lock(queueMutex);
+        ++clipId;
+        progress = {};
+        clipboard.reset();
+    }
+    if (!enabled) enqueue({Action::ClipOff});
+}
+
+void Session::pullClipboard() {
+    if (clipboardEnabled) enqueue({Action::Pull, 0, 0, {}, {}, ++clipId});
+}
+void Session::copyFromMac() {
+    if (clipboardEnabled) enqueue({Action::Copy, 0, 0, {}, {}, ++clipId});
+}
+void Session::pushClipboard(std::string text) {
+    if (clipboardEnabled) enqueue({Action::Push, 0, 0, {}, std::move(text), ++clipId});
+}
+
+void Session::image(std::string png) { enqueue({Action::Image, 0, 0, {}, std::move(png), ++clipId}); }
+void Session::macFilePath() { enqueue({Action::Path, 0, 0, {}, {}, ++clipId}); }
+void Session::downloadFile(std::string path, std::wstring destination, std::shared_ptr<ClipboardFiles> cache) {
+    enqueue({Action::Download, 0, 0, {}, std::move(path), ++clipId, std::move(destination), std::move(cache)});
+}
+void Session::uploadFile(std::wstring source, std::string directory, std::shared_ptr<const UploadPlan> plan) {
+    enqueue({Action::Upload, 0, 0, {}, std::move(directory), ++clipId, std::move(source), {}, std::move(plan)});
+}
+
+FileProgress Session::fileProgress() {
+    std::lock_guard lock(queueMutex);
+    return progress;
+}
+
+std::optional<ClipResult> Session::takeClipboard() {
+    std::lock_guard lock(queueMutex);
+    auto result = std::move(clipboard);
+    clipboard.reset();
+    return result;
+}
+
+void Session::run() {
+    try {
+        communicate();
+    } catch (Failure failure) {
+        reason = failure;
+    } catch (const std::exception& ex) {
+        message = ex.what();
+        reason = Failure::Protocol;
+    }
+    if (stopping) reason = Failure::None;
+    wipe(config.password);
+    finished = true;
+    notify();
+}
+
+void Session::communicate() {
+    Transport network;
+    network.open(config.endpoint, wake);
+    Connection connection(*this, network);
+
+    auto deadline = GetTickCount64() + 20000;
+    std::vector<Command> batch;
+    while (!stopping) {
+        if (connection.ready()) {
+            connection.pollMedia();
+            {
+                std::lock_guard lock(queueMutex);
+                batch.swap(commands);
+            }
+            for (auto& command : batch) connection.input(command);
+            batch.clear();
+        }
+        connection.sendNext();
+        // A burst of already-buffered pictures must not hold a click until
+        // all of them have been decoded. Check at rectangle boundaries.
+        bool drained = false;
+        for (int count = 0; count < 32 && !stopping; ++count) {
+            if (!connection.advance()) {
+                drained = true;
+                break;
+            }
+            if (WaitForSingleObject(wake, 0) == WAIT_OBJECT_0) break;
+        }
+        connection.flush();
+        bytes = connection.bytes();
+        auto now = GetTickCount64();
+        if (!updates && now >= deadline) throw Failure::Timeout;
+        if (!drained || stopping || connection.fileReady()) continue;
+        connection.wait(updates ? INFINITE : static_cast<DWORD>(deadline - now));
+    }
+    if (connection.ready()) {
+        Command release{Action::Release};
+        connection.input(release);
+        connection.flush();
+    }
+}
+
+} // namespace fit

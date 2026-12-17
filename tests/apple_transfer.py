@@ -1,0 +1,177 @@
+"""Encrypted clipboard and streamed files against a synthetic Mac."""
+from struct import pack, unpack
+import zlib
+from loopback import read, rect, update
+
+
+def transfer(peer, folder):
+    def field(data):
+        return pack(">I", len(data)) + data
+
+    def fetch(uti, content):
+        op, number = unpack(">II", read(peer, 8))
+        assert op == 0x0b000000
+        raw = pack(">I", 1) + field(uti) + bytes(8) + field(content)
+        peer.sendall(pack(">III", 0x1f000000, number, len(raw)) + field(zlib.compress(raw)))
+
+    def message(cmd, tx, data):
+        return b"\x22\0" + field(pack(">HHI", 1, cmd, tx) + data)
+
+    def receive(cmd, data=None):
+        kind, n, version, code, tx = unpack(">HIHHI", read(peer, 14))
+        assert (kind, version, code) == (0x2200, 1, cmd)
+        body = read(peer, n - 8)
+        if data is not None:
+            assert body == data
+        return tx, body
+
+    def item(name, size):
+        return pack(">B41xQ44xHIHH", 1, size, 0o100644, 126, len(name), 0) + name + b"\0"
+
+    head, unused, size, n = unpack(">4I", read(peer, 16))
+    raw = zlib.decompressobj().decompress(read(peer, n))
+    assert head == 0x1f000000 and len(raw) == size and b"public.png" in raw
+    fetch(b"public.png", b"png-payload")
+    fetch(b"public.tiff", b"tiff-payload")
+    fetch(b"public.file-url", b"file:///Users/test/A%20B.bin")  # Ctrl+C
+    fetch(b"public.file-url", b"file:///Users/test/A%20B.bin")  # manual receive
+    path = b"/Users/test/A B.bin"
+    request = pack(">IIH", 1, 0, len(path)) + path + b"\0"
+    tx, _ = receive(1, request)
+    def summary(size):
+        return pack(">II5QI", 1, 0, size, size, 1, 0, 0, 0)
+
+    total = 33 * 1024 * 1024 + 17
+    # The real Mac included 263 bytes after the ordinary item's terminated name.
+    header = item(b"A B.bin", total) + bytes([0xa5]) * 263
+    peer.sendall(message(100, tx, summary(total)) + message(101, tx, header))
+    compressor = zlib.compressobj()
+    for offset in range(0, total, 65536):
+        count = min(total - offset, 65536)
+        raw = bytes([offset // 65536 % 251]) * count
+        data = compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        peer.send_record(message(103, tx, pack(">HI", 1, count) + field(data)))
+    peer.sendall(message(104, tx, bytes(4)))
+    destination = bytes(8) + b"\0\x0b~/Downloads\0"
+    tx, _ = receive(2, destination)
+    assert receive(100, summary(total))[0] == tx
+    assert receive(101, item(b"A B.bin", total))[0] == tx
+    for offset in range(0, total, 32768):
+        expected = bytes([offset // 65536 % 251]) * min(total - offset, 32768)
+        assert receive(102, field(expected))[0] == tx
+    receive(104, bytes(4))
+    peer.sendall(message(200, tx, b"\0\0\0\x07A B.bin\0"))
+    tx, _ = receive(1, request)
+    # A file created after choosing the destination must survive the final rename.
+    (folder / "late.bin").write_bytes(b"original")
+    peer.sendall(message(100, tx, summary(3)) + message(101, tx, item(b"A B.bin", 3)) +
+                 message(102, tx, field(b"new")) + message(104, tx, b""))
+    assert receive(5, b"")[0] == tx
+    tx, _ = receive(1, request)
+    peer.sendall(message(100, tx, summary(0)) + message(101, tx, item(b"A B.bin", 0)) +
+                 message(104, tx, b""))
+    tx, _ = receive(2, destination)
+    receive(100, summary(0))
+    receive(101, item(b"empty.bin", 0))
+    receive(104, bytes(4))
+    peer.sendall(message(200, tx, bytes(2)))
+    tx, _ = receive(1, request)
+    peer.sendall(message(100, tx, pack(">II5QI", 1, 0, 2**40, 0, 1, 0, 0, 0)))
+    receive(5, b"")
+    tx, _ = receive(1, request)
+    peer.sendall(message(100, tx, summary(70000)) + message(101, tx, item(b"../escape", 70000)))
+    receive(5, b"")
+    tx, _ = receive(1, request)
+    # A longer header cannot hide a truncated name or missing terminator.
+    for broken in (item(b"user.bin", 3)[:-2], item(b"user.bin", 3)[:-1] + b"X\0"):
+        peer.sendall(message(100, tx, summary(3)) + message(101, tx, broken))
+        receive(5, b"")
+        tx, _ = receive(1, request)
+    peer.sendall(message(100, tx, summary(3)) + message(101, tx, item(b"A B.bin", 3)) +
+                 message(103, tx, pack(">HI", 1, 3) + field(zlib.compress(b"four"))))
+    receive(5, b"")
+    # Cancel in flight, then interleave the old response with the next operation.
+    tx, _ = receive(1, request)
+    partial = (message(100, tx, summary(70000)) + message(101, tx, item(b"A B.bin", 70000)) +
+               message(102, tx, field(b"partial")))
+    peer.sendall(partial + update(rect(0, 0, 1, 1, 0, bytes(4))))
+    assert read(peer, 10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
+    assert receive(5, b"")[0] == tx
+    new_tx, _ = receive(1, request)
+    assert new_tx != tx
+    peer.sendall(message(104, tx, pack(">I", 1)))
+    # A final regular filename may have no trailing NUL. A complete file's
+    # end record may omit the status word.
+    peer.sendall(message(100, new_tx, pack(">II5QI", 1, 0, 3, 3, 1, 0, 0, 0)))
+    peer.sendall(message(101, new_tx, item(b"A B.bin", 3)[:-1]))
+    peer.sendall(message(102, new_tx, field(b"new")) + message(104, new_tx, b""))
+    # One encrypted transaction carries the complete tree in pre-order.
+    def entry(name, depth, size=None, kind=None):
+        name = name.encode()
+        folder = size is None
+        return (pack(">B41xQ40xHHHIHH", kind or (2 if folder else 1), size or 0,
+                     16 if folder else 0, depth, 0o40755 if folder else 0o100644, 126,
+                     len(name), 0) + name + b"\0")
+
+    def tree(files, folders, size):
+        return pack(">II5QI", 0, 0, size, size, files, 0, folders, 0)
+
+    tx, _ = receive(1)
+    frames = [message(100, tx, tree(3, 3, 10)), message(101, tx, entry("Project", 0)),
+              message(101, tx, entry("子目录", 1)), message(101, tx, entry("empty", 2)),
+              message(101, tx, entry("a.txt", 2, 5))]
+    compressor = zlib.compressobj()
+    for raw in [b"hello", b"hello"]:
+        data = compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        frames.append(message(103, tx, pack(">HI", 1, 5) + field(data)))
+        if len(frames) == 6:
+            frames += [message(101, tx, entry("zero", 1, 0)), message(101, tx, entry("b.txt", 1, 5))]
+    peer.sendall(b"".join(frames) + message(104, tx, bytes(4)))
+    tx, _ = receive(2, destination)
+    assert receive(100, tree(3, 3, 10))[0] == tx
+    made, parents = {}, []
+    for _ in range(6):
+        current, header = receive(101)
+        assert current == tx
+        kind, size, flags, depth, mode, magic, n, link = unpack(">B41xQ40xHHHIHH", header[:104])
+        name = header[104:-1].decode()
+        assert header == entry(name, depth, None if kind == 2 else size)
+        assert depth <= len(parents)
+        parents = parents[:depth]
+        rel = "/".join(parents + [name])
+        if kind == 2:
+            parents.append(name)
+            made[rel] = None
+        elif size:
+            assert receive(102, field(b"hello"))[0] == tx
+            made[rel] = size
+        else:
+            made[rel] = 0
+    assert made == {"Project": None, "Project/子目录": None, "Project/子目录/empty": None,
+                    "Project/子目录/a.txt": 5, "Project/zero": 0, "Project/b.txt": 5}
+    assert receive(104, bytes(4))[0] == tx
+    peer.sendall(message(200, tx, bytes(2)))
+
+    # Refuse unsafe or incomplete trees, and remove staged descendants.
+    root = entry("Project", 0)
+    for extra in [
+        [entry("..", 1, 0)], [entry("jump", 2, 0)], [entry("second", 0, 0)],
+        [entry("a", 1, 0), entry("A", 1, 0)], [entry("LPT1.txt", 1, 0)],
+        [entry("x", 1, 0), entry("child", 2, 0)], [entry("bad", 1, 0, kind=3)],
+        [entry("a", 1, 0)], [entry("a", 1, 1)],
+    ]:
+        tx, _ = receive(1)
+        peer.sendall(message(100, tx, tree(2, 1, 0)) + message(101, tx, root) +
+                     b"".join(message(101, tx, v) for v in extra) + message(104, tx, b""))
+        assert receive(5, b"")[0] == tx
+        assert not (folder / "broken").exists() and not list(folder.glob("*.part"))
+
+    # 256 is a selection limit, not the number of descendants.
+    tx, _ = receive(1)
+    peer.sendall(message(100, tx, tree(257, 1, 0)) + message(101, tx, root) +
+                 b"".join(message(101, tx, entry(str(i), 1, 0)) for i in range(257)) +
+                 message(104, tx, bytes(4)))
+    # Disconnect after the first chunk. Nothing should remain on disk.
+    tx, _ = receive(1, request)
+    peer.sendall(message(100, tx, summary(70000)) + message(101, tx, item(b"A B.bin", 70000)) +
+                 message(102, tx, field(b"partial")))

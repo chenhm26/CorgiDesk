@@ -1,0 +1,158 @@
+# 开发与验证
+
+## 项目定位
+
+CorgiDesk 在 Windows 上连接 macOS 原生「屏幕共享」。客户端仅接受苹果 3.889 握手、Mac 账号认证和非空的原生命令表。若对端未提供原生剪贴板，桌面可继续使用，剪贴板共享保持关闭。
+
+## 参与开发
+
+提交前请确认有权按 GPL-2.0-or-later 提交相关代码、图标、音效或其他材料。改编上游内容时保留版权和许可文本，在 THIRD_PARTY.md 标注来源、版本和改动。请在本地提交身份中使用可公开的姓名与邮箱，并在提交前核对暂存内容。请用虚构地址和数据复现问题。安全问题按 [SECURITY.md](SECURITY.md) 私下沟通。
+
+## 构建
+
+推荐 Windows 11 x64、WinLibs GCC 16.1.0 UCRT POSIX、CMake 4.3.3、Ninja 1.13.2、Git for Windows 和 Python 3。其他兼容工具链可参考 README。Python 只用于测试和打包，纯构建可传 `-DBUILD_TESTING=OFF`。
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCORGIDESK_UI_TESTS=ON
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
+py tools/package.py build
+```
+
+在交互式桌面上才启用窗口测试。测试会打开本项目的客户端，切换全屏后退出。不要同时操作这个测试窗口。若键鼠操作干扰弹出菜单，可在运行 ctest 前设置 `$env:CORGIDESK_ISOLATED_UI='1'`，让客户端测试窗口在独立的 Windows 桌面运行，不切换当前显示的桌面。默认运行 54 项，加上窗口测试共 63 项。完整测试机需具备 Media Foundation 的 H.264 解码能力和 WebView2 运行时。自动化连接测试只使用 127.0.0.1 和 127.0.0.2 的本机回环端口和虚构凭据。测试窗口截图位于构建目录的 `captures`，不会自动进入发布包。
+
+## 代码入口
+
+- `src/window.cpp` 管理窗口生命周期和会话切换。`frame.cpp` 处理标题栏、窗口按钮和边缘命中，`controls.cpp` 绘制连接页和历史面板，`toolbar.cpp` 绘制会话工具栏和悬停提示，`input.cpp` 处理键鼠。界面通过 DirectWrite 使用 Windows 自带的 Segoe UI、Microsoft YaHei UI 和 Segoe MDL2 Assets。修改布局后请检查中英文和最小窗口宽度。
+- `src/dialog.cpp` 统一绘制传输、剪贴板、隐私和历史对话框。`src/input.cpp` 在 Windows 原生菜单上绘制应用配色。请复核中英文、明暗主题、长路径、键盘焦点和取消操作，保留系统文件选择器。
+- `src/guide.cpp` 用固定示例绘制四步离线教程，不能读取登录框、剪贴板或远端画面。更新时复核 `history_ui` 输出的两种语言和四页示意，更新 `MAC_SETUP.md`、`MAC_SETUP.en.md` 和 `docs/setup-*.png`。
+- `src/feedback.cpp` 控制动效计时器、提示音和本机偏好。两段原创 WAV 由资源脚本嵌入，异步播放。只有连接等待和过渡期间需要动画定时器。窗口测试在临时配置目录中关闭提示音。
+- 柯基图标的矢量源文件是 `assets/icon.svg`。任务栏和连接页共用 `assets/CorgiDesk.ico`，连接页读取其中的 128 像素图标。更新时请从 SVG 导出 16、20、24、32、40、48、64、96、128 和 256 像素的透明 PNG，合成 ICO，并更新中英文截图。
+- `src/history.cpp` 仅在用户选择保存、客户端收到首帧后记录地址、端口、可选用户名和时间。历史按主机和端口去重，最多 10 条，加载和更新时清理 90 天未使用的记录。取消保存立即移除对应值，密码不得进入历史。
+- `history.txt` 内为当前用户的 Windows DPAPI 密文。旧版 UTF-16LE 明文须经用户确认才能导入，日期从导入算起。临时文件也只写密文。读写或解密失败时保留原文件。
+- `PRIVACY.md` 和 `PRIVACY.en.md` 随包分发，也通过 `assets/CorgiDesk.rc.in` 嵌入 EXE。`src/privacy.cpp` 直接读取资源并离线显示，请保持两份说明为 UTF-8 纯文本段落。
+- `src/viewport.hpp` 只使用本地物理像素，绘制和鼠标换算共用同一矩形。
+- `src/transport.cpp` 使用 WinSock 处理 DNS、非阻塞 TCP 和事件等待。`session.cpp` 在网络线程中驱动苹果会话，处理画面、输入和取消。`apple_wire.hpp` 按网络字节序读写，有界缓冲区允许跨包解析。
+- `src/viewer_clip.cpp` 处理手动传输和快捷键。`windows_clip.cpp` 检查前台焦点和剪贴板序号。跨设备粘贴前须核对 Mac 返回的文字。
+- `src/apple_session.cpp` 处理 RFB 3.889 的桌面会话、能力协商和剪贴板请求。`src/apple_clip.cpp` 对纯文本进行打包和限长解压。桌面客户端在握手时声明支持的剪贴板与文件接收能力，不自动订阅内容。用户授权由 `Window::applyClipboard` 单独控制，未开启时禁止传输。
+- `src/apple_channel.cpp` 使用 Nettle、GMP 和系统随机源执行类型 30 登录、会话密钥协商和双向加密记录。握手和记录校验失败后终止连接。没有远端身份认证。
+- `src/apple_desktop.cpp` 逐行接收原始像素，并处理 Apple Zlib、布局和光标缓存。`src/apple_tiles.cpp` 处理 1011 编码。量化表和细化缓存按连接保存，尺寸改变时重建图块位置记录。
+- `src/apple_policy.hpp` 只在省流量模式下判断大块画面的到达时间。至少 16 KiB 的更新连续两次耗时达到 180 ms 时降档，继续降档至少间隔 5 秒。恢复一档需连续 16 次不超过 65 ms 且距离上次调档至少 15 秒。仅在收到单屏布局并支持命令 8 时申请缩放。
+- `src/frames.hpp` 合并更新区域，`canvas.cpp` 把区域上传到 Direct2D 位图。持锁期间不执行窗口呈现。
+- `src/apple_files.cpp` 在会话线程每次发送最多 32 KiB，接收每块最多 64 KiB。`transfer_tree.cpp` 负责可取消的后台扫描、上传前复核、目录暂存和按文件身份清理。`native_transfer.cpp` 在发送前确认目标，每个顶层项目按顺序传输并每秒读取进度，`transfer_paths.hpp` 检查文件名并解析 Windows 拖放或粘贴的文件列表。`native_image.cpp` 使用 Windows WIC 编解码。
+- `src/apple_media.cpp` 在网络线程处理双 UDP 通道和接收报告。`media_offer.cpp`、`media_rtp.cpp` 分别处理协商和认证组帧。`media_video.cpp` 仅在高性能模式加载系统 Media Foundation，试解合成的 HEVC 4:4:4 帧后决定是否向 Mac 声明支持。支持 NV12、AYUV 输出。解码器要求更多输入时保留状态。只有拿到可显示的图像，才标记首帧并更新界面。
+- `media_audio.cpp` 的独立线程负责有上限的音频队列和 PCM 播放。`web_audio.cpp` 通过内置加载器启动 WebView2。固定页面由进程在内存中提供，使用 WebCodecs 解码 48 kHz 双声道 AAC-ELD。与页面之间只交换音频和状态，不向 WebView2 传输登录信息。每次只交给解码器一帧。已启动的解码器失败后最多连续重试 3 次，成功解码后重新计数，缺少运行时不重试。
+- `cmake/Dependencies.cmake` 锁定上游版本和 SHA-256。更新依赖时一并更新 `tools/package.py` 的源码包哈希，保留许可文本。
+
+## 验证范围
+
+`tests/history_test.cpp` 验证密文读写、损坏保护、90 天边界、旧版导入、端口、IPv6、中文、排序、容量及跨窗口删除。`tests/history_ui.py` 用临时目录和系统 DPAPI 独立检查实际写入，覆盖默认不保存、只记地址、另存用户名、失败登录、取消即删、重启回填、键鼠操作、旧版三种选择和中英文隐私说明。另在「关于」中打开许可全文，滚动至末尾，返回简介并检查滚动位置。打包前会逐一核对 EXE 中的五份许可原文。生成发布截图请只使用虚构地址和用户名。
+
+`tests/loopback.py` 模拟苹果握手、Mac 账号登录、光标、原始图块和尺寸更新，覆盖拒绝其他握手、缺少扩展、异常长度、未知编码、取消和分段传输大画面。`tests/connection_test.cpp` 检查网络字节序、缓冲边界、局部更新和按键映射。
+
+`tests/ui_smoke.py` 检查合并标题栏、窗口按钮、动效菜单、静音、两栏表单、输入纠错、连接取消、画面模式方向键切换、三档工具栏布局、加密提示、缩放、悬停提示、剪贴板弹窗、四角颜色、全屏、只读、断开、坐标、键盘和中键拖动。窗口测试用地址框隐藏判断首帧到达。RDP 下通过重定向绘制获取 Direct2D 客户区。`tests/stream.py` 在 3840 × 2160 桌面上，按每秒 60 次的目标发送 180 个 1024 × 512 的 Apple Zlib 压缩区域，检查末帧和未更新区域。该测试仅测本机合成负载，不能代表整帧视频或跨网延迟。
+
+剪贴板测试覆盖双向文字、窗口中的 F6 请求、只读保护、长度限制、中文和换行。`tests/windows_clip_test.cpp` 使用独立窗口站的剪贴板。`tests/clipboard_ui.py` 在独立临时目录中检查快捷键、主动关闭共享和缺少原生剪贴板时的行为。
+
+`apple_desktop_startup` 模拟只推送右上角局部画面的 Mac。标准模式按实际覆盖范围等待首屏，开始推送后 250 ms 仍缺块时请求一次全屏，再等最多 1500 ms 后允许渐进显示。`startup_complete` 检查正常分块时没有多余请求，`startup_timeout` 检查未收到补帧时不会永久等待。
+
+`tests/apple_desktop.py` 模拟苹果布局、光标缓存、尺寸确认、精细滚动和自动推送。用 Windows AES 独立构造加密记录。`apple_desktop_slow` 每 32 ms 传输约 4000 字节，检查两次慢更新后从 1280 × 720 降到 960 × 540。`apple_ui` 在独立临时目录检查实际窗口解码像素、加密标签、画面与传输菜单分组和剪贴板设置。测试仅使用回环网络。
+
+`tests/apple_tiles_test.cpp` 验证位流、边缘裁剪、细化、缓存以及损坏数据。可选回放使用 [Marionette 的四个公开样本](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/AppleScreenSharing/Tests/ARDProtocolTests/Fixtures/adaptive)。按文件名顺序给 `apple_tiles_test.exe` 传入四组 `x y w h 文件路径`，最后传一个原始像素输出路径。2048 × 64 BGRA 数据的 SHA-256 应为 `f39cbc17c9377392ebc929922f5dba500187ff331320e2884f513fe704ba2680`。这些样本未随包分发。
+
+`tests/apple_clip_test.cpp` 覆盖压缩结尾、混合格式、UTF-8、UTF-16 和异常长度。`tests/apple_peer.py` 模拟 Mac 账号认证、会话选择、缺失能力、分段收包、过期响应、写入核对和 Mac 主动断开。`tests/paste_ui.py` 使用仅链接内存剪贴板的 `clipboard_fixture.exe` 测试 F6、F7、自动粘贴、内容不一致、失焦和只读模式。便携包不包含该测试程序。
+
+`apple_desktop_display` 测试覆盖画质、长边限制、多屏和鼠标坐标。`tests/image_test.cpp` 仅使用内存位图。`tests/apple_transfer.py` 覆盖 33 MiB 加密往返、空文件、收据、跨块 zlib 历史、取消、断线和下载中途出现同名文件。`tests/transfer_ui.py` 使用临时文件和内存剪贴板测试拖放消息、左 Ctrl+V、只读、排队以及 64 MiB 上传期间取消。`tests/copy_ui.py` 模拟访达提供文件地址或只返回文件名和图标，验证左 Ctrl+C 补取路径、失焦保护、名称核对、带附加数据的文件头、180.8 MB 文件与中文文件、取消及缓存释放。`tests/windows_clip_test.cpp` 在独立窗口站验证真实 CF_HDROP、复制操作和剪贴板变更保护。
+
+`tests/apple_media.py` 用 Windows AES 独立构造 SRTP，检查序号回绕、错误认证、重复包、缺包刷新、拒绝与超时。H.264 测试包含 B 帧，正常缓冲期间不应请求关键帧。音频测试覆盖连续静音帧、坏帧后恢复、重试次数和运行时缺失。`hevc_444_packetization` 检查样本的色度格式和组帧字节。只有本机通过 4:4:4 试解时才检查 HEVC 输出像素，否则验证客户端拒绝未协商的格式。`tests/media_ui.py` 从连接页进入高性能模式并核对视频颜色。所有协议样本都是合成数据。
+
+目录回归覆盖加密混选、空目录和零字节文件、257 个子项、跨文件压缩、层级回退、截断、同名保护及取消清理。`tests/copy_ui.py` 和 `tests/transfer_ui.py` 使用内存剪贴板检查访达取路径、失焦保护、目标目录确认及修改。`tests/transfer_ui.py` 还会点击常用目录，在访达选取时模拟鼠标、快捷键和取路径响应，核对整批目标、失焦、多选、返回及迟到响应。选中项和拖放落点都不能证明访达当前目录。回归时还应确认左 Ctrl+V 不会复用上次路径，取消或剪贴板变化不会上传。实机请混选一个普通文件和一个带中文、空目录及隐藏项的文件夹，双向检查相对路径及 SHA-256，再检查取路径后的 Mac 剪贴板、同名改名和中断残留。
+
+实机建议先在原 TCP 线路切换画质与缩放，用无敏感信息的图片、小文件和超过 32 MiB 的文件双向收发并比对内容。在访达复制多个文件，验证 Windows 只需选一次保存目录。再验证拖入、粘贴、取消及同名文件处理。在访达按左 Ctrl+C 复制多个文件，等文件就绪后到资源管理器粘贴并比对内容。随后在 Apple 芯片 Mac 的可信内网试用高性能，确认现场无人使用后再连接，测试滚动、音频、静音和断开后实体屏恢复。模拟数据无法验证真实系统声音输出和现场网络延迟。
+
+实机验收高性能模式时，分别测试三档虚拟屏、运动画面、彩色小字、持续音画同步、静音和恢复、断开重连。检查没有 HEVC 4:4:4 时是否实际协商到 H.264。对比有无 WebView2 的设备，确认解码失败只影响声音。避免把本机合成帧测试写成真实 Mac 验收结果。
+
+实机验收剪贴板时，先保持登录页默认关闭，进入加密桌面后在顶栏「剪贴板」勾选「共享 Mac 原生剪贴板」并应用。用无敏感信息的中英文和表情互传，检查 F6、F7、左 Ctrl+C 和左 Ctrl+V，再验证切换焦点、只读、关闭共享和断开重连后默认关闭。另测登录页预先开启。测试会替换两端剪贴板。
+
+在真实 Mac 上验收时，先用现有共享设置和均衡模式。检查滚动长网页、输入、拖动窗口、四角点击、切换分辨率和断开重连。保持网络与内容不变，再对比其他模式。反馈请附 Windows 和 macOS 版本、分辨率、缩放比例、网络类型以及工具栏读数。请勿提交主机名、真实 IP、密码、敏感截图或个人数据。
+
+## 发布
+
+`tools/package.py` 生成便携包、同版本离线源码包、无 Git 历史的仓库快照、单独的 EXE 和 SHA-256 清单。离线包提供 `vendor-cache`，无需重新下载依赖。编译器和系统 SDK 由构建环境提供。要从源码重建静态依赖，可用 CMake 的 `cmake -E tar xf` 解开每个 `.src.tar.zst`，在 MSYS2 UCRT64 环境中按各自的 PKGBUILD 构建。
+
+版本以根目录 VERSION 为准，例如 0.10.0-beta.6。CMake 生成 Windows 资源和程序清单，预览版序号为 1 至 65534，正式版的第四段为 65535。更新时同步修改双语 README 和更新记录。发布前解压源码包重新构建，再从便携包启动程序并跑窗口测试。将同版本源码、程序包和校验清单一起提供下载。CI 配置只上传工作流构件，不创建公开发布。
+
+### 版本和隐私
+
+- 每次分发新构建都递增 VERSION，预览版也有独立序号。核对 Windows 属性、双语说明和更新记录后，用 `git tag v0.10.0-beta.6` 这样的本地标签标记对应提交。请勿移动已交付的标签。复测同一版本时可指定不同的 `--output-root build-check/dist`。
+- `*-repository.zip` 仅收录构建、测试、文档、许可和维护文件，不含提交记录、个人设置或 vendor-cache。只发布经过审阅的文件。打包检查常见的私钥、令牌、个人路径及邮箱格式，截图和文字仍需人工复核。
+- `*-source.zip` 另含固定的依赖归档和构建脚本。请保留匹配的离线源码、许可证和重建说明，以便独立重建程序。复验时在新的空目录中解压，使用上面的构建及测试命令。修改离线依赖后需要同步相应哈希。
+- 发布前检查 [私密漏洞报告](https://github.com/chenhm26/CorgiDesk/security/advisories/new)、SECURITY.md、关于窗口和双语说明。实机兼容性记录应注明具体系统、架构、模式和测试范围，模拟连接单列。
+
+### 签名前核对源码
+
+在已经审核的源码根目录使用 `python tools/package.py build` 或 `python -m tools.package build`。默认生成未签名开发包，不触发第二次编译。
+
+指定 GPG、Windows 签名或两者时，工具先生成待交付的离线源码包，在空目录中解压该包，用 CMake、Ninja 和本机 MinGW-w64 工具链以 Release 模式只构建 CorgiDesk。重建时从包内 `vendor-cache` 读取依赖。只有重建结果与暂存的未签名 EXE 完全一致时才允许签名。缺失依赖、编译失败或校验不符会终止打包。请检查源码、编译器、构建参数和构建目录，使用相同环境重新构建。
+
+如果同时启用两种签名，工具在复核通过后对 EXE 的临时副本进行 Windows 签名，再生成便携包和最终校验清单，最后用 GPG 签署清单并验签。此检查只能确认本机重建结果一致，发布前仍应审核源码、依赖和构建脚本。
+
+### GPG 发布签名
+
+本地开发和普通 CI 构建保持默认设置，不接触正式密钥。发布负责人审核变更和测试结果后，在可信的 Windows 机器上用 GPG 对最终 `SHA256SUMS.txt` 做分离签名。GPG 和 Windows 代码签名可以独立使用。下载者的检查步骤见 [下载验证](SIGNING.md)。
+
+#### 首次发布前
+
+1. 使用支持 [`--assert-signer`](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html) 的 GnuPG。脚本先从 PATH 中的绝对目录查找 `gpg.exe`，也支持 Git for Windows 默认安装位置。确保当前环境只使用已核对的程序和密钥库。
+2. 先检查已有主密钥。若没有专用密钥，发布负责人在受控设备上执行下方单独列出的生成命令。通过 GPG 提示设置强口令，离线保管加密备份和撤销证书。切勿把口令写进命令行、仓库、日志或普通 CI。打包时只接受主指纹匹配且唯一用户标识为 `CorgiDesk Release` 的专用公钥。不要填写邮箱、姓名或注释。打包脚本在内存中核对导出结果，排除照片属性。发现其他身份时直接停止，不修改原密钥。
+3. 通过另一条可信渠道告知下载者完整主密钥指纹和验签工具来源。更换或撤销密钥时，先通过可信渠道公告。只有通过独立渠道核对后才可将指纹用于验签。
+
+```powershell
+$gpg = Get-Command gpg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+if (-not $gpg) { $gpg = "$env:ProgramFiles\Git\usr\bin\gpg.exe" }
+& $gpg --dump-options | Select-String -SimpleMatch '--assert-signer'
+& $gpg --list-secret-keys --fingerprint
+```
+
+仅首次创建专用密钥时运行。示例使用两年有效期，届时需提前续期或轮换。详见 [GnuPG 密钥管理](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html)。
+
+```powershell
+& $gpg --quick-generate-key 'CorgiDesk Release' ed25519 sign 2y
+& $gpg --list-secret-keys --fingerprint 'CorgiDesk Release'
+```
+
+#### 打包与复核
+
+从源码根目录运行 `python tests/gpg_release.py build`，将 `build` 换成已编译的 Release 目录。演练只用临时密钥和临时输出目录，覆盖错误指纹、额外身份、源码无法编译、同版本构建不一致、签名损坏、文件被改或缺失和单文件验签。完成后删除临时密钥和产物。此步骤需要同目录下的 GPG 和 gpgconf。
+
+下列命令只写本地文件。使用已审核的构建目录和新版本号，保持签名密钥由 GPG 管理。在 GPG 提示框中解锁密钥。
+
+```powershell
+$fp = Read-Host '经独立确认的 GPG 主密钥完整指纹'
+python tools/package.py build --output-root dist/approved --gpg-fingerprint "$fp"
+if ($LASTEXITCODE -ne 0) { throw '打包失败' }
+$version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+python tools/verify_release.py "dist/approved/CorgiDesk-v$version" --fingerprint "$fp"
+```
+
+只在完整验签成功后分发七个文件，包括 EXE、三个 ZIP、校验清单、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。签名后不改动文件或清单换行符。签名、导出或复验失败会停止打包。请排查失败原因，保留签名选项。
+
+#### 后续的 Windows 签名
+
+公开并积累发布记录后，可根据 [SignPath Foundation 条件](https://signpath.org/terms) 评估申请资格。届时核对所有依赖的许可证及来源，公布贡献、审核、签名批准角色和隐私政策，启用多因素认证，并为可核验的构建设置人工批准。当前未接入该服务。签名服务或证书变更后，仍需最后生成并签署校验清单。
+
+### Windows 签名
+
+默认打包不签名。需要签名时请使用 PowerShell 7 或可执行本地脚本的 Windows PowerShell，以及 Windows 个人证书库中带私钥的代码签名证书。用证书指纹和签发方提供的时间戳地址设置当前进程的环境变量，再运行以下命令。
+
+```powershell
+py tools/package.py build --sign-with $env:CORGIDESK_CERT_THUMBPRINT --timestamp-server $env:CORGIDESK_TIMESTAMP_SERVER
+```
+
+只对临时副本执行 SHA-256 签名，要求签名有效、证书指纹匹配且带时间戳。校验通过后才生成压缩包和校验清单。失败时停止打包，保留原程序和旧版本。请勿提交私钥或证书密码。
+
+### 依赖维护
+
+`py tools/check_dependencies.py` 只读取 MSYS2 发布目录，比较固定的 WebView2 Loader、Nettle、GMP 和 zlib 版本。检测到新版本时返回 1 并列出差异。网络或索引异常需要检查错误输出。脚本不安装程序，也不修改锁定值。
+
+在 GitHub Actions 中，`.github/workflows/dependencies.yml` 每月检查一次，Dependabot 每月检查工作流所用的 Actions。本地构建与测试无需启动这些服务。升级前核对上游版本说明、安全公告、许可证和源码。同步 CMake、打包脚本、二进制与源码哈希和 THIRD_PARTY.md。使用新构建目录完成测试和离线重建。涉及登录、加密和媒体解码时重点回归失败断开、加密传输和音视频播放。

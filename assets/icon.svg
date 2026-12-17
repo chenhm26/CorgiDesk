@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>CorgiDesk</title>
+  <defs>
+    <linearGradient id="sky" x2=".65" y2="1">
+      <stop stop-color="#5893ff"/>
+      <stop offset="1" stop-color="#1946c9"/>
+    </linearGradient>
+    <linearGradient id="coat" x2="0" y2="1">
+      <stop stop-color="#ffc468"/>
+      <stop offset="1" stop-color="#f18536"/>
+    </linearGradient>
+    <g id="ear">
+      <path fill="#ffb65a" d="M51 123C31 102 26 52 40 27C48 12 87 41 103 77Z"/>
+      <path fill="#e97637" d="M53 107C45 92 39 58 47 40Q53 32 90 75Z"/>
+      <path fill="#ffb3a1" d="M54 103C48 89 44 57 51 46Q60 46 87 77Z"/>
+    </g>
+    <g id="eye">
+      <path fill="none" stroke="#ffedc8" stroke-width="8" stroke-linecap="round" d="M78 101Q82 97 88 98"/>
+      <ellipse cx="86" cy="125" rx="10" ry="12" fill="#192645"/>
+      <circle cx="89" cy="121" r="3.6" fill="white"/>
+      <ellipse cx="74" cy="149" rx="12" ry="6" fill="#ff9e83"/>
+    </g>
+  </defs>
+  <rect width="256" height="256" rx="60" fill="url(#sky)"/>
+  <use href="#ear"/>
+  <use href="#ear" transform="translate(256) scale(-1 1)"/>
+  <path fill="#143797" opacity=".52" d="M37 149Q38 90 128 86Q218 90 219 149C219 193 178 220 128 220S37 193 37 149"/>
+  <path fill="url(#coat)" d="M35 145C44 91 71 61 128 61S212 91 221 145L215 170H41Z"/>
+  <path fill="#fff9ed" d="M35 144C52 129 74 133 94 145C122 129 108 79 128 64C148 79 134 129 162 145C182 133 204 129 221 144Q226 161 215 172L206 171L212 179C193 202 161 213 128 213S63 202 44 179L50 171L41 172Q30 161 35 144Z"/>
+  <use href="#eye"/>
+  <use href="#eye" transform="translate(256) scale(-1 1)"/>
+  <path fill="#192645" d="M105 163Q117 165 128 157Q139 165 151 163C148 207 108 207 105 163Z"/>
+  <path fill="#ff7886" d="M110 179Q128 170 146 179C139 199 117 199 110 179Z"/>
+  <path fill="none" d="M128 150V156M96 156Q112 172 128 156Q144 172 160 156"
+        stroke="#192645" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path fill="#192645" d="M111 135C113 126 143 126 145 135C147 144 135 153 128 153S109 144 111 135Z"/>
+  <path d="M119 136Q123 134 128 134" stroke="#677594" stroke-width="4" stroke-linecap="round" fill="none"/>
+  <path fill="#59f2cd" stroke="#143aa4" stroke-width="8" stroke-linejoin="round"
+        d="M173 161L235 190L211 199L225 221L207 232L193 209L176 226Z"/>
+</svg>

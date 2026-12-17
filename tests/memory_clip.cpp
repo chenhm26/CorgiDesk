@@ -1,0 +1,75 @@
+#include "windows_clip.hpp"
+#include <shlobj.h>
+#include <cstring>
+
+// Linked only into clipboard_fixture. The UI test never touches the user's
+// clipboard or requires stealing foreground focus from another application.
+namespace fit {
+static std::string contents;
+
+DWORD clipboardSequence(HWND owner) {
+    return GetPropW(owner, L"CorgiDeskTestSequence") ? 1 : 0;
+}
+
+ClipCode writeWindowsFiles(HWND owner, DWORD sequence, const std::vector<std::wstring>& paths) {
+    if (clipboardSequence(owner) != sequence) return ClipCode::Changed;
+    for (const auto& path : paths)
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return ClipCode::Failed;
+    SetPropW(owner, L"CorgiDeskTestPublished", reinterpret_cast<HANDLE>(paths.size()));
+    return ClipCode::File;
+}
+
+void releaseWindowsFiles(HWND owner) {
+    RemovePropW(owner, L"CorgiDeskTestPublished");
+}
+
+bool clipboardFocus(HWND owner) {
+    bool active = !GetPropW(owner, L"CorgiDeskTestInactive");
+    SetPropW(owner, L"CorgiDeskTestFocusChecked", reinterpret_cast<HANDLE>(1));
+    return active;
+}
+
+bool hasWindowsFiles(HWND owner) {
+    return GetPropW(owner, L"CorgiDeskTestFiles") != nullptr;
+}
+
+std::vector<std::wstring> readWindowsFiles(HWND owner) {
+    if (!hasWindowsFiles(owner)) throw ClipCode::Empty;
+    wchar_t local[1024]{};
+    auto n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, std::size(local));
+    if (!n || n >= std::size(local)) throw ClipCode::Invalid;
+    if (GetPropW(owner, L"CorgiDeskTestDocuments"))
+        return {std::wstring(local) + L"\\Project.pdf", std::wstring(local) + L"\\Project (1).pdf",
+                std::wstring(local) + L"\\Notes.pdf"};
+    std::vector<std::wstring> paths{std::wstring(local) + L"\\one file.bin", std::wstring(local) + L"\\文件.txt"};
+    if (GetPropW(owner, L"CorgiDeskTestFolder")) paths[1] = std::wstring(local) + L"\\资料";
+    if (!RemovePropW(owner, L"CorgiDeskTestDrop")) return paths;
+
+    // Post the same paths as a shell drop from inside the fixture. No cross-process handles.
+    std::wstring names;
+    for (auto& path : paths) names += path + L'\0';
+    size_t bytes = (names.size() + 1) * sizeof(wchar_t);
+    auto memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + bytes);
+    auto drop = static_cast<DROPFILES*>(GlobalLock(memory));
+    if (!drop) throw ClipCode::Failed;
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    std::memcpy(drop + 1, names.c_str(), bytes);
+    GlobalUnlock(memory);
+    if (!PostMessageW(owner, WM_DROPFILES, reinterpret_cast<WPARAM>(memory), 0)) {
+        GlobalFree(memory);
+        throw ClipCode::Failed;
+    }
+    return {};
+}
+
+ClipResult readWindowsText(HWND) {
+    return checkedText(contents);
+}
+
+ClipCode writeWindowsText(HWND owner, DWORD, const std::string& text) {
+    contents = text;
+    SetPropW(owner, L"CorgiDeskTestCopied", reinterpret_cast<HANDLE>(1));
+    return ClipCode::Text;
+}
+} // namespace fit
