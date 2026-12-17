@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -92,13 +93,24 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(art, text)
                 self.assertTrue((ROOT / art).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
-    def test_public_preview_links_point_to_versioned_release_and_private_reports(self):
+    def test_readme_downloads_are_visible_and_match_the_published_release(self):
         project = "https://github.com/chenhm26/CorgiDesk"
+        # VERSION can advance before a public build is available.
+        signing = (ROOT / "SIGNING.md").read_text(encoding="utf-8")
+        release = re.search(rf"{re.escape(project)}/releases/tag/(v[\w.-]+)\)", signing)
+        self.assertIsNotNone(release)
+        tag = release.group(1)
         for name in ("README.md", "README.en.md"):
-            readme = (ROOT / name).read_text(encoding="utf-8")
-            for kind in ("windows-x64", "source"):
-                self.assertIn(f"{project}/releases/download/v{package.VERSION}/{package.TAG}-{kind}.zip", readme)
-            self.assertIn(f"{project}/issues", readme)
+            with self.subTest(name=name):
+                readme = (ROOT / name).read_text(encoding="utf-8")
+                header = readme.partition("<details")[0].partition("\n## ")[0]
+                for kind in ("windows-x64", "source"):
+                    self.assertIn(f"]({project}/releases/download/{tag}/CorgiDesk-{tag}-{kind}.zip)", header)
+                self.assertIn(f"]({project}/releases/tag/{tag})", header)
+                self.assertIn(f"{project}/issues", readme)
+
+    def test_security_reports_use_private_advisories(self):
+        project = "https://github.com/chenhm26/CorgiDesk"
         security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
         self.assertEqual(security.count(project + "/security/advisories/new"), 2)
 

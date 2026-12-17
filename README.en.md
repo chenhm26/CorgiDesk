@@ -2,17 +2,13 @@
 
 # CorgiDesk
 
-[简体中文](README.md) · [Privacy](PRIVACY.en.md) · [Security](SECURITY.md) · [Verify downloads](SIGNING.md) · [Changelog](CHANGELOG.md) · [Branding](BRANDING.md) · Windows x64 · v0.11.0-beta.2 · GPL-2.0-or-later
+**[Download CorgiDesk v0.10.0-beta.6 for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-source.zip) · [Release notes and checksums](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6)
 
-<details><summary>Planned download links, available only after publication</summary>
+[简体中文](README.md) · [Privacy](PRIVACY.en.md) · [Security](SECURITY.md) · [Verify downloads](SIGNING.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues) · [Branding](BRANDING.md) · GPL-2.0-or-later
 
-**[Download the portable Windows x64 app](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-source.zip) · [Release notes and files](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.11.0-beta.2) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues)
-
-</details>
+Extract the ZIP and double-click `CorgiDesk.exe`. On the Mac, turn on Screen Sharing.
 
 **First time?** Follow the [illustrated Mac setup guide](MAC_SETUP.en.md) or click **Setup guide** on the connection screen for offline instructions.
-
-**Local development preview.** This build is unpublished. Extract the portable ZIP and run `CorgiDesk.exe`. The checksum file is unsigned and the EXE has no Windows Authenticode signature.
 
 **Control your Mac from Windows using the Screen Sharing service built into macOS.** Sign in with your Mac account to share the clipboard, transfer files and switch displays. CorgiDesk requires the native Apple RFB 3.889 extensions.
 

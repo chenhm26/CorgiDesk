@@ -2,17 +2,13 @@
 
 # CorgiDesk · 柯基远程桌面
 
-[English](README.en.md) · [隐私说明](PRIVACY.md) · [安全反馈](SECURITY.md) · [下载验证](SIGNING.md) · [更新记录](CHANGELOG.md) · [名称与图标](BRANDING.md) · Windows x64 · v0.11.0-beta.2 · GPL-2.0-or-later
+**[下载 Windows x64 免安装版 v0.10.0-beta.6](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-windows-x64.zip)** · [离线源码包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-source.zip) · [发布说明与校验文件](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6)
 
-<details><summary>计划发布地址，上传后才可使用</summary>
+[English](README.en.md) · [隐私说明](PRIVACY.md) · [安全反馈](SECURITY.md) · [下载验证](SIGNING.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues) · [名称与图标](BRANDING.md) · GPL-2.0-or-later
 
-**[下载 Windows x64 免安装版](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip)** · [离线源码包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-source.zip) · [全部文件与发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.11.0-beta.2) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues)
-
-</details>
+解压后双击 `CorgiDesk.exe` 即可启动。Mac 端只需开启「屏幕共享」。
 
 **第一次连接？** 看[四步图文教程 · 设置 Mac 屏幕共享](MAC_SETUP.md)，或在连接页点「新手教程」离线查看。
-
-**本地开发预览，尚未上传。** 解压免安装包后双击 `CorgiDesk.exe`，Mac 端只需开启「屏幕共享」。本次提供 SHA-256 校验清单，清单和 EXE 均未签名。
 
 CorgiDesk 使用 Mac 账号登录，支持跨设备复制粘贴、传送文件和切换显示器。连接需要 macOS 原生屏幕共享协议（Apple RFB 3.889）及其扩展。
 
