@@ -16,22 +16,24 @@ int Window::captionWidth() const {
 
 int Window::frameHit(POINT p) const {
     if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) return HTNOWHERE;
-    if (p.y >= px(viewing ? barHeight : headerHeight)) return HTCLIENT;
+    if (p.y >= px(strip() + (viewing ? barHeight : headerHeight))) return HTCLIENT;
     if (viewing && !IsZoomed(hwnd) && p.y < px(5)) {
         if (p.x < px(8)) return HTTOPLEFT;
         return p.x >= width - px(8) ? HTTOPRIGHT : HTTOP;
     }
-    const int span = captionWidth();
-    if (p.x >= width - px(span)) return HTCLOSE;
-    if (viewing && p.x >= width - px(span * 2)) return HTMAXBUTTON;
-    if (p.x >= width - px(span * (viewing ? 3 : 2))) return HTMINBUTTON;
+    if (!tabbed || p.y < px(strip())) {
+        const int span = captionWidth();
+        if (p.x >= width - px(span)) return HTCLOSE;
+        if (viewing && p.x >= width - px(span * 2)) return HTMAXBUTTON;
+        if (p.x >= width - px(span * (viewing ? 3 : 2))) return HTMINBUTTON;
+    }
     if (hit({int(p.x), int(p.y)}) != Empty) return HTCLIENT;
     return HTCAPTION;
 }
 
 void Window::drawCaption() {
     const float span = float(captionWidth());
-    const float h = viewing ? barHeight : headerHeight;
+    const float h = tabbed ? strip() : viewing ? barHeight : headerHeight;
     float right = width / scale;
     auto draw = [&](Id id, int part, wchar_t symbol) {
         right -= span;
@@ -51,7 +53,8 @@ void Window::drawCaption() {
     draw(CloseIcon, HTCLOSE, L'\uE8BB');
     if (viewing) draw(MaximizeIcon, HTMAXBUTTON, IsZoomed(hwnd) ? L'\uE923' : L'\uE922');
     draw(MinimizeIcon, HTMINBUTTON, L'\uE921');
-    if (!viewing) canvas.line(right - 10, 25, right - 10, 47, ui.separator);
+    if (tabbed) canvas.line(right - 8, 12, right - 8, 32, ui.separator);
+    else if (!viewing) canvas.line(right - 10, 25, right - 10, 47, ui.separator);
 }
 
 void Window::hoverCaption(int part) {
@@ -90,7 +93,7 @@ std::optional<LRESULT> Window::frameMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCMOUSEHOVER: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd, &p);
-        if (viewing && !captionDown && p.x < titleEnd * scale && frameHit(p) == HTCAPTION) {
+        if (viewing && !captionDown && p.y >= px(strip()) && p.x < titleEnd * scale && frameHit(p) == HTCAPTION) {
             hoverCaption(HTCAPTION);
             showDetails = true;
             redraw();

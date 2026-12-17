@@ -28,6 +28,8 @@ Layout layoutFor(Dialog::Kind kind) {
     case Dialog::Guide:     return {25, 646, 510, L'\uE736', IDOK};
     case Dialog::Target:    return {26, 598, 432, L'\uE7F4', IDCANCEL};
     case Dialog::Diagnostics: return {26, 598, 580, L'\uE9D9', IDOK};
+    case Dialog::DeviceEditor: return {27, 600, 596, L'\uE7F4', 801};
+    case Dialog::Sessions: return {26, 640, 480, L'\uE8A7', IDCANCEL};
     }
     throw std::invalid_argument("Unknown dialog");
 }
@@ -97,6 +99,20 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
     }
 
     switch (spec.kind) {
+    case Dialog::DeviceEditor:
+        for (int i = 0; i < 4; ++i) {
+            int x = i == 1 ? 310 : 28, y = 88 + (i < 2 ? 0 : i - 1) * 78;
+            int span = i == 2 ? 544 : 262;
+            place(811 + i, x, y, span, 23, emphasis);
+            place(801 + i, x + 10, y + 34, span - 20, 22, body);
+        }
+        place(805, 310, 274, 262, 30, body);
+        for (int i = 0; i < 4; ++i)
+            place(806 + i, 28 + 282 * (i % 2), 326 + 42 * (i / 2), 262, 30, body);
+        place(810, 28, 412, 544, 38, emphasis);
+        place(405, 28, 466, 544, 50, body);
+        break;
+    case Dialog::Sessions:
     case Dialog::Target:
     case Dialog::Diagnostics:
         place(401, 28, 86, w - 56, 44, emphasis);
@@ -105,8 +121,12 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
         if (SendDlgItemMessageW(dialog, 402, EM_GETLINECOUNT, 0, 0) * px(21) > px(h - 311))
             ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, TRUE);
         place(405, 28, h - 136, w - 56, 50, body);
-        ShowWindow(GetDlgItem(dialog, spec.kind == Dialog::Target ? 701 : IDCANCEL), SW_HIDE);
-        place(spec.kind == Dialog::Target ? IDCANCEL : 701, w - 298, h - 55, 150, 38, body);
+        ShowWindow(GetDlgItem(dialog, spec.kind != Dialog::Diagnostics ? 701 : IDCANCEL), SW_HIDE);
+        if (spec.kind == Dialog::Sessions) {
+            place(IDCANCEL, 28, h - 55, 276, 38, body);
+            place(IDOK, 316, h - 55, 296, 38, emphasis);
+            SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
+        } else place(spec.kind == Dialog::Target ? IDCANCEL : 701, w - 298, h - 55, 150, 38, body);
         break;
     case Dialog::Guide:
         place(601, 28, 91, w - 56, 68, body);
@@ -187,7 +207,14 @@ void Frame::paint(HWND dialog, HDC dc) const {
     if (!spec.footer.empty()) c.label(spec.footer, box(28, h - 72, w - 180, 72), 13, ui.muted);
     if (spec.kind == Dialog::Clipboard) c.line(28, 177, w - 28, 177, ui.separator);
     if (spec.kind == Dialog::Guide) spec.drawGuide(c, ui);
-    if (spec.kind == Dialog::Diagnostics || spec.kind == Dialog::Target) {
+    if (spec.kind == Dialog::DeviceEditor) {
+        for (int i = 0; i < 4; ++i) {
+            bool active = GetFocus() == GetDlgItem(dialog, 801 + i);
+            c.outline(box(i == 1 ? 310 : 28, 114 + (i < 2 ? 0 : i - 1) * 78, i == 2 ? 544 : 262, 38),
+                      active ? ui.accent : ui.border, 7, active ? 1.8f : 1.f);
+        }
+    }
+    if (spec.kind == Dialog::Diagnostics || spec.kind == Dialog::Target || spec.kind == Dialog::Sessions) {
         auto panel = box(28, 138, w - 56, h - 287);
         c.fill(panel, ui.panel, 8);
         c.outline(panel, GetFocus() == GetDlgItem(dialog, 402) ? ui.accent : ui.border, 8);

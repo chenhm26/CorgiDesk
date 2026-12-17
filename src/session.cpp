@@ -6,7 +6,6 @@
 #include "apple_files.hpp"
 #include "apple_media.hpp"
 #include "link_watch.hpp"
-#include "keyboard.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -150,8 +149,7 @@ public:
         if ((readOnly || (media && !media->active())) &&
             (cmd.action == Action::Move || cmd.action == Action::Pointer ||
              cmd.action == Action::KeyDown || cmd.action == Action::KeyRepeat ||
-             cmd.action == Action::Character || cmd.action == Action::CharacterViewer ||
-             cmd.action == Action::Scroll)) return;
+             cmd.action == Action::Character || cmd.action == Action::Scroll)) return;
         if (!cmd.allowedDuringPause() && cmd.action != Action::Release) pendingInput = true;
         switch (cmd.action) {
         case Action::SelectScreen:
@@ -228,15 +226,6 @@ public:
             break;
         case Action::Character:
             sendCharacter(cmd.symbol);
-            break;
-        case Action::CharacterViewer:
-            // One command keeps Control+Command+Space and all releases together.
-            releaseInput();
-            sendKey(0xffe3, true);
-            sendKey(commandKey, true);
-            tapKey(' ');
-            sendKey(commandKey, false);
-            sendKey(0xffe3, false);
             break;
         case Action::KeyRepeat:
         case Action::KeyDown: {
@@ -830,7 +819,6 @@ void Session::character(uint32_t codepoint) {
     enqueue({Action::Character, 0, codepoint});
 }
 
-void Session::openCharacterViewer() { enqueue({Action::CharacterViewer}); }
 void Session::release() { enqueue({Action::Release}); }
 void Session::refresh() { enqueue({Action::Refresh}); }
 Picture Session::picture() {

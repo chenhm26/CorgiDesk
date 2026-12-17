@@ -7,7 +7,7 @@ constexpr float left = 32, side = 466, sideWidth = 342;
 } // namespace
 
 void Window::homeButton(Id id, Rect r, float radius) {
-    if (session && id != Connect) return;
+    if (session && id != Connect && id < AddTab) return;
     buttons.push_back({id, r});
     if (focus == id && GetFocus() == hwnd)
         canvas.outline({r.left - 2, r.top - 2, r.right + 2, r.bottom + 2}, ui.accent, radius + 2, 1.5f);
@@ -16,23 +16,33 @@ void Window::homeButton(Id id, Rect r, float radius) {
 void Window::drawHome() {
     auto& c = canvas;
     const bool busy = session != nullptr;
-    c.fill(box(434, 72, homeWidth - 434, 402), ui.panel);
-    c.line(434, 72, 434, 474, ui.separator);
+    if (!devicePage) {
+        c.fill(box(434, 72, homeWidth - 434, 402), ui.panel);
+        c.line(434, 72, 434, 474, ui.separator);
+    }
     c.line(0, 72, homeWidth, 72, ui.separator);
     c.line(0, 474, homeWidth, 474, ui.separator);
     drawBrand(box(left, 16, 40, 40));
     c.label(L"CorgiDesk", box(84, 0, 240, 72), 24, ui.ink, true);
     auto guide = box(236, 19, 132, 34);
-    c.fill(guide, pressed == Guide ? ui.pressed : hover == Guide ? ui.hover : ui.wash, 8);
-    auto guideColor = busy ? ui.disabled : ui.accent;
+    if (hover == Guide || pressed == Guide) c.fill(guide, pressed == Guide ? ui.pressed : ui.hover, 8);
+    auto guideColor = busy ? ui.disabled : hover == Guide ? ui.accent : ui.muted;
     c.symbol(L'\uE736', box(247, 19, 20, 34), 16, guideColor, iconAmount(Guide));
-    c.center(tr(L"新手教程", L"Setup guide"), box(269, 19, 91, 34), 14, guideColor, true);
+    c.center(tr(L"新手教程", L"Setup guide"), box(269, 19, 91, 34), 14, guideColor);
     homeButton(Guide, guide, 8);
+    if (!tabbed) {
+        auto add = box(380, 18, 38, 36);
+        if (hover == AddTab) c.fill(add, ui.hover, 8);
+        c.symbol(L'\uE710', add, 17, ui.accent);
+        homeButton(AddTab, add, 8);
+    }
 
+    const int toolOffset = tabbed ? 82 : 0;
     auto icon = [&](Id id, int x, wchar_t glyph, bool on = false) {
+        x += toolOffset;
         auto bounds = box(x - 18, 18, 36, 36);
-        if (pressed == id || hover == id || on)
-            c.fill(bounds, pressed == id ? ui.pressed : hover == id ? ui.hover : ui.wash, 9);
+        if (pressed == id || hover == id)
+            c.fill(bounds, pressed == id ? ui.pressed : ui.hover, 9);
         auto color = on || hover == id ? ui.accent : ui.muted;
         float turn = id == Theme ? 26 : id == Chimes ? -10 : 0;
         c.icon(bounds, iconAmount(id), turn, [&] {
@@ -49,16 +59,21 @@ void Window::drawHome() {
     icon(About, 476, L'\uE946');
     icon(Motion, 520, motion ? L'\uE768' : L'\uE769', motion);
     icon(Chimes, 564, chimes ? L'\uE995' : L'\uE74F', chimes);
-    c.line(592, 26, 592, 46, ui.separator);
+    c.line(592 + toolOffset, 26, 592 + toolOffset, 46, ui.separator);
     icon(Privacy, 620, L'\uEA18');
     icon(Language, 664, 0);
     icon(Theme, 708, ui.dark ? L'\uE708' : L'\uE706');
 
+    if (devicePage) {
+        drawDevices();
+        if (showTip) drawTip(hover);
+        return;
+    }
     drawLogin();
     if (historyOpen) drawHistory();
     else drawPreferences();
     if (busy) {
-        c.dim(box(454, 0, 280, 71), ui.surface);
+        c.dim(box(454 + toolOffset, 0, 280, 71), ui.surface);
         c.dim(box(0, 73, homeWidth, 400), ui.surface);
     }
 
@@ -148,38 +163,53 @@ void Window::drawHome() {
 
 void Window::drawLogin() {
     auto& c = canvas;
-    c.label(tr(L"连接信息", L"Connection"), box(left, 92, 224, 34), 19, ui.ink, true);
+    c.label(tr(L"连接信息", L"Connection"), box(left, 92, 140, 34), 19, ui.ink, true);
+    auto devicesLink = box(178, 92, 106, 34);
+    if (hover == DevicesHome) c.fill(devicesLink, ui.hover, 7);
+    c.symbol(L'\uE772', box(187, 92, 20, 34), 15, ui.accent);
+    c.center(tr(L"设备中心", L"Devices"), box(209, 92, 66, 34), 13, ui.accent);
+    homeButton(DevicesHome, devicesLink);
+    auto save = box(275, 419, 127, 30);
+    if (!history.needsUpgrade()) {
+        if (hover == SaveDevice) c.fill(save, ui.wash, 6);
+        c.label(tr(L"保存为设备", L"Save as device"), box(275, 419, 120, 30), 13, ui.accent,
+                false, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        homeButton(SaveDevice, save);
+    }
     auto recent = box(292, 92, 110, 34);
-    c.fill(recent, historyOpen || pressed == Recent ? ui.pressed : hover == Recent ? ui.hover : ui.wash, 7);
+    if (historyOpen || pressed == Recent || hover == Recent)
+        c.fill(recent, pressed == Recent ? ui.pressed : historyOpen ? ui.wash : ui.hover, 7);
     float recentAmount = iconAmount(Recent);
     c.symbol(L'\uE81C', box(301, 92, 18, 34), 15, ui.accent, recentAmount, -18);
-    c.center(tr(L"最近连接", L"Recent"), box(320, 92, 58, 34), 13, ui.accent, true);
-    c.symbol(historyOpen ? L'\uE711' : L'\uE76C', box(380, 92, 14, 34), 11, ui.accent, recentAmount);
+    c.center(tr(L"最近连接", L"Recent"), box(320, 92, 66, 34), 13, ui.accent, historyOpen);
+    if (historyOpen) c.symbol(L'\uE711', box(386, 92, 12, 34), 10, ui.accent, recentAmount);
     homeButton(Recent, recent);
 
     auto field = [&](Id id, HWND edit, int row, wchar_t glyph, const wchar_t* name) {
         float y = fieldTop + row * fieldStep;
         bool active = GetFocus() == edit;
         auto bounds = box(left, y, formRight - left, fieldHeight);
-        c.label(name, box(left, y - 28, 160, 22), 14, ui.ink, true);
+        c.label(name, box(left, y - 27, 160, 22), 14, ui.ink);
         auto stroke = invalidField == id ? ui.danger : active ? ui.accent : hover == id ? ui.disabled : ui.border;
         bool emphasized = active || invalidField == id;
         c.outline(bounds, stroke, 8, emphasized ? 1.8f : 1.f);
         c.symbol(glyph, box(left + 12, y, 20, fieldHeight), 16, emphasized ? stroke : ui.muted, iconAmount(id, active));
         homeButton(id, bounds, 8);
     };
-    auto target = box(176, fieldTop - 30, 112, 26);
-    if (hover == ReviewTarget) c.fill(target, ui.wash, 6);
-    c.center(tr(L"核对目标", L"Check target"), target, 12, ui.accent, true);
-    homeButton(ReviewTarget, target);
+    if (targetPort) {
+        auto target = box(176, fieldTop - 29, 112, 26);
+        if (hover == ReviewTarget) c.fill(target, ui.wash, 6);
+        c.center(tr(L"核对目标", L"Check target"), target, 13, ui.accent);
+        homeButton(ReviewTarget, target);
+    }
     field(Address, address, 0, L'\uE7F4', tr(L"Mac 地址", L"Mac address"));
     auto port = targetPort ? tr(L"端口 ", L"Port ") + std::to_wstring(targetPort)
                               : tr(L"默认端口 5900", L"Default port 5900");
-    c.label(port, box(288, fieldTop - 28, 114, 22), 12, ui.muted,
+    c.label(port, box(288, fieldTop - 27, 114, 22), 12, ui.muted,
             false, DWRITE_TEXT_ALIGNMENT_TRAILING);
     field(Username, username, 1, L'\uE77B', tr(L"用户名", L"Username"));
     field(Password, password, 2, L'\uE72E', tr(L"密码", L"Password"));
-    constexpr float eyeTop = fieldTop + 2 * fieldStep + 6;
+    constexpr float eyeTop = fieldTop + 2 * fieldStep + (fieldHeight - 30) / 2;
     auto eye = box(326, eyeTop, 70, 30);
     if (hover == Reveal || reveal) c.fill(eye, ui.wash, 6);
     c.symbol(reveal ? L'\uED1A' : L'\uE890', box(331, eyeTop, 19, 30), 16, ui.accent, iconAmount(Reveal));
@@ -204,8 +234,8 @@ void Window::drawLogin() {
     auto hint = history.needsUpgrade()
         ? tr(L"保存已暂停，请在「最近连接」中处理明文记录。",
              L"Saving paused. Open Recent to review plaintext history.")
-        : tr(L"记录仅在本机加密保存，不保存密码。", L"History is encrypted on this PC. Passwords are never saved.");
-    c.label(hint, box(left, 420, formRight - left, 28), 13, ui.muted);
+        : tr(L"本机加密保存，不保存密码。", L"Encrypted locally. No passwords.");
+    c.label(hint, box(left, 420, history.needsUpgrade() ? formRight - left : 244, 28), 13, ui.muted);
 }
 
 void Window::drawPreferences() {
@@ -215,8 +245,8 @@ void Window::drawPreferences() {
                     const wchar_t* detail, const wchar_t* resolution) {
         auto bounds = box(x, 140, 108, 64);
         bool selected = profile == value;
-        c.fill(bounds, selected ? ui.selected : hover == id ? ui.wash : ui.surface, 8);
-        c.outline(bounds, selected ? ui.accent : hover == id ? ui.accent : ui.separator, 8, selected ? 1.6f : 1.f);
+        if (selected || hover == id) c.fill(bounds, selected ? ui.selected : ui.wash, 8);
+        if (selected) c.outline(bounds, ui.accent, 8, 1.5f);
         c.symbol(glyph, box(x, 146, 108, 28), 19, selected ? ui.accent : ui.muted, iconAmount(id),
                  id == Balanced ? 14 : 0);
         c.center(title, box(x, 172, 108, 26), 13, selected ? ui.accent : ui.ink, selected);
@@ -235,28 +265,25 @@ void Window::drawPreferences() {
          tr(L"优先使用无损画质，适合高速网络。", L"Lossless quality for fast networks."), L"1920 × 1080");
 
     c.label(tr(L"会话选项", L"Session options"), box(side, 251, sideWidth, 34), 19, ui.ink, true);
-    auto option = [&](Id id, int row, wchar_t icon, const wchar_t* label, bool on) {
+    auto option = [&](Id id, int row, const wchar_t* label, bool on) {
         float y = 286 + row * 42;
         auto bounds = box(side - 8, y + 2, sideWidth + 16, 38);
-        if (row) c.line(side, y, side + sideWidth, y, ui.separator);
         if (hover == id) c.fill(bounds, pressed == id ? ui.pressed : ui.hover, 7);
-        c.symbol(icon, box(side, y, 20, 42), 16, on ? ui.accent : ui.muted, iconAmount(id),
-                 id == HighPerformance ? 10 : 0);
-        c.label(label, box(side + 30, y, sideWidth - 80, 42), 14, ui.ink);
+        c.label(label, box(side, y, sideWidth - 50, 42), 14, ui.ink);
         float progress = switches[row].at(on, GetTickCount64());
         c.fill(box(770, y + 10, 38, 22), blend(ui.track, ui.primary, progress), 11);
         c.dot(781 + 16 * progress, y + 21, 8, white);
         homeButton(id, bounds);
     };
-    option(HighPerformance, 0, L'\uE945', tr(L"高性能", L"High Performance"), highPerformance);
+    option(HighPerformance, 0, tr(L"高性能", L"High Performance"), highPerformance);
     c.label(tr(L"虚拟屏和声音 · UDP", L"Display + audio · UDP"), box(618, 286, 140, 42),
             12, ui.muted, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    option(MacKeys, 1, L'\uE765', tr(L"左 Ctrl 映射为 Command", L"Use Left Ctrl as Command"), macKeys);
-    option(Clipboard, 2, L'\uE77F', tr(L"共享剪贴板", L"Share clipboard"), shareClipboard);
+    option(MacKeys, 1, tr(L"左 Ctrl 映射为 Command", L"Use Left Ctrl as Command"), macKeys);
+    option(Clipboard, 2, tr(L"共享剪贴板", L"Share clipboard"), shareClipboard);
     if (readOnly && shareClipboard)
         c.label(tr(L"只读时暂停", L"Paused in view only"), box(621, 370, 137, 42), 12, ui.muted,
                 false, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    option(ViewOnly, 3, L'\uE890', tr(L"只读模式", L"View only"), readOnly);
+    option(ViewOnly, 3, tr(L"只读模式", L"View only"), readOnly);
     if (readOnly)
         c.label(tr(L"键鼠和传输已停用", L"No input or transfers"), box(600, 412, 158, 42), 12, ui.muted,
                 false, DWRITE_TEXT_ALIGNMENT_TRAILING);

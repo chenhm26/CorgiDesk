@@ -23,6 +23,8 @@ openpgp-revocs.d/
 .env
 .env.*
 history.txt
+devices.dat
+devices.dat.lock
 preferences.ini
 Clip-*/
 /IMPLEMENTATION_PLAN.md

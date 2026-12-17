@@ -54,7 +54,8 @@ def exercise(proc, server):
         time.sleep(0.15)
         compose()
         commit("默认不用")
-        menu_items(window, "mac", select=8)
+        label = menu_items(window, "mac", select=8)
+        assert label in ("Windows 输入法", "Windows IME"), label
         compose()
         for choice in (0x20, 0x31, 0x0d):
             key(window, choice)
@@ -92,11 +93,9 @@ def exercise(proc, server):
         for code in [ord(char) for char in sample] + [0xff51]:
             symbol = code if code <= 255 or code == 0xff51 else 0x01000000 | code
             expect_key(symbol)
-        # Only an explicit menu selection opens the Mac character viewer.
-        menu_items(window, "mac", select=9)
-        for symbol, down in ((0xffe3, 1), (0xffeb, 1), (32, 1), (32, 0), (0xffeb, 0), (0xffe3, 0)):
-            assert read(peer, 8) == pack(">BBxxI", 4, down, symbol)
-        menu_items(window, "mac", select=8)
+        assert 8 in menu_items(window, "mac", checked=True)
+        assert menu_items(window, "mac", select=8) == label
+        assert 8 not in menu_items(window, "mac", checked=True)
         processed_key(ord("A"))
         processed_key(ord("7"))
         expect_key(ord("a"))

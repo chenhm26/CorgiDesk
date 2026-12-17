@@ -10,9 +10,19 @@ Windows DPAPI encrypts up to 10 entries for the current Windows user. The defaul
 
 Theme and motion follow Windows by default. When you change the theme, motion or connection chimes, CorgiDesk saves your choices in preferences.ini in the same folder. This file contains no connection details. Clearing history keeps these preferences. To restore defaults, close CorgiDesk and delete preferences.ini.
 
+Device profiles
+
+When you confirm Save as device, Windows DPAPI encrypts devices.dat in the same folder for the current Windows user. It holds addresses and ports, names, groups, favorites, quality, display mode, Left Ctrl mapping, view-only preferences, last successful connection times and any usernames you choose to save. Profiles remain until deleted. They contain no passwords or sharing grants. Recent history never becomes a device automatically.
+
+Clearing history keeps devices and favorites. Use Edit to remove a device username or More → Forget this Mac to remove the profile and its history. Open sessions can continue without restoring deleted data when they end. Deleting the portable program leaves device profiles on this PC.
+
+Find nearby Macs starts local network discovery of Screen Sharing services. Leaving the list discards results. Check this page attempts TCP connections to the listed addresses without sending credentials. An in-memory counter of local address and default route changes helps determine whether a session can be reused. Discovery results, reachability checks and this counter are never saved to the device file.
+
+Each tab and detached window has separate permissions. Switching cancels pending pastes and tasks that depend on the clipboard. Confirmed file transfers independent of the clipboard can continue in the original session. Before closing a tab you can keep it connected or stop its transfer.
+
 Review and deletion
 
-Uncheck an option to delete the saved value immediately, even without reconnecting. Removing an address also removes its username. You can still use the text in the form for this login. In Recent, use Remove for one entry or Clear all for the entire list. Clear history before deleting the portable app. Deleting the app alone leaves history on this PC.
+Uncheck an option on the connection form to remove the value from history immediately. Saved device profiles stay unchanged. Removing an address also removes its username. You can still use the text in the form for this login. In Recent, use Remove for one entry or Clear all for the entire list. Clear history before deleting the portable app. Deleting the app alone leaves history on this PC.
 
 If CorgiDesk finds unencrypted connection history on this PC, you can encrypt and keep the entries, delete them or decide later. The 90-day period starts when you import them. Deciding later leaves the plaintext file in place and pauses saving. Open Recent to choose again.
 
@@ -38,4 +48,4 @@ On receiving High Performance audio, the app starts a hidden local WebView2 inst
 
 Anyone using the same Windows account may see saved entries. CorgiDesk cannot verify the identity of the Mac. Check its address and use a trusted LAN or authenticated VPN. The protocol negotiates desktop encryption after account sign-in. If encryption is unavailable or negotiation fails, the viewer disconnects before exchanging screen, input or clipboard content.
 
-Use GitHub Issues for ordinary questions. Follow SECURITY.md to report security concerns privately. Omit real addresses, logins, passwords, history files and sensitive screenshots.
+Use GitHub Issues for ordinary questions. Follow SECURITY.md to report security concerns privately. Omit real addresses, logins, passwords, history files, device files and sensitive screenshots.

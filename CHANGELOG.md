@@ -1,5 +1,69 @@
 # 更新记录 / Changelog
 
+## 0.12.0-beta.4 · 2026-12-17
+
+**公开预览版** · Windows x64。[下载免安装包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.12.0-beta.4/CorgiDesk-v0.12.0-beta.4-windows-x64.zip) · [下载验证](SIGNING.md)
+
+- 在设备中心收藏、分组和搜索 Mac。设备偏好与最近连接分别保存。取消记住后，其他已打开的窗口不会自动写回已删除的历史。
+- 按 F12 新建标签。再次连接同一台 Mac 时，可核对账号、端口和权限。切换菜单会区分同地址的不同账号。
+- 在一台 Mac 上验证了标准模式加密连接、仅查看、20 次标签切换和权限差异提示。多台 Mac 并发、局域网发现、VPN 变化及多路音频尚待真机验证。
+- Windows 输入法仍可在标准模式下使用。插入表情请用远端应用的「编辑 → 表情与符号」。
+
+**Public preview** · Windows x64. [Download the portable ZIP](https://github.com/chenhm26/CorgiDesk/releases/download/v0.12.0-beta.4/CorgiDesk-v0.12.0-beta.4-windows-x64.zip) · [Verify the download](SIGNING.md)
+
+- Star, group and search Macs in Devices. Device settings and recent history are stored separately. Other open windows respect your choice to forget an address or username.
+- Press F12 for a new tab. Check the account, port and permissions before reusing a session. The tab menu distinguishes accounts at the same address.
+- Live testing on one Mac covered encrypted Standard mode, view-only access, 20 tab switches and permission differences. Multiple Macs, LAN discovery, VPN changes and concurrent audio still need live testing.
+- Windows IME remains available in Standard mode. Use Edit → Emoji & Symbols in the remote app to insert emoji.
+
+## 0.12.0-beta.3 · 2026-12-17
+
+**本地开发预览** · Windows x64，未签名，未上传。
+
+- 收藏已保存的设备只更新星标，保留其他窗口刚修改的别名、用户名和仅查看偏好。
+- 取消记住地址或用户名后，其他标签和窗口登录时不会自动写回。选择未保存用户名的设备登录，也会保留最近连接中单独保存的账号。
+- 同一地址和端口有多个会话时，标签菜单和悬停提示显示账号。账号也相同时，补充画面模式和共享状态。
+- 精简 Mac 菜单，移除 Windows 输入法的试用标记和重复的表情入口。
+
+**Local development preview** · Windows x64, unsigned and unpublished.
+
+- Starring a saved device preserves changes made in other windows to its name, username and view-only preference.
+- Signing in from another tab or window no longer restores a forgotten address or username. Signing in with a device that has no saved username preserves the separate account in Recent.
+- The tab menu and tooltips show accounts when sessions share a host and port. Sessions using the same account also show the display mode and sharing status.
+- Removed the preview label from Windows IME and the duplicate emoji shortcut from the Mac menu.
+
+## 0.12.0-beta.2 · 2026-12-17
+
+**本地开发预览** · Windows x64，未签名，未上传。
+
+- 标签内的关闭键只关闭当前标签，窗口按钮移到最上方。分开展示设备名、地址和权限，窄窗口自动换行，悬停可核对完整目标。
+- 连接页简化教程、设备和历史入口。填写有效地址后显示「核对目标」。保留只读、共享和加密提示。
+- 设备中心用下划线标出当前分类。突出每行的连接按钮，只有多页时才显示页码。
+
+**Local development preview** · Windows x64, unsigned and unpublished.
+
+- Close one tab from its own button. Window controls sit at the top right. The device name, address and permissions have separate space, with a second line on narrow tabs and details on hover.
+- The login form gives priority to connecting. Check target appears once the address is valid. View-only, sharing and encryption notices remain visible.
+- The device list underlines the current filter, highlights Connect on each row and shows page numbers only when needed.
+
+## 0.12.0-beta.1 · 2026-12-17
+
+**本地开发预览** · Windows x64，未签名，未上传。
+
+- 新增设备中心。按别名、分组或地址搜索，收藏常用 Mac，单独保存每台设备的连接偏好。设备与最近连接分开加密，清空历史时保留收藏。
+- 可主动查找局域网屏幕共享服务，或检查本页设备端口。发现结果仅供本次核对，离开列表即清除。
+- 按 F12 新建标签，Ctrl+Tab 切换，Ctrl+F4 关闭。支持拆出与合并窗口。连接同一主机前核对账号、端口、画面模式、实际权限和网络状态。
+- 切换桌面时释放按键，取消待粘贴内容，暂停后台声音。已确认且无需再访问剪贴板的文件传输可以继续。关闭窗口前列出受影响的多个标签和传输。
+- 使用本机加密回环和独立 Windows 测试桌面验证。真实 Mac、局域网发现、VPN 切换和多路音频仍待实测。
+
+**Local development preview** · Windows x64, unsigned and unpublished.
+
+- Search by name, group or address, star Macs and save connection preferences per device. Clearing recent history preserves separately encrypted profiles and favorites.
+- Look for nearby Screen Sharing services on demand or check the listed ports. Leaving the discovery page discards its results.
+- Open tabs with F12, switch with Ctrl+Tab, close with Ctrl+F4 or detach and merge windows. Reconnecting to a host checks accounts, ports, display modes, live permissions and network status.
+- Switching desktops releases keys, cancels pending pastes and mutes background audio. Confirmed file transfers independent of the clipboard continue. Review affected tabs and transfers before closing a window.
+- Tested with encrypted loopback peers on isolated Windows desktops. Real Macs, LAN discovery, VPN changes and concurrent audio still need live testing.
+
 ## 0.11.0-beta.2 · 2026-12-17
 
 **公开预览版** · Windows x64。[下载免安装包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip) · [下载验证](SIGNING.md)

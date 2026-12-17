@@ -57,7 +57,7 @@ struct RemoteAudio::Impl {
     HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     std::thread worker;
 
-    explicit Impl(Session& session) : owner(session), muted(session.muted.load()) {
+    explicit Impl(Session& session) : owner(session), muted(session.silent()) {
         if (wake) {
             try {
                 worker = std::thread(&Impl::run, this);
@@ -105,13 +105,13 @@ struct RemoteAudio::Impl {
             inFlight = false;
             retries = 0;
             last = GetTickCount64();
-            owner.soundError = !muted && !speaker.play(samples);
+            owner.soundError = !muted && !owner.silent() && !speaker.play(samples);
             ++owner.audioFrames;
         });
         while (!stop) {
             if (decoder.failed() || ((!decoder.ready() || inFlight) && GetTickCount64() - last > 8000))
                 return decoder.ready();
-            if (muted) speaker.silence();
+            if (muted || owner.silent()) speaker.silence();
             // Submit one unit at a time. Keep subsequent audio queued if the
             // browser rejects this one, including packets from the same burst.
             if (decoder.ready() && !inFlight) {

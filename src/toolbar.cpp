@@ -10,7 +10,7 @@ void Window::drawBar() {
     const bool compact = w < mediumBar, wide = w >= wideBar;
     const float highlight = easeOut(GetTickCount64(), hoverEnd, 120);
     c.fill(box(0, 0, w, barHeight), ui.surface);
-    float right = w - 3 * captionWidth();
+    float right = w - (tabbed ? 14.f : 3.f * captionWidth());
     auto divider = [&](float gap) {
         float x = right - gap / 2;
         c.line(x, 15, x, 39, ui.separator);
@@ -55,7 +55,7 @@ void Window::drawBar() {
         buttons.push_back({id, bounds});
     };
 
-    divider(compact ? 10 : wide ? 20 : 14);
+    if (!tabbed) divider(compact ? 10 : wide ? 20 : 14);
     button(Disconnect, compact ? 34 : wide ? 96 : 88, L'\uE7E8',
            tr(L"断开", L"Disconnect"), chinese ? 26 : 66);
     right -= compact ? 6 : wide ? 12 : 10;
@@ -63,7 +63,7 @@ void Window::drawBar() {
     right -= compact ? 2 : 4;
     button(Full, compact ? 34 : wide ? 84 : 40, L'\uE740',
            tr(L"全屏", L"Full screen"), chinese ? 26 : 64);
-    const float gap = compact ? 2 : 4;
+    const float gap = tabbed ? (compact ? 5 : 10) : compact ? 2 : 4;
     right -= gap;
     button(ViewOnly, compact ? 34 : wide ? 86 : 40, L'\uE890',
            tr(L"只读", L"View only"), chinese ? 26 : 56);
@@ -78,7 +78,7 @@ void Window::drawBar() {
     if (session->mediaActive || session->picture().available)
         button(PictureMenu, macWidth, L'\uE7F4', L"Mac", 26);
     else button(Refresh, macWidth, L'\uE72C', tr(L"刷新", L"Refresh"), chinese ? 26 : 46);
-    divider(compact ? 10 : wide ? 18 : 14);
+    divider(tabbed ? (compact ? 18 : 28) : compact ? 10 : wide ? 18 : 14);
 
     // Manual zoom and fit are local. Keep their controls together at every width.
     const bool tight = w < 720;
@@ -109,24 +109,37 @@ void Window::drawBar() {
     zoom(Fit, compact ? 46 : wide ? 64 : 60, 0, tr(L"自适应", L"Fit"), view.fit());
     zoom(Original, compact ? 32 : wide ? 46 : 44, 0, L"1:1", !view.fit() && view.scale() == 1.0);
 
-    // Keep the endpoint and security level visible even in the smallest window.
-    const bool icon = statusWidth >= 148;
-    const float left = !icon ? 10 : statusWidth < 168 ? 46 : 54;
-    if (icon) drawBrand(box(statusWidth < 168 ? 8 : 12, 11, 32, 32));
-    const float available = statusWidth - left;
-    if (hostWidth > available && available > suffixWidth + 24) {
-        c.label(host, box(left, 4, available - suffixWidth, 24), 14, ui.ink, true);
-        c.label(hostSuffix, box(statusWidth - suffixWidth, 4, suffixWidth + 1, 24), 14, ui.ink, true);
-    } else c.label(host, box(left, 4, available, 24), 14, ui.ink, true);
-    titleEnd = statusWidth;
-    if (available >= hostWidth + 86) {
-        c.label(L"·  CorgiDesk", box(left + hostWidth + 8, 5, 78, 23), 12, ui.muted);
-        if (!codec.empty() && available >= hostWidth + 86 + codecWidth)
-            c.label(codec, box(left + hostWidth + 86, 5, codecWidth, 23), 12, ui.muted);
+    // A nameless device already shows its address on the tab.
+    auto d = canvas.desktopSize();
+    auto resolution = std::to_wstring(d.x) + L" × " + std::to_wstring(d.y);
+    const bool addressInTab = tabbed && sessionAlias.empty();
+    const float left = tabbed ? 18 : statusWidth < 168 ? 46 : 54;
+    if (!tabbed) {
+        auto add = box(8, 11, 32, 32);
+        c.fill(add, hover == AddTab ? ui.hover : ui.wash, 8);
+        c.symbol(L'\uE710', add, 15, ui.accent);
+        buttons.push_back({AddTab, add});
     }
+    const float available = statusWidth - left;
+    const bool addressOnly = tabbed || hostWidth > available;
+    const auto& title = addressInTab ? resolution : addressOnly ? endpointLabel : displayName;
+    const float titleWidth = addressInTab ? 96 : addressOnly ? endpointWidth : hostWidth;
+    if (!addressInTab && titleWidth > available && available > suffixWidth + 24) {
+        c.label(title, box(left, 4, available - suffixWidth, 24), 14, ui.ink, true);
+        c.label(hostSuffix, box(statusWidth - suffixWidth, 4, suffixWidth + 1, 24), 14, ui.ink, true);
+    } else c.label(title, box(left, 4, available, 24), 14, ui.ink, true);
+    titleEnd = statusWidth;
+    float next = left + titleWidth + 10;
+    if (!tabbed && available >= titleWidth + 86) {
+        c.label(readOnly ? tr(L"·  仅查看", L"·  View only") : tr(L"·  控制中", L"·  Control"),
+                box(next, 5, 76, 23), 12, readOnly ? ui.warning : ui.muted);
+        next += 76;
+    }
+    if (!codec.empty() && next + codecWidth + 28 <= statusWidth)
+        c.label(codec, box(next, 5, codecWidth, 23), 12, ui.muted);
     const bool secure = session->encrypted;
     const Color security = inputPaused() ? ui.warning : secure ? ui.secure : ui.warning;
-    auto details = box(left - 4, 29, chinese ? 68 : 88, 20);
+    auto details = box(left - 4, 29, chinese ? 74 : secure ? 94 : 110, 20);
     if (hover == Details) c.fill(details, ui.wash, 5);
     buttons.push_back({Details, details});
     c.symbol(secure ? L'\uE72E' : L'\uE785', box(left, 27, 14, 21), 12, security, iconAmount(Status));
@@ -134,17 +147,16 @@ void Window::drawBar() {
             secure ? tr(L"已加密", L"Encrypted") : tr(L"未加密", L"Unencrypted"),
             box(left + 18, 27, 82, 21), 12, security, true);
     c.symbol(L'\uE76C', box(details.right - 12, 28, 12, 20), 9, security);
-    auto d = canvas.desktopSize();
-    auto resolution = std::to_wstring(d.x) + L" × " + std::to_wstring(d.y);
-    const float start = left + (chinese ? 74 : secure ? 95 : 111);
-    if (start + 75 <= statusWidth) {
-        c.line(start - 10, 32, start - 10, 43, ui.border);
-        c.label(resolution, box(start, 27, 84, 21), 12, ui.muted);
-        float rest = statusWidth - start - 86;
+    const float start = details.right + 17;
+    if (start + 84 <= statusWidth) {
+        if (!addressInTab || !rate.empty()) c.line(start - 10, 32, start - 10, 43, ui.border);
+        if (!addressInTab) c.label(resolution, box(start, 27, 84, 21), 12, ui.muted);
+        const float rateX = addressInTab ? start : start + 86;
+        const float rest = statusWidth - rateX;
         if (rest >= rateWidth)
-            c.label(rate, box(start + 86, 27, rest, 21), 12, ui.muted);
+            c.label(rate, box(rateX, 27, rest, 21), 12, ui.muted);
         else if (rest >= 44)
-            c.label(std::wstring_view(rate).substr(0, rate.find(L"   ")), box(start + 86, 27, rest, 21), 12, ui.muted);
+            c.label(std::wstring_view(rate).substr(0, rate.find(L"   ")), box(rateX, 27, rest, 21), 12, ui.muted);
     }
     if (showDetails) {
         const auto info = resolution + L"    " + stats;
@@ -152,16 +164,22 @@ void Window::drawBar() {
         auto r = box(12, barHeight + 5, span, 60);
         c.fill(r, ui.surface, 8);
         c.outline(r, ui.border, 8);
-        c.label(host, box(26, r.top + 6, span - 28, 24), 14, ui.ink, true);
+        c.label(displayName, box(26, r.top + 6, span - 28, 24), 14, ui.ink, true);
         c.label(info, box(26, r.top + 30, span - 28, 22), 12, ui.muted);
     }
     if (showTip) drawTip(hover);
 }
 
 void Window::drawTip(Id id) {
-    if (!viewing && id != Theme && id != Chimes && id != Motion && id != About && id != Privacy && id != Language) return;
+    if (!viewing && id != Theme && id != Chimes && id != Motion && id != About && id != Privacy &&
+        id != Language && id < AddTab) return;
     std::wstring text;
     switch (id) {
+    case AddTab: text = tr(L"新建连接   F12", L"New connection   F12"); break;
+    case CloseTab: text = tr(L"关闭当前标签   Ctrl+F4", L"Close tab   Ctrl+F4"); break;
+    case TabList: text = tr(L"其他标签", L"Other tabs"); break;
+    case MoveTab: text = drawnTabs.size() > 1 ? tr(L"移到新窗口", L"Move to new window")
+                                             : tr(L"合并到另一窗口", L"Merge into another window"); break;
     case Details: text = tr(L"查看连接详情与诊断摘要", L"Connection details and diagnostics"); break;
     case Motion: text = motion ? tr(L"动效已开", L"Motion on") : tr(L"动效已关", L"Motion off"); break;
     case Chimes: text = chimes ? tr(L"提示音已开", L"Chimes on") : tr(L"提示音已关", L"Chimes off"); break;
@@ -187,7 +205,11 @@ void Window::drawTip(Id id) {
         if (auto restriction = transferRestriction()) text = restriction;
         else text = tr(L"传输文件和图片", L"Files and images");
         break;
-    default: return;
+    default: {
+        if (id < TabRow || size_t(id - TabRow) >= drawnTabs.size()) return;
+        text = drawnTabs[id - TabRow]->tabDescription();
+        break;
+    }
     }
     if (id == Theme || id == Motion) {
         bool automatic = (id == Theme ? themeMode : motionMode) == 0;
@@ -197,9 +219,10 @@ void Window::drawTip(Id id) {
         text += L" · " + std::to_wstring(std::lround(view.scale() * 100)) + L"%";
     for (const auto& button : buttons) {
         if (button.id != id) continue;
-        float span = canvas.textWidth(text, 12) + 24;
+        float span = std::min(width / scale - 12, canvas.textWidth(text, 12) + 24);
         float x = (button.rect.left + button.rect.right - span) / 2;
-        auto bounds = box(std::clamp(x, 6.f, width / scale - span - 6), viewing ? barHeight + 5 : 58, span, 30);
+        float y = tabbed && id >= AddTab ? strip() + 4 : viewing ? barHeight + 5 : 58;
+        auto bounds = box(std::clamp(x, 6.f, width / scale - span - 6), y, span, 30);
         canvas.fill(bounds, ui.surface, 6);
         canvas.outline(bounds, ui.border, 6);
         canvas.center(text, bounds, 12, ui.ink);

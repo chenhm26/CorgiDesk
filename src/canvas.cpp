@@ -126,8 +126,8 @@ void Canvas::drawAppIcon(Rect bounds) {
     target->DrawBitmap(appIcon.Get(), bounds);
 }
 
-void Canvas::ui(float scale) {
-    target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+void Canvas::ui(float scale, int offset) {
+    target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(0, offset));
 }
 
 HRESULT Canvas::finish() { return target->EndDraw(); }

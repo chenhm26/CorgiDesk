@@ -172,6 +172,7 @@ void Window::requestFinderPath(FinderRequest request, std::vector<std::string> n
 
 void Window::finishTransfer(ClipResult result) {
     if (!transferDeadline || readOnly || !clip.enabled || inputPaused()) return;
+    if (!current() && (fileQueue.empty() || pendingFiles || scan)) return cancelTransfer();
     transferDeadline = 0;
     if (richTransfer) return nativeResult(std::move(result));
     if (finderRequest != FinderRequest::None) return finishFinderRequest(std::move(result));

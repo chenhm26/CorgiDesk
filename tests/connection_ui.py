@@ -23,7 +23,16 @@ def exercise(proc, server):
     target = "127.0.0.1:" + str(server.getsockname()[1])
     account, password = "private-user", "private-password"
     long_target = "[0000:0000:0000:0000:0000:0000:0000:0001]:5901"
+    def has_review_link(name):
+        scale = size(window)[0] / 840
+        pixel = snapshot(window, name)
+        colors = {pixel(round(x * scale), round(y * scale))
+                  for x in range(186, 280, 2) for y in range(143, 160, 2)}
+        return len(colors) > 1
+
+    assert not has_review_link("target-empty"), "Nothing to review until there is an address"
     fill(field(101), long_target)
+    assert has_review_link("target-entered"), "Keep verification visible for long endpoints"
     fill(field(102), account)
     fill(field(103), password)
     user.PostMessageW(window, 0x111, 1, 0)

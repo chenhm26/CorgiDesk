@@ -275,7 +275,8 @@ static void exercise(int port, const std::string& mode) {
         session.character(0x1f642);
         session.viewOnly(true);
         session.character(0x1f642);
-        session.openCharacterViewer();
+        session.key(32, ' ', true);
+        session.key(32, ' ', false);
         session.viewOnly(false);
         session.suspend(true);
         session.suspend(false);

@@ -163,7 +163,7 @@ struct Media::Impl {
         }
         if (now - video->last > 48000) throw Failure::Media;
         if (now - audio->last > 12000) owner.soundError = true;
-        if (sound) sound->setMuted(owner.muted);
+        if (sound) sound->setMuted(owner.silent());
         if (rate.count && now - lastRate >= 50) {
             video->report(rate.report(video->keys.ssrc, now));
             lastRate = now;

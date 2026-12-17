@@ -38,7 +38,7 @@ def records(path):
 
 
 @contextmanager
-def viewer(folder, upgrade=None):
+def viewer(folder, upgrade=None, keep_center=False):
     proc = launch_viewer(sys.argv[1], quiet_environment(folder))
     try:
         window = wait_for(lambda: find_viewer(proc.pid))
@@ -52,6 +52,9 @@ def viewer(folder, upgrade=None):
             send(user.GetDlgItem(dialog, upgrade), 0xf5, 0, 0)
             wait_for(lambda: user.IsWindowEnabled(window))
         time.sleep(0.15)
+        if not keep_center and user.IsWindowVisible(user.GetDlgItem(window, 200)):
+            key(window, 0x1b)  # Leave the new home page before testing the original form.
+            wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
         yield window
         send(window, 0x10, 0, 0)
         assert proc.wait(timeout=4) == 0
@@ -171,6 +174,8 @@ def about(window, language):
     check_dialog(window, dialog, cancel=302)
     assert value_of(dialog) == ("关于 CorgiDesk" if language == "zh" else "About CorgiDesk")
     content = value_of(user.GetDlgItem(dialog, 301))
+    assert ("GitHub 项目主页" if language == "zh" else "GitHub project") in content
+    assert "本地开发预览版" not in content and "Local development preview" not in content
     version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="ascii").strip()
     for item in ("CorgiDesk v" + version, "GPL-2.0-or-later", "Media Foundation", "WebView2", "THIRD_PARTY.md",
                  "Copyright", "GitHub", "https://github.com/chenhm26/CorgiDesk", "SECURITY.md"):

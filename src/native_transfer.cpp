@@ -262,6 +262,7 @@ void Window::uploadScanned(WPARAM generation) {
         // identifies Finder's frontmost folder, so both require explicit review.
         auto& review = scan->review;
         review = {chinese, tr(L"发送到 Mac", L"Send to Mac"), {}, {}, {}};
+        if (tabbed) review.title += L" · " + displayName;
         if (uploadDirectory.empty()) {
             review.directory = "~/Downloads";
             review.hint = tr(L"无法识别访达当前目录，请核对上方路径。",
@@ -281,7 +282,12 @@ void Window::uploadScanned(WPARAM generation) {
         review.summary += fileSize(scan->bytes);
         if (scan->hidden) review.summary += tr(L"   ·   含隐藏项 ", L"   ·   Hidden items ") + std::to_wstring(scan->hidden);
         for (const auto& entry : fileQueue) review.paths += entry.local + L"\r\n";
-        reviewUpload();
+        if (current()) reviewUpload();
+        else {
+            pendingReview = true;
+            transferDeadline = UINT64_MAX;
+            fileTitle = tr(L"等待确认", L"Review required");
+        }
     } catch (ClipCode code) {
         nativeResult({code});
     }
@@ -416,6 +422,7 @@ void Window::receiveFiles(std::vector<std::string> paths, bool toClipboard) {
             if (!keys.insert(nameKey(name)).second) throw ClipCode::Exists;
         TransferReview review{chinese, tr(L"从 Mac 接收", L"Receive from Mac"),
                               std::to_wstring(paths.size()) + tr(L" 个项目", L" items"), {}, {}};
+        if (tabbed) review.title += L" · " + displayName;
         for (const auto& path : paths) review.paths += toWindows(path) + L"\r\n";
         if (confirmFiles(hwnd, review) != ReviewChoice::Confirm || !canTransferFiles()) return;
         auto folders = choosePaths(hwnd, true, tr(L"选择保存目录（不覆盖已有文件）",
@@ -432,6 +439,7 @@ void Window::receiveFiles(std::vector<std::string> paths, bool toClipboard) {
 }
 
 void Window::clearFileQueue() {
+    pendingReview = false;
     if (scanWorker.joinable()) {
         scanWorker.request_stop();
         scanWorker.join();

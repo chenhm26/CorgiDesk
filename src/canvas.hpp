@@ -40,7 +40,7 @@ public:
     void begin(Color bg);
     void drawDesktop(const Viewport& view, int top);
     void drawAppIcon(Rect bounds);
-    void ui(float scale);
+    void ui(float scale, int offset = 0);
     HRESULT finish();
 
     void fill(Rect r, Color color, float radius = 0);

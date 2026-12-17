@@ -64,6 +64,7 @@ def mouse(hwnd, x, y):
 
 
 HOME = {
+    "tab_list": (636, 22),
     "guide": (304, 36),
     "about": (476, 36), "motion": (520, 36), "chime": (564, 36), "privacy": (620, 36),
     "language": (664, 36), "theme": (708, 36), "recent": (350, 109),
@@ -291,7 +292,7 @@ def check_window_actions(window):
 
 def post_button(window, control):
     context = control in ("motion", "theme")
-    x, y = home_point(window, control) if context else toolbar_point(window, control)
+    x, y = home_point(window, control) if context or control == "tab_list" else toolbar_point(window, control)
     point = (y << 16) | x
     user.PostMessageW(window, 0x204 if context else WM_LBUTTONDOWN, 2 if context else 1, point)
     user.PostMessageW(window, 0x205 if context else WM_LBUTTONUP, 0, point)
@@ -342,6 +343,7 @@ def menu_items(window, control, checked=False, restore_system=False, select=None
         if select is not None:
             ids = [user.GetMenuItemID(menu, i) for i in range(count)]
             assert select in ids, (select, ids)
+            assert user.GetMenuStringW(menu, select, label, len(label), 0)  # MF_BYCOMMAND
 
             def highlighted():
                 for i, command in enumerate(ids):
@@ -365,7 +367,7 @@ def menu_items(window, control, checked=False, restore_system=False, select=None
             assert current == select, (current, select)
             assert user.PostMessageW(window, WM_KEYDOWN, 0x0d, 1)
             wait_for(lambda: not user.IsWindow(menu_window))
-            return
+            return label.value
         return {user.GetMenuItemID(menu, i) for i in range(count)
                 if not checked or user.GetMenuState(menu, i, 0x400) & 8}
     finally:

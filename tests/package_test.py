@@ -176,6 +176,17 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(art, text)
                 self.assertTrue((ROOT / art).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
+    def test_device_help_and_data_location_are_available_offline(self):
+        for suffix in ("", ".en"):
+            with self.subTest(suffix=suffix):
+                image = f"docs/devices{suffix}.png"
+                self.assertIn(image, package.COMMON)
+                self.assertTrue((ROOT / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+                readme = (ROOT / f"README{suffix}.md").read_text(encoding="utf-8")
+                self.assertIn(f"({image})", readme)
+                privacy = (ROOT / f"PRIVACY{suffix}.md").read_text(encoding="utf-8")
+                self.assertIn("devices.dat", privacy)
+
     def test_readme_downloads_are_visible_and_match_the_published_release(self):
         project = "https://github.com/chenhm26/CorgiDesk"
         # VERSION can advance before a public build is available.

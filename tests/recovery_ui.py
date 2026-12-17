@@ -15,6 +15,16 @@ from ui_smoke import (fill, find_viewer, home_click, key, quiet_environment, sen
 from ui_viewer import launch_viewer
 
 
+def expect_message(peer, step, expected):
+    def describe(event):
+        if event[0] == "send":
+            return f"send({len(event[1])} bytes)"
+        return str(event)
+
+    actual = message(peer)
+    assert actual == expected, f"{step}: expected {describe(expected)}, received {describe(actual)}"
+
+
 def exercise(proc, server):
     window = wait_for(lambda: find_viewer(proc.pid))
     field = lambda i: user.GetDlgItem(window, i)
@@ -38,10 +48,10 @@ def exercise(proc, server):
         peer.send_record(reply(request(peer), sample))
         wait_for(lambda: user.GetPropW(window, "CorgiDeskTestCopied"))
         control(window, "V")
-        assert message(peer) == ("key", 1, 0xffeb)
-        assert message(peer) == ("send", archive(sample))
+        expect_message(peer, "Ctrl+V 1/4", ("key", 1, 0xffeb))
+        expect_message(peer, "Ctrl+V 2/4", ("send", archive(sample)))
         token = request(peer)
-        assert message(peer) == ("key", 0, 0xffeb)
+        expect_message(peer, "Ctrl+V 4/4", ("key", 0, 0xffeb))
         assert read(peer, 10) == pack(">BB4H", 3, 0, 0, 0, 1, 1)
         wait_for(lambda: not accepts_files())
         key(window, ord("X"))
@@ -55,7 +65,8 @@ def exercise(proc, server):
         peer.send_record(FRAME)
         wait_for(accepts_files)
         key(window, 0x25)
-        assert [message(peer), message(peer)] == [("key", 1, 0xff51), ("key", 0, 0xff51)]
+        expect_message(peer, "after recovery 1/2", ("key", 1, 0xff51))
+        expect_message(peer, "after recovery 2/2", ("key", 0, 0xff51))
     wait_for(lambda: user.IsWindowVisible(field(101)) and user.IsWindowEnabled(field(103)))
     assert send(field(103), 0x0e, 0, 0) == 0
     send(window, 0x10, 0, 0)

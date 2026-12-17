@@ -88,6 +88,7 @@ COMMON = ["VERSION", "LICENSE", "SECURITY.md", "SIGNING.md", "CHANGELOG.md", "BR
           "docs/setup-zh-1.png", "docs/setup-zh-2.png", "docs/setup-zh-3.png", "docs/setup-zh-4.png",
           "docs/setup-en-1.png", "docs/setup-en-2.png", "docs/setup-en-3.png", "docs/setup-en-4.png",
           "docs/about.png", "docs/about.en.png",
+          "docs/devices.png", "docs/devices.en.png",
           "assets/icon.svg", "docs/connect.png", "docs/connect.en.png",
           "docs/clipboard.png", "docs/history.png", "docs/toolbar.png", "docs/toolbar.en.png",
           "docs/connect.dark.png", "docs/connect.dark.en.png", "docs/toolbar.dark.png", "docs/toolbar.dark.en.png",

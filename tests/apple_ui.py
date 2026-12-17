@@ -58,6 +58,7 @@ def exercise(proc, server):
             assert other(x, height // 2) == pixel(x, height // 2), "Do not recolor the remote Mac"
         picture = menu_items(window, "mac", dark=not system_dark())
         assert {1, 2, 3, 5}.issubset(picture) and not picture.intersection(range(60, 66))
+        assert 8 in picture and 9 not in picture, picture
         assert menu_items(window, "transfer") == {60, 61}, "This Mac offers images but no files"
         dialog = open_settings(window)
         item = lambda index: user.GetDlgItem(dialog, index)

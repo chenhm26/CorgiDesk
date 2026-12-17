@@ -3,6 +3,7 @@
 #include "theme.hpp"
 #include "session.hpp"
 #include "history.hpp"
+#include "discovery.hpp"
 #include "local_files.hpp"
 #include "motion.hpp"
 
@@ -20,9 +21,18 @@ struct ClipSettings {
     bool macKeys{}, available{};
 };
 
+class Window;
+struct Workspace {
+    HINSTANCE app{};
+    NetworkWatch network;
+    std::vector<std::unique_ptr<Window>> windows;
+    unsigned nextGroup = 1;
+};
+
 class Window {
 public:
-    int run(HINSTANCE app, int show);
+    explicit Window(Workspace& owner) : workspace(owner) {}
+    static int run(HINSTANCE app, int show);
     const Palette& colors() const { return ui; }
     bool motionEnabled() const { return motion; }
 
@@ -34,19 +44,48 @@ private:
         Guide, Recent, CloseRecent, ClearRecent,
         RecentRow, RemoveRow = RecentRow + History::limit, RecentEnd = RemoveRow + History::limit,
         FilePanel, CancelFiles, BackToReview, UseFolder, Chimes, Motion, Theme, ReviewTarget, Details, Standard,
-        Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, IconCount
+        Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon,
+        Search = 200, DevicesHome, SaveDevice, Favorites, MyDevices, DeviceHistory, Nearby,
+        NewConnection, CheckDevices, PreviousPage, NextPage, DeviceBack, ClearHistory,
+        DeviceRow, StarRow = DeviceRow + 4, EditRow = StarRow + 4, MoreRow = EditRow + 4,
+        DeviceEnd = MoreRow + 4, AddTab, CloseTab, MoveTab, TabList, TabRow, TabEnd = TabRow + 8, IconCount
     };
     struct Hit { Id id; Rect rect; };
     static constexpr int homeWidth = 840, homeHeight = 554, headerHeight = 72, barHeight = 54;
     static constexpr int mediumBar = 940, wideBar = 1180;
-    static constexpr int fieldTop = 168, fieldHeight = 42, fieldStep = 78, valueLeft = 74, formRight = 402;
-    static constexpr UINT sessionEvent = WM_APP + 50, scanEvent = WM_APP + 52;
-    static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4;
+    static constexpr int fieldTop = 170, fieldHeight = 38, fieldStep = 78, valueLeft = 74, formRight = 402;
+    static constexpr UINT sessionEvent = WM_APP + 50, scanEvent = WM_APP + 52, reviewEvent = WM_APP + 53;
+    static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4, lookupTimer = 5;
     static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT dispatch(UINT msg, WPARAM wp, LPARAM lp);
     const wchar_t* tr(const wchar_t* zh, const wchar_t* en) const { return chinese ? zh : en; }
     int px(int design) const { return int(std::lround(design * scale)); }
-    int top() const { return fullscreen ? 0 : px(barHeight); }
+    int strip() const { return tabbed ? 44 : 0; }
+    int top() const { return fullscreen ? 0 : px(barHeight + strip()); }
+    int toolsBottom() const { return fullscreen && !revealBar ? 0 : px(barHeight + strip()); }
+    Workspace& workspace;
+    unsigned group{};
+    bool selected{}, tabbed{}, revealBar{}, pendingReview{};
+    bool create(int show, bool first);
+    void newTab();
+    std::vector<Window*> tabs() const;
+    bool current() const;
+    void leaveDesktop();
+    void activateTab();
+    void updateTabs();
+    void drawTabs();
+    void tabAction(Id id);
+    bool confirmClose(bool all);
+    void closeTab(bool all);
+    void closeWindow();
+    bool checkDuplicate(const Endpoint& target);
+    bool sharesEndpoint(bool sameAccount = false) const;
+    std::wstring tabTitle() const;
+    std::wstring tabDescription() const;
+    std::wstring tabPermission() const;
+    std::wstring tabStatus() const;
+    std::vector<Window*> drawnTabs;
+    std::wstring sessionUser;
     int captionWidth() const;
     int frameHit(POINT p) const;
     std::optional<LRESULT> frameMessage(UINT msg, WPARAM wp, LPARAM lp);
@@ -89,6 +128,33 @@ private:
     void drawLogin();
     void drawPreferences();
     void drawHistory();
+    static std::wstring getText(HWND edit);
+    void drawDevices();
+    void showDevices(Id page);
+    void filterDevices();
+    void deviceAction(Id id);
+    void selectDevice(const Device& item);
+    void editDevice(Device item, bool existing);
+    void forgetDevice(const Device& item);
+    void checkDevices();
+    void pollDevices();
+    bool confirmDelete(const std::wstring& title, const std::wstring& text, const wchar_t* accept);
+    bool clearHistory();
+    void rememberCheck(bool reachable);
+    uint64_t loginNetwork{}, checkNetwork{};
+    Devices devices{localFile(L"devices.dat", true)};
+    std::unique_ptr<Lookup> lookup;
+    std::vector<Device> nearby, rows;
+    std::vector<Reachability> checks;
+    Id devicePage = Empty;
+    size_t rowOffset{};
+    HWND search{};
+    bool deviceError{};
+    std::wstring displayName, sessionAlias, endpointLabel;
+    // A saved address with no saved account is distinct from a new opt-in.
+    std::optional<std::wstring> historyAccount;
+    void syncHistoryChoices();
+    bool reloadHistory();
     void loadHistory();
     void setHistory(bool open);
     void historyAction(Id id);
@@ -101,7 +167,8 @@ private:
     void drawBar();
     void drawTip(Id id);
     void changeFocus(bool backwards);
-    void redraw() { InvalidateRect(hwnd, nullptr, FALSE); }
+    void redraw() { if (hwnd) InvalidateRect(hwnd, nullptr, FALSE); }
+    void refreshSavedData(std::wstring_view removed = {}, bool cleared = false);
     void setHover(Point location);
     Id hit(Point location) const;
     void action(Id id);
@@ -226,14 +293,14 @@ private:
     std::vector<std::string> finderNames;
     std::wstring host, error, stats, rate, codec;
     uint16_t targetPort{};
-    float hostWidth{}, suffixWidth{}, rateWidth{}, codecWidth{}, titleEnd{};
+    float hostWidth{}, endpointWidth{}, suffixWidth{}, rateWidth{}, codecWidth{}, titleEnd{};
     std::wstring hostSuffix;
     std::vector<Hit> buttons;
     Id hover = Empty, pressed = Empty, focus = Empty, invalidField = Empty;
     Profile profile = Profile::Balanced;
     bool highPerformance{};
     bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    bool rememberAddress{}, rememberAccount{}, reveal{}, readOnly{}, macKeys = true, shareClipboard{};
+    bool rememberAddress{}, rememberAccount{}, hasAccount{}, reveal{}, readOnly{}, macKeys = true, shareClipboard{};
     bool viewing{}, fullscreen{}, panning{}, showTip{};
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     RECT previousHome{};

@@ -85,7 +85,11 @@ static void accounts(const std::wstring& file) {
 
 static void simultaneousWindows(const std::wstring& file) {
     History first(file), second(file);
-    CHECK(first.remember(L"mac", L"alice") && second.load());
+    CHECK(second.load());
+    CHECK(first.remember(L"mac", L"alice"));
+    CHECK(second.remember(L"mac"));
+    CHECK(first.load() && first.usernameFor(L"mac") == L"alice");
+    CHECK(second.load());
     CHECK(first.forgetUsername(L"mac"));
     CHECK(second.remember(L"mac", L"alice"));
     CHECK(first.load() && first.entries().size() == 1 && first.usernameFor(L"mac").empty());

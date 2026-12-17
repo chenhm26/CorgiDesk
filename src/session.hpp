@@ -72,7 +72,6 @@ public:
     void suspend(bool paused);
     void key(int id, uint32_t symbol, bool down, bool repeat = false);
     void character(uint32_t codepoint);
-    void openCharacterViewer();
     void release();
     void refresh();
     Picture picture();
@@ -107,12 +106,13 @@ public:
     std::atomic<unsigned> interruptions{};
     std::atomic<int> encoding{-1};
     std::atomic<bool> appleClipboard{}, appleFiles{}, encrypted{}, preciseScroll{};
-    std::atomic<bool> mediaActive{}, muted{}, soundError{};
+    bool silent() const { return muted || background; }
+    std::atomic<bool> mediaActive{}, muted{}, background{}, soundError{};
     std::atomic<uint64_t> audioFrames{};
 
 private:
     class Connection;
-    enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character, CharacterViewer,
+    enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character,
                         Release, Refresh, ClipOff, Pull, Copy, Push,
                         Scroll, Mode, Suspend, SelectScreen, Limit, Quality, Bandwidth, Image, Path, Upload, Download };
     struct Command {

@@ -66,7 +66,7 @@ void Window::setHover(Point p) {
         }
         if (hover != Empty) {
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 450};
-            if (p.y < (viewing ? top() : px(headerHeight))) track.dwFlags |= TME_HOVER;
+            if (p.y < (viewing ? toolsBottom() : px(headerHeight + strip()))) track.dwFlags |= TME_HOVER;
             TrackMouseEvent(&track);
         }
         redraw();
@@ -179,7 +179,7 @@ int Window::trackMenu(HMENU menu, Id anchor) {
     for (const auto& button : buttons) {
         if (button.id == anchor) {
             at = {std::lround(button.rect.right * scale),
-                  viewing ? top() : std::lround((button.rect.bottom + 3) * scale)};
+                  viewing && anchor != TabList ? toolsBottom() : std::lround((button.rect.bottom + 3) * scale)};
             break;
         }
     }
@@ -191,7 +191,7 @@ int Window::trackMenu(HMENU menu, Id anchor) {
     activeMenu = nullptr;
     DestroyMenu(menu);
     if (brush) DeleteObject(brush);
-    if (anchor == Motion || anchor == Theme) return IsWindow(hwnd) ? choice : 0;
+    if (anchor == Motion || anchor == Theme || anchor == TabList || devicePage) return IsWindow(hwnd) ? choice : 0;
     return session && viewing && !inputPaused() && interruptions == before ? choice : 0;
 }
 
@@ -237,8 +237,7 @@ void Window::pictureMenu() {
         }
     }
     separator();
-    if (!highPerformance) item(8, tr(L"Windows 输入法（试用）", L"Windows IME (preview)"), windowsIme);
-    if (!readOnly) item(9, tr(L"表情与符号", L"Emoji and Symbols"));
+    if (!highPerformance) item(8, tr(L"Windows 输入法", L"Windows IME"), windowsIme);
     item(3, tr(L"刷新画面", L"Refresh"));
     item(5, tr(L"连接提示音", L"Connection chimes"), chimes);
     int choice = trackMenu(menu, PictureMenu);
@@ -246,14 +245,11 @@ void Window::pictureMenu() {
     if (choice == 3) session->refresh();
     if (choice == 4) session->muted = !session->muted;
     if (choice == 5) toggleChimes();
-    if (choice == 9 && !readOnly) session->openCharacterViewer();
     if (choice == 8) {
         windowsIme = !windowsIme;
         SetFocus(hwnd);
-        if (windowsIme)
-            clipNotice(tr(L"Windows 输入法试用中。如有漏字，请在 Mac 菜单切回。",
-                          L"Windows IME preview. If text is missing, switch back in the Mac menu."));
-        else clipNotice(tr(L"已切回 Mac 输入法", L"Using the Mac keyboard again."));
+        clipNotice(windowsIme ? tr(L"已切换到 Windows 输入法", L"Using Windows IME")
+                              : tr(L"已切回 Mac 输入法", L"Using the Mac input method"));
     }
     if (choice == 6 || choice == 7) {
         session->lowBandwidth(choice == 6);
@@ -300,6 +296,8 @@ void Window::transferMenu() {
 }
 
 void Window::action(Id id) {
+    if (!selected || !hwnd || !IsWindowEnabled(hwnd)) return;
+    if (id >= AddTab && id < TabEnd) return tabAction(id);
     if (id != Motion) playIcon(id);
     if (id == Theme) {
         setAppearance(id, ui.dark ? 1 : 2);
@@ -310,6 +308,7 @@ void Window::action(Id id) {
         if (session && id != Connect) return;
         error.clear();
         invalidField = Empty;
+        if (id >= Search && id < DeviceEnd) return deviceAction(id);
         if (id >= Recent && id < RecentEnd) {
             historyAction(id);
             return;
@@ -370,7 +369,7 @@ void Window::action(Id id) {
             if (!fileQueue.empty()) nativeTransfer(64);
             break;
         case Clipboard: configureClipboard(); break;
-        case Disconnect: disconnect(); break;
+        case Disconnect: if (confirmClose(false) && session) disconnect(); break;
         default: return;
         }
     }
@@ -416,8 +415,8 @@ void Window::imeCharacter(wchar_t unit) {
     if (IS_LOW_SURROGATE(unit)) {
         if (highSurrogate) {
             session->character(0x10000 + ((highSurrogate - 0xd800) << 10) + unit - 0xdc00);
-            clipNotice(tr(L"若字符未显示，可用「Mac → 表情与符号」",
-                          L"Missing character? Try Mac → Emoji and Symbols."));
+            clipNotice(tr(L"若字符未显示，可在 Mac 应用中选「编辑 → 表情与符号」",
+                          L"Missing character? In the Mac app, choose Edit → Emoji & Symbols."));
         }
     } else session->character(unit);
     highSurrogate = 0;
@@ -436,6 +435,14 @@ void Window::resetInput() {
 }
 
 void Window::pointer(UINT msg, Point p) {
+    if (fullscreen && msg == WM_MOUSEMOVE && !mask && !panning && pressed == Empty) {
+        bool show = p.y < px(4) || (revealBar && p.y < px(barHeight + strip()));
+        if (show != revealBar) {
+            revealBar = show;
+            buttons.clear();
+            redraw();
+        }
+    }
     if (composing && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN))
         cancelComposition();
     if (msg != WM_MOUSEMOVE) pasteOnSuccess = allowFinderKey = false;
@@ -464,7 +471,7 @@ void Window::pointer(UINT msg, Point p) {
     }
     auto target = hit(p);
     if (!mask && target == FilePanel) return;
-    if (!mask && (!viewing || p.y < top() || target == CancelFiles ||
+    if (!mask && (!viewing || p.y < toolsBottom() || target == CancelFiles ||
                   target == BackToReview || target == UseFolder)) {
         if (msg == WM_RBUTTONUP && (target == Motion || target == Theme)) {
             appearanceMenu(target);
@@ -478,7 +485,7 @@ void Window::pointer(UINT msg, Point p) {
         }
         return;
     }
-    if (!viewing || inputPaused()) return;
+    if (!viewing || inputPaused() || !current()) return;
 
     Point local{p.x, p.y - top()};
     auto point = view.remote(local.x, local.y, mask != 0);
@@ -532,7 +539,7 @@ void Window::wheel(UINT msg, Point p, WPARAM flags) {
     if (inputPaused()) return;
     pasteOnSuccess = false;
     auto target = hit(p);
-    if (p.y < top() || panning || target == FilePanel || target == CancelFiles ||
+    if (p.y < toolsBottom() || panning || target == FilePanel || target == CancelFiles ||
         target == BackToReview || target == UseFolder) return;
     p.y -= top();
     int delta = GET_WHEEL_DELTA_WPARAM(flags);
@@ -567,15 +574,16 @@ void Window::changeFocus(bool backwards) {
     auto current = GetFocus() == hwnd ? focus : static_cast<Id>(GetDlgCtrlID(GetFocus()));
     int count = int(buttons.size()), index = -1;
     for (int i = 0; i < count; ++i) {
-        if (buttons[i].id == current) index = i;
+        if (buttons[i].id == current && (!backwards || index < 0)) index = i;
     }
     // The three display profiles form one tab stop. Arrows move within it.
     auto selected = profile == Profile::Balanced ? Balanced : profile == Profile::Bandwidth ? Bandwidth : Local;
     do {
         index = (index + (backwards ? count - 1 : 1)) % count;
         focus = buttons[index].id;
-    } while (focus >= Balanced && focus <= Local && focus != selected);
-    if (focus == Address || focus == Username || focus == Password) {
+    } while ((focus >= Balanced && focus <= Local && focus != selected) ||
+             (count > 1 && focus == current && focus >= DeviceRow && focus < StarRow));
+    if (focus == Address || focus == Username || focus == Password || focus == Search) {
         HWND edit = GetDlgItem(hwnd, focus);
         SetFocus(edit);
         SendMessageW(edit, EM_SETSEL, 0, -1);
@@ -584,10 +592,52 @@ void Window::changeFocus(bool backwards) {
 }
 
 bool Window::keyboard(MSG& msg) {
+    if (!selected || !IsWindowEnabled(hwnd)) return true;
     UINT key = UINT(msg.wParam);
     bool down = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
     bool repeat = (msg.lParam & (1 << 30)) != 0;
+    if (key == VK_F12) {
+        if (down && !repeat) newTab();
+        return true;
+    }
+    if (tabbed && (GetKeyState(VK_CONTROL) < 0 || leftCtrlDown) && (key == VK_TAB || key == VK_F4)) {
+        if (down && !repeat) {
+            if (key == VK_F4) closeTab(false);
+            else {
+                auto groupTabs = tabs();
+                auto index = size_t(std::ranges::find(groupTabs, this) - groupTabs.begin());
+                index += GetKeyState(VK_SHIFT) < 0 ? groupTabs.size() - 1 : 1;
+                groupTabs[index % groupTabs.size()]->activateTab();
+            }
+        }
+        return true;
+    }
     if (!viewing) {
+        if (devicePage && down && !repeat) {
+            if (key == VK_ESCAPE) {
+                showDevices(Empty);
+                return true;
+            }
+            if (key == VK_UP || key == VK_DOWN) {
+                if (rows.empty()) return true;
+                int index = focus >= DeviceRow && focus < StarRow ? int(rowOffset) + focus - DeviceRow : -1;
+                index = index < 0 ? 0 : (index + (key == VK_DOWN ? 1 : -1) + int(rows.size())) % int(rows.size());
+                rowOffset = size_t(index / 4 * 4);
+                focus = Id(DeviceRow + index % 4);
+                SetFocus(hwnd);
+                redraw();
+                return true;
+            }
+            if (key == VK_DELETE && msg.hwnd == hwnd && focus >= DeviceRow && focus < StarRow) {
+                auto index = rowOffset + focus - DeviceRow;
+                if (index < rows.size() && devicePage != Nearby) forgetDevice(rows[index]);
+                return true;
+            }
+            if (key == VK_RETURN && (msg.hwnd == search || focus == Empty)) {
+                if (rowOffset < rows.size()) deviceAction(DeviceRow);
+                return true;
+            }
+        }
         if (msg.hwnd == hwnd && (focus == Motion || focus == Theme) &&
             (key == VK_APPS || (key == VK_F10 && GetKeyState(VK_SHIFT) < 0))) {
             if (down && !repeat) appearanceMenu(focus);
@@ -636,6 +686,7 @@ bool Window::keyboard(MSG& msg) {
         } else return false;
         return true;
     }
+    if (!current() || GetFocus() != hwnd) return true;
     if (key == VK_F4 && (msg.lParam & (1 << 29))) return false;
     if (key >= VK_F8 && key <= VK_F11) {
         static constexpr Id actions[]{Fit, Original, ViewOnly, Full};

@@ -29,7 +29,7 @@ function(corgidesk_target name)
 endfunction()
 
 include(CTest)
-add_library(recent STATIC src/history.cpp)
+add_library(recent STATIC src/history.cpp src/private_file.cpp src/devices.cpp)
 corgidesk_target(recent)
 target_link_libraries(recent PRIVATE crypt32)
 if(BUILD_TESTING)
@@ -40,6 +40,10 @@ if(BUILD_TESTING)
     corgidesk_target(history_test)
     target_link_libraries(history_test PRIVATE recent)
     add_test(NAME recent_connections COMMAND history_test)
+    add_executable(device_test tests/device_test.cpp)
+    corgidesk_target(device_test)
+    target_link_libraries(device_test PRIVATE recent)
+    add_test(NAME devices_and_permissions COMMAND device_test)
 endif()
 
 include(cmake/Dependencies.cmake)
@@ -73,12 +77,16 @@ set_property(SOURCE "${resources}/CorgiDesk.rc" PROPERTY OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/licenses/winpthreads.txt" "${ucrt}/share/licenses/webview2-loader/LICENSE"
     "${ucrt}/share/licenses/zlib/LICENSE"
     "${CMAKE_SOURCE_DIR}/assets/connected.wav" "${CMAKE_SOURCE_DIR}/assets/disconnected.wav")
+add_library(discovery STATIC src/discovery.cpp)
+corgidesk_target(discovery)
+target_compile_definitions(discovery PRIVATE UNICODE _UNICODE)
+target_link_libraries(discovery PUBLIC session recent PRIVATE iphlpapi dnsapi)
 add_library(viewer OBJECT src/window.cpp src/connection_details.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/input.cpp src/viewer_clip.cpp
-        src/frame.cpp src/feedback.cpp src/dialog.cpp src/guide.cpp src/privacy.cpp
+        src/frame.cpp src/feedback.cpp src/dialog.cpp src/guide.cpp src/privacy.cpp src/device_center.cpp src/tabs.cpp
         src/native_transfer.cpp src/native_image.cpp)
 corgidesk_target(viewer)
 target_compile_definitions(viewer PRIVATE UNICODE _UNICODE CORGIDESK_VERSION=L"${CORGIDESK_VERSION}")
-target_link_libraries(viewer PUBLIC session recent d2d1 dwrite comctl32 windowscodecs ole32 comdlg32 winmm dwmapi uxtheme imm32)
+target_link_libraries(viewer PUBLIC discovery d2d1 dwrite comctl32 windowscodecs ole32 comdlg32 winmm dwmapi uxtheme imm32)
 # WinLibs GCC 16 injects a second non-neutral manifest (binutils bug 34362).
 # Shadow just that object with an empty linker script, scoped to this target.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -99,6 +107,10 @@ corgidesk_viewer(CorgiDesk src/windows_clip.cpp)
 
 if(BUILD_TESTING)
     find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    add_executable(discovery_test tests/discovery_test.cpp)
+    corgidesk_target(discovery_test)
+    target_link_libraries(discovery_test PRIVATE discovery)
+    add_test(NAME nearby_services COMMAND discovery_test)
     add_test(NAME release_version COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/version_test.py" "$<TARGET_FILE:CorgiDesk>")
     add_test(NAME release_safeguards COMMAND "${Python3_EXECUTABLE}"
@@ -162,12 +174,12 @@ if(BUILD_TESTING)
     option(CORGIDESK_UI_TESTS "Run visible viewer tests on an interactive desktop" OFF)
     if(CORGIDESK_UI_TESTS)
         corgidesk_viewer(clipboard_fixture tests/memory_clip.cpp)
-        foreach(script paste_ui transfer_ui copy_ui recovery_ui connection_ui ime_ui)
+        foreach(script paste_ui transfer_ui copy_ui recovery_ui connection_ui ime_ui tabs_ui)
             add_test(NAME ${script} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                      "$<TARGET_FILE:clipboard_fixture>" "${CMAKE_BINARY_DIR}/captures")
             set_tests_properties(${script} PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
         endforeach()
-        foreach(script ui_smoke stream clipboard_ui history_ui apple_ui media_ui)
+        foreach(script ui_smoke stream clipboard_ui history_ui devices_ui saved_data_ui apple_ui media_ui)
             add_test(NAME ${script}
                      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                              "$<TARGET_FILE:CorgiDesk>" "${CMAKE_BINARY_DIR}/captures")

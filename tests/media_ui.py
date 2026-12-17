@@ -7,8 +7,8 @@ import time
 
 from ui_viewer import launch_viewer
 from apple_media import exercise
-from ui_smoke import (fill, find_viewer, home_click, quiet_environment, send, size, snapshot, user,
-                      wait_for, wait_for_desktop)
+from ui_smoke import (fill, find_viewer, home_click, menu_items, quiet_environment, send, size,
+                      snapshot, user, wait_for, wait_for_desktop)
 
 
 def check(proc, server):
@@ -29,6 +29,7 @@ def check(proc, server):
         w, h = size(window)
         b, g, r = snapshot(window, "media-viewer")(w // 2, h // 2)
         assert r > 200 and b < 40 and g < 40, (b, g, r)
+        assert {8, 9}.isdisjoint(menu_items(window, "mac"))
 
     with closing(server.accept()[0]) as peer:
         exercise(peer, "media", displayed)
