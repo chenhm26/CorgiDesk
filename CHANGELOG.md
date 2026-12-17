@@ -2,14 +2,16 @@
 
 ## 0.11.0-beta.2 · 2026-12-17
 
-**本地开发预览** · Windows x64，未签名，未上传。
+**公开预览版** · Windows x64。[下载免安装包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip) · [下载验证](SIGNING.md)
 
+- 本次公开版包含 v0.11.0-beta.1 的连接进度、目标核对、脱敏诊断、标准模式断线恢复和 Windows 输入法试用。
 - 修复微软拼音选词时 F10 不能切回只读的问题。关闭输入法试用后，本机处于中文状态时也能发送英文字母和英文标点。
 - 拼音候选栏靠近上次点击的远程画面位置，随本机缩放调整。
 - 表情未显示时可用「Mac → 表情与符号」打开远端面板。Mac 明确报告 Unicode 十六进制输入时，尝试使用该输入源发送扩展字符。两种方式均不访问剪贴板，实际落字仍取决于 Mac 应用。
 
-**Local development preview** · Windows x64, unsigned and unpublished.
+**Public preview** · Windows x64. [Download the portable ZIP](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip) · [Verify downloads](SIGNING.md)
 
+- This release includes the connection progress, destination review, redacted diagnostics, Standard mode recovery and Windows IME preview introduced in v0.11.0-beta.1.
 - F10 cancels Microsoft Pinyin composition and enters view-only mode. English letters and punctuation work after switching back to Mac input while Windows Pinyin is in Chinese mode.
 - The candidate list follows the last click in the remote desktop and adjusts to local zoom.
 - Choose **Mac → Emoji and Symbols** to open the Mac character viewer. If the Mac explicitly reports Unicode Hex Input, the viewer tries that layout for supplementary characters. Both paths leave the clipboard untouched. Results depend on the Mac app.

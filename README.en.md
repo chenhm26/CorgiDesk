@@ -2,7 +2,7 @@
 
 # CorgiDesk
 
-**[Download CorgiDesk v0.10.0-beta.6 for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-source.zip) · [Release notes and checksums](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6)
+**[Download CorgiDesk v0.11.0-beta.2 for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-source.zip) · [Release notes and checksums](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.11.0-beta.2)
 
 [简体中文](README.md) · [Privacy](PRIVACY.en.md) · [Security](SECURITY.md) · [Verify downloads](SIGNING.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues) · [Branding](BRANDING.md) · GPL-2.0-or-later
 

@@ -93,7 +93,7 @@ Windows 直接输入表情暂缓开发，不纳入 v1.0 验收。「Mac → 表�
 
 构建版本以根目录 VERSION 为准，例如 0.11.0-beta.1。CMake 生成 Windows 资源和程序清单，预览版序号为 1 至 65534，正式版的第四段为 65535。更新开发版本时同步修改双语 README 的构建示例和更新记录。发布前解压源码包重新构建，再从便携包启动程序并跑窗口测试。将同版本源码、程序包和校验清单一起提供下载。CI 配置只上传工作流构件，不创建公开发布。
 
-首页直接链接最新已发布的 Windows 免安装包和同版本离线源码包。新版本发布后，先验证两个 ZIP 均可下载且校验值正确，再同步更新中英文 README 顶部的下载链接、发布说明链接和 SIGNING.md 的验证示例。
+每次向 GitHub 发布通过验收的新版本，都要同步发布对应的 Release。开发期间，首页保留最新公开下载。准备发布时，在待发布提交中同时更新中英文 README 顶部的免安装包、离线源码包、发布说明链接，以及 SIGNING.md 的验证示例和更新记录。公开主分支在附件验证通过后才更新。
 
 ### 版本和隐私
 
@@ -149,6 +149,18 @@ python tools/verify_release.py "dist/approved/CorgiDesk-v$version" --fingerprint
 ```
 
 只在完整验签成功后分发七个文件，包括 EXE、三个 ZIP、校验清单、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。签名后不改动文件或清单换行符。签名、导出或复验失败会停止打包。请排查失败原因，保留签名选项。
+
+#### 同步发布到 GitHub
+
+在发布机安装 GitHub CLI 并登录维护账号。确保 `origin` 指向本项目的 GitHub HTTPS 地址，使用已核对的签名指纹和上一步的发行目录。先按公开文件清单准备好一个以当前 GitHub 主分支为父提交的公开提交，复核提交邮箱和文件内容。保留内部历史，勿把尚未发布的开发提交推上公开主分支。
+
+```powershell
+$commit = git rev-parse codex/github-main
+python tools/publish_release.py publish --folder "dist/approved/CorgiDesk-v$version" --fingerprint "$fp" --commit "$commit" --notes release-notes.md
+if ($LASTEXITCODE -ne 0) { throw '发布未完成，请核实标签、草稿、附件和主分支' }
+```
+
+工具先核对签名、公开提交与仓库快照，然后推送对应标签，上传七个附件到草稿并核对哈希。带 `-beta.` 的版本标为预发布。公开后再下载验签，通过才推送同一提交到 GitHub 的 `main`。若主分支更新失败，用相同的提交和发行文件重试。工具不会替换已有标签或附件。主分支 CI 会执行只读的 `check` 检查，确认同版本 Release 已公开、下载入口正确、七个文件可下载并通过验证。签名私钥只保留在发布机。
 
 #### 后续的 Windows 签名
 

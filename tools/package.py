@@ -99,7 +99,8 @@ SOURCE_ONLY = [".gitattributes", ".gitignore", "CMakeLists.txt", "CONTRIBUTING.m
                ".github/workflows/windows.yml", ".github/workflows/dependencies.yml",
                ".github/dependabot.yml", ".github/pull_request_template.md",
                ".github/ISSUE_TEMPLATE/bug_report.md", ".github/ISSUE_TEMPLATE/feature_request.md",
-               "tools/package.py", "tools/verify_release.py", "tools/sign.ps1", "tools/check_dependencies.py"]
+               "tools/package.py", "tools/publish_release.py", "tools/verify_release.py",
+               "tools/sign.ps1", "tools/check_dependencies.py"]
 SENSITIVE = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|gh[pousr]_[\w]{30,}|github_pat_[\w]{40,}"
                        r"|\b[a-z]:[\\/]+(?:Users|MyData)[\\/]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I)
 

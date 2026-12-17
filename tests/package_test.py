@@ -13,6 +13,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import package
+import publish_release
 import check_dependencies
 import verify_release
 
@@ -64,6 +65,88 @@ class VerifyReleaseTests(unittest.TestCase):
         for value in ("", "A" * 16, "F" * 39, "z" * 40, "--help"):
             with self.assertRaises(ValueError):
                 verify_release.fingerprint(value)
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.names = ["CorgiDesk.exe", "SHA256SUMS.txt", "SHA256SUMS.txt.asc", "CorgiDesk-release-key.asc"]
+        self.names += [f"{package.TAG}-{kind}.zip" for kind in ("source", "repository", "windows-x64")]
+        self.hashes = {name: "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name in self.names}
+
+    def release(self, draft):
+        return dict(tagName="v" + package.VERSION, isDraft=draft, isPrerelease="-beta." in package.VERSION,
+                    assets=[dict(name=k, state="uploaded", digest=v) for k, v in self.hashes.items()])
+
+    def test_wrong_release_cannot_be_published(self):
+        release = self.release(True)
+        release["tagName"] = "v0.0.0"
+        with self.assertRaisesRegex(ValueError, "version"):
+            publish_release.check_release(release, self.hashes)
+
+    def test_incomplete_draft_cannot_be_published(self):
+        release = self.release(True)
+        release["assets"].pop()
+        with self.assertRaisesRegex(ValueError, "assets"):
+            publish_release.check_release(release, self.hashes)
+
+    def test_wrong_digest_cannot_be_published(self):
+        release = self.release(True)
+        release["assets"][0]["digest"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(ValueError, "assets"):
+            publish_release.check_release(release, self.hashes)
+
+    def test_draft_is_checked_before_publication_and_again_afterwards(self):
+        with patch.object(publish_release, "view", side_effect=[self.release(True), self.release(False)]) as view, \
+                patch.object(publish_release, "gh") as gh:
+            publish_release.publish_draft(self.hashes)
+            self.assertEqual(view.call_count, 2)
+            gh.assert_called_once_with("release", "edit", "v" + package.VERSION, "--draft=false")
+
+    def test_draft_still_private_stops_homepage_update(self):
+        with patch.object(publish_release, "view", return_value=self.release(True)), \
+                patch.object(publish_release, "gh"), self.assertRaisesRegex(ValueError, "draft"):
+            publish_release.publish_draft(self.hashes)
+
+    def test_existing_verified_publication_is_not_modified(self):
+        with patch.object(publish_release, "view", return_value=self.release(False)), \
+                patch.object(publish_release, "gh") as gh:
+            publish_release.publish_draft(self.hashes)
+            gh.assert_not_called()
+
+    def test_preserve_unrelated_history_and_existing_tags(self):
+        for main, tag in (("unrelated", None), ("parent", "another")):
+            with self.subTest(main=main, tag=tag), self.assertRaises(ValueError):
+                publish_release.check_target("new", ["parent"], main, tag)
+        with self.assertRaises(ValueError):
+            publish_release.check_target("new", ["parent", "private"], "parent", None)
+
+    def test_downloads_match_version_before_release(self):
+        with self.assertRaisesRegex(ValueError, "README"):
+            publish_release.check_links("README.md", "no download yet")
+
+    def test_online_check_downloads_exact_version_and_verifies_the_signed_files(self):
+        with patch.object(publish_release, "view", return_value=self.release(False)), \
+                patch.object(publish_release, "gh") as gh, \
+                patch.object(publish_release, "check_links") as links, \
+                patch.object(publish_release, "signed_hashes", return_value=self.hashes) as verify:
+            publish_release.check_online("A" * 40)
+            self.assertEqual([c.args[0] for c in links.call_args_list], ["README.md", "README.en.md"])
+            folder, trusted = verify.call_args.args
+            self.assertEqual(trusted, "A" * 40)
+            gh.assert_called_once_with("release", "download", "v" + package.VERSION, "--dir", str(folder))
+
+    def test_upload_failure_does_not_advance_main(self):
+        def git(*args):
+            return {"remote": publish_release.URL + ".git", "ls-remote": "base\trefs/heads/main",
+                    "show": "base", "push": ""}[args[0]]
+
+        with patch.object(publish_release, "git", side_effect=git) as command, \
+                patch.object(publish_release, "check_bundle", return_value=self.hashes), \
+                patch.object(publish_release, "gh", side_effect=["[]", RuntimeError("upload failed")]), \
+                self.assertRaisesRegex(RuntimeError, "upload failed"):
+            publish_release.publish(ROOT, "B" * 40, "a" * 40, ROOT / "CHANGELOG.md")
+        pushes = [call.args[-1] for call in command.call_args_list if call.args[0] == "push"]
+        self.assertEqual(pushes, ["a" * 40 + ":refs/tags/v" + package.VERSION])
 
 
 class ReleaseTests(unittest.TestCase):
@@ -155,7 +238,7 @@ class ReleaseTests(unittest.TestCase):
                          ".github/ISSUE_TEMPLATE/bug_report.md", ".github/pull_request_template.md",
                          ".github/dependabot.yml", "tools/sign.ps1", "tools/check_dependencies.py"} <= files)
         self.assertFalse(any(p.startswith((".git/", "build", "vendor-cache/", "dist/")) for p in files))
-        self.assertTrue({"tools/verify_release.py", "tests/gpg_release.py"} <= files)
+        self.assertTrue({"tools/verify_release.py", "tools/publish_release.py", "tests/gpg_release.py"} <= files)
         self.assertIn("SIGNING.md", package.COMMON)
         for readme in ("README.md", "README.en.md"):
             self.assertIn("(SIGNING.md)", (ROOT / readme).read_text(encoding="utf-8"))
