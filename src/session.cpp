@@ -5,6 +5,8 @@
 #include "apple_policy.hpp"
 #include "apple_files.hpp"
 #include "apple_media.hpp"
+#include "link_watch.hpp"
+#include "keyboard.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -49,7 +51,21 @@ public:
     bool ready() const { return state == State::Desktop; }
 
     bool advance() {
-        if (step() || channel.decryptRecord() || network.receive(channel.wireIn)) return true;
+        if (step()) return true;
+        if (channel.decryptRecord()) {
+            if (!media && session.updates) link.activity(GetTickCount64());
+            return true;
+        }
+        if (network.receive(channel.wireIn)) return true;
+        // A late receipt can be followed by complete old frames in the same
+        // record or socket buffer. Drain them before asking for a fresh image.
+        if (refreshPending && !insideFrame && !channel.input().size() && !channel.wireIn.size()) {
+            refreshPending = false;
+            refreshing = true;
+            dirty.clear();
+            firstPicture.emplace(desktop.size);
+            requestPicture(false);
+        }
         // When a frame stalls, present only its completed rectangles.
         if (insideFrame) publish();
         return false;
@@ -59,6 +75,37 @@ public:
         checkFirstPicture();
         channel.encryptPending();
         network.sendPending(channel.wireOut);
+        if (!channel.wireOut.size()) pendingInput = false;
+    }
+
+    void checkLink() {
+        switch (link.poll(GetTickCount64())) {
+        case LinkWatch::Event::None: return;
+        case LinkWatch::Event::Probe:
+            // A non-incremental update must include pixels even on a static Mac.
+            requestPicture(false, {1, 1});
+            return;
+        case LinkWatch::Event::Pause:
+            // Already encrypted records cannot be taken out of the stream.
+            // If a user command is still stuck locally, close instead of replaying it.
+            if (pendingInput) throw Failure::Closed;
+            mac.cancel();
+            {
+                std::lock_guard lock(session.queueMutex);
+                session.interrupted = true;
+                ++session.interruptions;
+                // Keep local restrictions and cancellation, never replay input.
+                std::erase_if(session.commands, [&](const Command& command) {
+                    if (command.action == Action::Upload || command.action == Action::Download)
+                        session.clipboard = ClipResult{ClipCode::Timeout};
+                    return !command.allowedDuringPause();
+                });
+            }
+            session.notify();
+            return;
+        case LinkWatch::Event::Timeout:
+            throw Failure::Timeout;
+        }
     }
 
     uint64_t bytes() const {
@@ -66,17 +113,19 @@ public:
     }
 
     void wait(DWORD timeout) {
-        if (firstPicture && firstPicture->deadline) {
+        auto shorten = [&](uint64_t until) {
+            if (!until) return;
             auto now = GetTickCount64();
-            auto until = firstPicture->deadline;
             timeout = std::min(timeout, until > now ? DWORD(until - now) : DWORD(0));
-        }
+        };
+        if (firstPicture) shorten(firstPicture->deadline);
+        shorten(link.deadline());
         if (media && ready())
             network.wait(session.wake, 40, media->event(false), media->event(true));
         else network.wait(session.wake, timeout);
     }
 
-    bool fileReady() const { return files.sending() && !channel.wireOut.size(); }
+    bool fileReady() const { return !session.interrupted && files.sending() && !channel.wireOut.size(); }
 
     void sendNext() {
         if (!fileReady()) return;
@@ -97,9 +146,13 @@ public:
     }
 
     void input(Command& cmd) {
+        if (cmd.action == Action::KeyRepeat && !pressed.contains(cmd.code)) return;
         if ((readOnly || (media && !media->active())) &&
             (cmd.action == Action::Move || cmd.action == Action::Pointer ||
-             cmd.action == Action::KeyDown || cmd.action == Action::Scroll)) return;
+             cmd.action == Action::KeyDown || cmd.action == Action::KeyRepeat ||
+             cmd.action == Action::Character || cmd.action == Action::CharacterViewer ||
+             cmd.action == Action::Scroll)) return;
+        if (!cmd.allowedDuringPause() && cmd.action != Action::Release) pendingInput = true;
         switch (cmd.action) {
         case Action::SelectScreen:
             if (desktop.picture.canSelect && (cmd.symbol == 0 ||
@@ -121,6 +174,24 @@ public:
                 desktop.picture.lossless = cmd.code;
                 setEncodings();
                 requestPicture(false);
+                publishPicture();
+            }
+            break;
+        case Action::Bandwidth:
+            if (desktop.picture.canScale) {
+                auto& p = desktop.picture;
+                policy = {};
+                p.profile = cmd.code ? Profile::Bandwidth :
+                    session.config.profile == Profile::Local ? Profile::Local : Profile::Balanced;
+                p.limit = cmd.code ? -1 : 0;
+                if (p.lossless != (p.profile == Profile::Local)) {
+                    p.lossless = p.profile == Profile::Local;
+                    setEncodings();
+                    requestPicture(false);
+                }
+                requestedScale = 0;
+                adjustScale();
+                if (armed && !paused) armUpdates();
                 publishPicture();
             }
             break;
@@ -155,6 +226,19 @@ public:
                 armUpdates();
             }
             break;
+        case Action::Character:
+            sendCharacter(cmd.symbol);
+            break;
+        case Action::CharacterViewer:
+            // One command keeps Control+Command+Space and all releases together.
+            releaseInput();
+            sendKey(0xffe3, true);
+            sendKey(commandKey, true);
+            tapKey(' ');
+            sendKey(commandKey, false);
+            sendKey(0xffe3, false);
+            break;
+        case Action::KeyRepeat:
         case Action::KeyDown: {
             // On Apple's agent Meta is Option, while Alt maps to Command.
             auto symbol = cmd.symbol;
@@ -206,6 +290,7 @@ private:
             out.writeBytes(banner, hello.size());
             in.skip(hello.size());
             state = State::Methods;
+            session.enter(Phase::Account);
             return true;
         }
         case State::Methods: {
@@ -230,6 +315,7 @@ private:
             if (in.readU32() != 0) throw Failure::Auth;
             out.writeU8(0x81); // Shared console with Apple capabilities.
             state = State::Init;
+            session.enter(Phase::Securing);
             return true;
         case State::Init:
             if (!mac.readInit(in, out, session.config.advertiseClipboard, readOnly)) return false;
@@ -243,11 +329,17 @@ private:
             if (status != apple::Session::Read::Standard)
                 return status == apple::Session::Read::Consumed;
             if (!channel.open()) return false;
+            session.enter(Phase::Waiting);
             session.encrypted = true;
             break;
         }
         case State::Desktop:
-            return readDesktop(in);
+            if (!readDesktop(in)) return false;
+            if (session.interrupted && !refreshPending && !refreshing && !insideFrame) {
+                releaseInput();
+                refreshPending = true;
+            }
+            return true;
         }
         session.appleClipboard = mac.clipboard;
         session.appleFiles = mac.clipboard && mac.supports(34) && session.encrypted;
@@ -265,6 +357,26 @@ private:
         out.writeU8(down);
         out.writeU16(0);
         out.writeU32(symbol);
+    }
+
+    void tapKey(uint32_t symbol) {
+        sendKey(symbol, true);
+        sendKey(symbol, false);
+    }
+
+    void sendCharacter(uint32_t codepoint) {
+        if (codepoint <= 0xffff || !desktop.unicodeHexInput || !pressed.empty()) {
+            tapKey(codepoint <= 255 ? codepoint : 0x01000000u | codepoint);
+            return;
+        }
+        // Only this exact Mac input source accepts Option and hex digits.
+        // Keep both UTF-16 units in the same chord and never type a lone half.
+        auto value = codepoint - 0x10000;
+        uint32_t pair = ((0xd800 + (value >> 10)) << 16) | (0xdc00 + (value & 0x3ff));
+        sendKey(0xffe7, true); // Apple maps Meta_L to Option.
+        for (int shift = 28; shift >= 0; shift -= 4)
+            tapKey("0123456789abcdef"[(pair >> shift) & 15]);
+        sendKey(0xffe7, false);
     }
 
     void releaseInput() {
@@ -303,7 +415,7 @@ private:
         mac.pushUpdates(channel.output(), desktop.size.x, desktop.size.y,
                         paused ? UINT32_MAX : policy.interval());
         armed = true;
-        if (firstPicture && !firstPicture->deadline)
+        if (firstPicture && !refreshing && !firstPicture->deadline)
             firstPicture->deadline = GetTickCount64() + 250;
     }
 
@@ -337,7 +449,7 @@ private:
         int h = int(std::lround(desktop.size.y / desktop.scale));
         int edge = desktop.picture.limit;
         double target = edge > 0 ? std::clamp(double(edge) / std::max(w, h), 0.0625, 1.0) : 1.0;
-        if (edge < 0 && session.config.profile == Profile::Bandwidth)
+        if (edge < 0 && desktop.picture.profile == Profile::Bandwidth)
             target = policy.target(w, h);
         if (std::abs(target - desktop.scale) * std::max(w, h) <= 1.0) {
             requestedScale = 0;
@@ -353,26 +465,31 @@ private:
             return;
         }
         bool changed = false;
-        if (session.config.profile == Profile::Bandwidth && updated) {
+        if (desktop.picture.profile == Profile::Bandwidth && updated) {
             auto now = GetTickCount64();
             changed = policy.sample(in.pos() - updatePosition, now - updateStarted, now);
         }
         if (layoutChanged || changed) adjustScale();
+        if (session.interrupted && !refreshing) {
+            layoutChanged = resized = updated = false;
+            return;
+        }
         if (mac.supports(9)) {
-            if (resized && !paused) requestPicture(false);
+            if (resized && (!paused || refreshing)) requestPicture(false);
             if (!armed || layoutChanged || resized || changed) armUpdates();
         } else requestPicture(pictured);
         layoutChanged = resized = updated = false;
         publish();
     }
 
-    void requestPicture(bool incremental) {
+    void requestPicture(bool incremental, Point size = {}) {
         auto& out = channel.output();
+        if (!size.x) size = desktop.size;
         out.writeU8(3);
         out.writeU8(incremental);
         out.pad(4);
-        out.writeU16(desktop.size.x);
-        out.writeU16(desktop.size.y);
+        out.writeU16(size.x);
+        out.writeU16(size.y);
     }
 
     void setPixelFormat() {
@@ -399,6 +516,7 @@ private:
         setPixelFormat();
         if (mac.supports(9)) firstPicture.emplace(desktop.size);
         desktop.picture.available = true;
+        desktop.picture.profile = session.config.profile;
         desktop.picture.lossless = session.config.profile == Profile::Local;
         publishPicture();
         setEncodings();
@@ -551,6 +669,7 @@ private:
         // finishUpdate requests a full picture at the new dimensions.
         firstPicture.reset();
         desktop.resize(size, bool(media));
+        if (refreshing) firstPicture.emplace(size);
         dirty.clear();
         pictured = false;
         resized = true;
@@ -594,11 +713,18 @@ private:
     }
 
     void publish() {
-        if (firstPicture || dirty.empty()) return;
+        if (firstPicture || dirty.empty() || (session.interrupted && !refreshing)) return;
+        if (refreshing) checkLink();
         auto [w, h] = desktop.size;
         bool wake = session.frames.publish(w, h, desktop.pixels.data(), w, dirty);
         dirty.clear();
-        ++session.updates;
+        if (refreshing) {
+            link.restored(GetTickCount64());
+            refreshing = false;
+            session.interrupted = false;
+            wake = true;
+        } else if (!session.updates) link.activity(GetTickCount64());
+        session.framePublished();
         if (wake) session.notify();
     }
 
@@ -612,6 +738,8 @@ private:
     apple::Channel channel;
     apple::Desktop desktop;
     std::optional<FirstPicture> firstPicture;
+    LinkWatch link;
+    bool refreshPending{}, refreshing{}, pendingInput{};
     apple::Policy policy;
     bool armed{}, paused{}, layoutChanged{}, resized{}, updated{};
     double requestedScale{};
@@ -629,6 +757,7 @@ private:
 
 Session::Session(Options options, std::function<void()> callback)
     : config(std::move(options)), notify(std::move(callback)) {
+    timing.started[0] = GetTickCount64();
     wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!wake) throw std::runtime_error("Cannot create input event");
     try {
@@ -652,6 +781,15 @@ void Session::stop() {
 
 void Session::enqueue(Command command) {
     std::lock_guard lock(queueMutex);
+    if (!updates || stopping || finished) return;
+    if (interrupted && !command.allowedDuringPause()) return;
+    switch (command.action) {
+    case Action::Image: case Action::Path: case Action::Upload: case Action::Download:
+    case Action::Copy: case Action::Pull: case Action::Push:
+        command.clipId = ++clipId;
+        break;
+    default: break;
+    }
     if (command.action == Action::Move && !commands.empty() &&
         commands.back().action == Action::Move && commands.back().code == command.code) {
         commands.back() = command;
@@ -681,10 +819,18 @@ std::unique_ptr<CursorImage> Session::takeCursor() {
     return std::move(cursor);
 }
 
-void Session::key(int id, uint32_t symbol, bool down) {
-    enqueue({down ? Action::KeyDown : Action::KeyUp, id, symbol});
+void Session::key(int id, uint32_t symbol, bool down, bool repeat) {
+    enqueue({!down ? Action::KeyUp : repeat ? Action::KeyRepeat : Action::KeyDown, id, symbol});
 }
 
+void Session::character(uint32_t codepoint) {
+    if (codepoint < 32 || (codepoint >= 0x7f && codepoint < 0xa0) ||
+        (codepoint >= 0xd800 && codepoint <= 0xdfff) || codepoint > 0x10ffff) return;
+    // Keep the down/up pair in one command. IME commits never synthesize Enter.
+    enqueue({Action::Character, 0, codepoint});
+}
+
+void Session::openCharacterViewer() { enqueue({Action::CharacterViewer}); }
 void Session::release() { enqueue({Action::Release}); }
 void Session::refresh() { enqueue({Action::Refresh}); }
 Picture Session::picture() {
@@ -694,6 +840,7 @@ Picture Session::picture() {
 void Session::selectScreen(uint32_t id) { enqueue({Action::SelectScreen, 0, id}); }
 void Session::limitPicture(int edge) { enqueue({Action::Limit, edge}); }
 void Session::fullQuality(bool enabled) { enqueue({Action::Quality, enabled}); }
+void Session::lowBandwidth(bool enabled) { enqueue({Action::Bandwidth, enabled}); }
 
 void Session::setClipboardEnabled(bool enabled) {
     if (clipboardEnabled.exchange(enabled) == enabled) return;
@@ -707,22 +854,22 @@ void Session::setClipboardEnabled(bool enabled) {
 }
 
 void Session::pullClipboard() {
-    if (clipboardEnabled) enqueue({Action::Pull, 0, 0, {}, {}, ++clipId});
+    if (clipboardEnabled) enqueue({Action::Pull});
 }
 void Session::copyFromMac() {
-    if (clipboardEnabled) enqueue({Action::Copy, 0, 0, {}, {}, ++clipId});
+    if (clipboardEnabled) enqueue({Action::Copy});
 }
 void Session::pushClipboard(std::string text) {
-    if (clipboardEnabled) enqueue({Action::Push, 0, 0, {}, std::move(text), ++clipId});
+    if (clipboardEnabled) enqueue({Action::Push, 0, 0, {}, std::move(text)});
 }
 
-void Session::image(std::string png) { enqueue({Action::Image, 0, 0, {}, std::move(png), ++clipId}); }
-void Session::macFilePath() { enqueue({Action::Path, 0, 0, {}, {}, ++clipId}); }
+void Session::image(std::string png) { enqueue({Action::Image, 0, 0, {}, std::move(png)}); }
+void Session::macFilePath() { enqueue({Action::Path}); }
 void Session::downloadFile(std::string path, std::wstring destination, std::shared_ptr<ClipboardFiles> cache) {
-    enqueue({Action::Download, 0, 0, {}, std::move(path), ++clipId, std::move(destination), std::move(cache)});
+    enqueue({Action::Download, 0, 0, {}, std::move(path), 0, std::move(destination), std::move(cache)});
 }
 void Session::uploadFile(std::wstring source, std::string directory, std::shared_ptr<const UploadPlan> plan) {
-    enqueue({Action::Upload, 0, 0, {}, std::move(directory), ++clipId, std::move(source), {}, std::move(plan)});
+    enqueue({Action::Upload, 0, 0, {}, std::move(directory), 0, std::move(source), {}, std::move(plan)});
 }
 
 FileProgress Session::fileProgress() {
@@ -737,6 +884,27 @@ std::optional<ClipResult> Session::takeClipboard() {
     return result;
 }
 
+void Session::enter(Phase phase) {
+    {
+        std::lock_guard lock(queueMutex);
+        timing.phase = phase;
+        timing.started[size_t(phase)] = GetTickCount64();
+    }
+    notify();
+}
+
+void Session::framePublished() {
+    if (!updates) enter(Phase::Desktop);
+    ++updates;
+}
+
+ConnectionProgress Session::connectionProgress() {
+    std::lock_guard lock(queueMutex);
+    auto snapshot = timing;
+    if (!snapshot.until) snapshot.until = GetTickCount64();
+    return snapshot;
+}
+
 void Session::run() {
     try {
         communicate();
@@ -748,18 +916,23 @@ void Session::run() {
     }
     if (stopping) reason = Failure::None;
     wipe(config.password);
+    {
+        std::lock_guard lock(queueMutex);
+        timing.until = GetTickCount64();
+    }
     finished = true;
     notify();
 }
 
 void Session::communicate() {
     Transport network;
-    network.open(config.endpoint, wake);
+    network.open(config.endpoint, wake, [&] { enter(Phase::Connecting); });
     Connection connection(*this, network);
 
     auto deadline = GetTickCount64() + 20000;
     std::vector<Command> batch;
     while (!stopping) {
+        connection.checkLink();
         if (connection.ready()) {
             connection.pollMedia();
             {

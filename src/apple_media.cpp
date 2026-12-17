@@ -208,7 +208,7 @@ struct Media::Impl {
             first = true;
             owner.encoding = p.type;
             owner.mediaActive = true;
-            ++owner.updates;
+            owner.framePublished();
         });
         return wake;
     }

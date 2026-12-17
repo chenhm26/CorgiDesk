@@ -61,8 +61,9 @@ void Window::configureClipboard() {
         }
         return false;
     };
+    auto before = interruptions;
     auto status = options.show(hwnd);
-    if (!viewing || !session) return;
+    if (!viewing || !session || inputPaused() || before != interruptions) return;
     if (status == -1) return clipNotice(tr(L"无法打开剪贴板设置", L"Cannot open clipboard settings"));
     if (status != IDOK || !clip.available) return;
     clip = settings;
@@ -170,7 +171,7 @@ void Window::requestFinderPath(FinderRequest request, std::vector<std::string> n
 }
 
 void Window::finishTransfer(ClipResult result) {
-    if (!transferDeadline || readOnly || !clip.enabled || session->done()) return;
+    if (!transferDeadline || readOnly || !clip.enabled || inputPaused()) return;
     transferDeadline = 0;
     if (richTransfer) return nativeResult(std::move(result));
     if (finderRequest != FinderRequest::None) return finishFinderRequest(std::move(result));

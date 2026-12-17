@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include "keyboard.hpp"
+#include <imm.h>
 
 namespace fit {
 
@@ -173,6 +174,7 @@ bool Window::drawMenu(const DRAWITEMSTRUCT& item) const {
 }
 
 int Window::trackMenu(HMENU menu, Id anchor) {
+    auto before = interruptions;
     POINT at{};
     for (const auto& button : buttons) {
         if (button.id == anchor) {
@@ -190,7 +192,7 @@ int Window::trackMenu(HMENU menu, Id anchor) {
     DestroyMenu(menu);
     if (brush) DeleteObject(brush);
     if (anchor == Motion || anchor == Theme) return IsWindow(hwnd) ? choice : 0;
-    return session && viewing ? choice : 0;
+    return session && viewing && !inputPaused() && interruptions == before ? choice : 0;
 }
 
 void Window::pictureMenu() {
@@ -212,6 +214,10 @@ void Window::pictureMenu() {
     constexpr int edges[]{-1, 0, 1280, 960, 800};
     if (p.canScale) {
         separator();
+        item(6, tr(L"省流量 · 仅本次连接", L"Low bandwidth for this session"),
+             p.profile == Profile::Bandwidth && p.limit < 0 && !p.lossless);
+        item(7, tr(L"恢复原始清晰度", L"Restore native clarity"));
+        separator();
         item(10, tr(L"按连接模式自动调整", L"Automatic (profile)"), p.limit < 0);
         item(11, tr(L"原始分辨率", L"Native resolution"), !p.limit);
         for (int i = 2; i < 5; ++i) {
@@ -231,6 +237,8 @@ void Window::pictureMenu() {
         }
     }
     separator();
+    if (!highPerformance) item(8, tr(L"Windows 输入法（试用）", L"Windows IME (preview)"), windowsIme);
+    if (!readOnly) item(9, tr(L"表情与符号", L"Emoji and Symbols"));
     item(3, tr(L"刷新画面", L"Refresh"));
     item(5, tr(L"连接提示音", L"Connection chimes"), chimes);
     int choice = trackMenu(menu, PictureMenu);
@@ -238,6 +246,20 @@ void Window::pictureMenu() {
     if (choice == 3) session->refresh();
     if (choice == 4) session->muted = !session->muted;
     if (choice == 5) toggleChimes();
+    if (choice == 9 && !readOnly) session->openCharacterViewer();
+    if (choice == 8) {
+        windowsIme = !windowsIme;
+        SetFocus(hwnd);
+        if (windowsIme)
+            clipNotice(tr(L"Windows 输入法试用中。如有漏字，请在 Mac 菜单切回。",
+                          L"Windows IME preview. If text is missing, switch back in the Mac menu."));
+        else clipNotice(tr(L"已切回 Mac 输入法", L"Using the Mac keyboard again."));
+    }
+    if (choice == 6 || choice == 7) {
+        session->lowBandwidth(choice == 6);
+        clipNotice(choice == 6 ? tr(L"已请求省流量模式，小字可能变模糊", L"Low bandwidth requested. Text may look softer.") :
+                                 tr(L"已请求原始分辨率", L"Native resolution requested."));
+    }
     if (choice >= 10 && choice < 15) session->limitPicture(edges[choice - 10]);
     if (choice == 20) session->selectScreen(0);
     if (choice >= 21 && size_t(choice - 21) < p.screens.size())
@@ -245,6 +267,7 @@ void Window::pictureMenu() {
 }
 
 const wchar_t* Window::transferRestriction() const {
+    if (inputPaused()) return tr(L"连接不稳定，传输已暂停", L"Connection unstable. Transfers paused.");
     if (!session->encrypted) return tr(L"传图片和文件需要加密连接", L"Images and files require encryption");
     if (readOnly) return tr(L"关闭只读模式后可传输", L"Turn off view only to transfer");
     if (!clip.available) return tr(L"此 Mac 未提供原生剪贴板", L"Mac clipboard unavailable");
@@ -282,6 +305,7 @@ void Window::action(Id id) {
         setAppearance(id, ui.dark ? 1 : 2);
         return;
     }
+    if (id == Details) return showDiagnostics();
     if (!viewing) {
         if (session && id != Connect) return;
         error.clear();
@@ -300,12 +324,19 @@ void Window::action(Id id) {
         case RememberAddress: case RememberAccount: toggleRemember(id); break;
         case About: case Privacy: showNotice(id == About); break;
         case Guide: showGuide(); break;
+        case ReviewTarget: reviewTarget(false); break;
         case Reveal: showPassword(!reveal); break;
         case Balanced: profile = Profile::Balanced; break;
         case HighPerformance:
             playIcon(Status);
             slideSwitch(0, highPerformance);
             highPerformance = !highPerformance;
+            break;
+        case Standard:
+            highPerformance = false;
+            resume.reset();
+            clearPassword();
+            SetFocus(password);
             break;
         case Bandwidth: profile = Profile::Bandwidth; break;
         case Local: profile = Profile::Local; break;
@@ -319,6 +350,8 @@ void Window::action(Id id) {
         default: return;
         }
     } else {
+        if (inputPaused() && id != Disconnect && id != CancelFiles && id != Full &&
+            id != Fit && id != Original && id != Smaller && id != Bigger) return;
         switch (id) {
         case ViewOnly: toggleReadOnly(); break;
         case Full: setFullscreen(!fullscreen); break;
@@ -344,7 +377,54 @@ void Window::action(Id id) {
     redraw();
 }
 
+void Window::positionIme() {
+    if (width <= 0 || height <= top()) return;
+    auto context = ImmGetContext(hwnd);
+    if (!context) return;
+    auto anchor = view.inputAnchor(inputClick);
+    // Reserve room for a horizontal Pinyin list. Windows makes the final
+    // placement decision for other IMEs and small windows.
+    const int line = px(22);
+    const int listHeight = px(110);
+    const int x = std::clamp(anchor.x, 0, std::max(0, width - px(600)));
+    int y = anchor.y + top() + px(12);
+    if (y + listHeight > height) y = top() + anchor.y - listHeight;
+    y = std::clamp(y, top(), std::max(top(), height - line));
+    COMPOSITIONFORM composition{CFS_POINT, {x, y}, {}};
+    CANDIDATEFORM candidates{0, CFS_EXCLUDE, {x, y}, {x, y, x + 1, y + line}};
+    ImmSetCompositionWindow(context, &composition);
+    ImmSetCandidateWindow(context, &candidates);
+    ImmReleaseContext(hwnd, context);
+}
+
+void Window::cancelComposition() {
+    highSurrogate = 0;
+    if (!composing) return;
+    composing = false;
+    if (auto context = ImmGetContext(hwnd)) {
+        ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        ImmReleaseContext(hwnd, context);
+    }
+}
+
+void Window::imeCharacter(wchar_t unit) {
+    if (!viewing || !windowsIme || !composing || readOnly || inputPaused() || GetFocus() != hwnd) return;
+    if (IS_HIGH_SURROGATE(unit)) {
+        highSurrogate = unit;
+        return;
+    }
+    if (IS_LOW_SURROGATE(unit)) {
+        if (highSurrogate) {
+            session->character(0x10000 + ((highSurrogate - 0xd800) << 10) + unit - 0xdc00);
+            clipNotice(tr(L"若字符未显示，可用「Mac → 表情与符号」",
+                          L"Missing character? Try Mac → Emoji and Symbols."));
+        }
+    } else session->character(unit);
+    highSurrogate = 0;
+}
+
 void Window::resetInput() {
+    cancelComposition();
     showTip = false;
     leftCtrlDown = pasteOnSuccess = copyAfterKey = allowFinderKey = false;
     pressed = Empty;
@@ -356,6 +436,8 @@ void Window::resetInput() {
 }
 
 void Window::pointer(UINT msg, Point p) {
+    if (composing && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN))
+        cancelComposition();
     if (msg != WM_MOUSEMOVE) pasteOnSuccess = allowFinderKey = false;
     if (panning) {
         if (msg == WM_MOUSEMOVE) {
@@ -396,7 +478,7 @@ void Window::pointer(UINT msg, Point p) {
         }
         return;
     }
-    if (!viewing) return;
+    if (!viewing || inputPaused()) return;
 
     Point local{p.x, p.y - top()};
     auto point = view.remote(local.x, local.y, mask != 0);
@@ -414,7 +496,10 @@ void Window::pointer(UINT msg, Point p) {
     if (readOnly) return;
     int next = mask;
     switch (msg) {
-    case WM_LBUTTONDOWN: next |= 1; break;
+    case WM_LBUTTONDOWN:
+        inputClick = point;
+        next |= 1;
+        break;
     case WM_LBUTTONUP: next &= ~1; break;
     case WM_MBUTTONDOWN: next |= 2; break;
     case WM_MBUTTONUP: next &= ~2; break;
@@ -444,6 +529,7 @@ void Window::pointer(UINT msg, Point p) {
 }
 
 void Window::wheel(UINT msg, Point p, WPARAM flags) {
+    if (inputPaused()) return;
     pasteOnSuccess = false;
     auto target = hit(p);
     if (p.y < top() || panning || target == FilePanel || target == CancelFiles ||
@@ -553,9 +639,13 @@ bool Window::keyboard(MSG& msg) {
     if (key == VK_F4 && (msg.lParam & (1 << 29))) return false;
     if (key >= VK_F8 && key <= VK_F11) {
         static constexpr Id actions[]{Fit, Original, ViewOnly, Full};
-        if (down && !repeat) action(actions[key - VK_F8]);
+        // Pinyin can swallow F10 down but still deliver its release. A normal
+        // down cancels composition, so the release can only enter view-only.
+        bool stopControl = !down && key == VK_F10 && composing && !readOnly && GetFocus() == hwnd;
+        if ((down && !repeat) || stopControl) action(actions[key - VK_F8]);
         return true;
     }
+    if (windowsIme && (composing || key == VK_PROCESSKEY)) return true;
     if (key == VK_ESCAPE && choosingFolder) {
         if (down && !repeat) chooseFolder(false);
         return true;
@@ -564,12 +654,13 @@ bool Window::keyboard(MSG& msg) {
         if (down) setFullscreen(false);
         return true;
     }
+    if (inputPaused()) return true;
     if (clipboardKey(key, down, repeat)) return true;
     if (readOnly) return true;
     if (key == VK_CONTROL && !(msg.lParam & (1 << 24))) leftCtrlDown = down;
-    auto symbol = down ? keysym(key, msg.lParam, macKeys) : 0;
+    auto symbol = down ? keysym(key, msg.lParam, macKeys, leftCtrlDown) : 0;
     int id = int(key) | (int((msg.lParam >> 16) & 0x1ff) << 8);
-    if (!down || symbol) session->key(id, symbol, down);
+    if (!down || symbol) session->key(id, symbol, down, repeat);
     return true;
 }
 

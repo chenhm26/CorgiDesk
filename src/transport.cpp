@@ -49,8 +49,9 @@ static Addresses resolve(const Endpoint& endpoint, HANDLE cancel) {
     return addresses;
 }
 
-void Transport::open(const Endpoint& endpoint, HANDLE cancel) {
+void Transport::open(const Endpoint& endpoint, HANDLE cancel, const std::function<void()>& resolved) {
     auto addresses = resolve(endpoint, cancel);
+    resolved();
     ULONGLONG deadline = GetTickCount64() + 12000;
     for (auto addr = addresses.get(); addr && GetTickCount64() < deadline; addr = addr->ai_next) {
         if (WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) throw Failure::None;

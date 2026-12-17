@@ -26,6 +26,8 @@ Layout layoutFor(Dialog::Kind kind) {
     case Dialog::Legacy:    return {23, 576, 338, L'\uE81C', IDCANCEL};
     case Dialog::Clear:     return {24, 480, 234, L'\uE74D', IDNO};
     case Dialog::Guide:     return {25, 646, 510, L'\uE736', IDOK};
+    case Dialog::Target:    return {26, 598, 432, L'\uE7F4', IDCANCEL};
+    case Dialog::Diagnostics: return {26, 598, 580, L'\uE9D9', IDOK};
     }
     throw std::invalid_argument("Unknown dialog");
 }
@@ -95,6 +97,17 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
     }
 
     switch (spec.kind) {
+    case Dialog::Target:
+    case Dialog::Diagnostics:
+        place(401, 28, 86, w - 56, 44, emphasis);
+        place(402, 42, 150, w - 84, h - 311, body);
+        ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, FALSE);
+        if (SendDlgItemMessageW(dialog, 402, EM_GETLINECOUNT, 0, 0) * px(21) > px(h - 311))
+            ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, TRUE);
+        place(405, 28, h - 136, w - 56, 50, body);
+        ShowWindow(GetDlgItem(dialog, spec.kind == Dialog::Target ? 701 : IDCANCEL), SW_HIDE);
+        place(spec.kind == Dialog::Target ? IDCANCEL : 701, w - 298, h - 55, 150, 38, body);
+        break;
     case Dialog::Guide:
         place(601, 28, 91, w - 56, 68, body);
         break;
@@ -174,6 +187,11 @@ void Frame::paint(HWND dialog, HDC dc) const {
     if (!spec.footer.empty()) c.label(spec.footer, box(28, h - 72, w - 180, 72), 13, ui.muted);
     if (spec.kind == Dialog::Clipboard) c.line(28, 177, w - 28, 177, ui.separator);
     if (spec.kind == Dialog::Guide) spec.drawGuide(c, ui);
+    if (spec.kind == Dialog::Diagnostics || spec.kind == Dialog::Target) {
+        auto panel = box(28, 138, w - 56, h - 287);
+        c.fill(panel, ui.panel, 8);
+        c.outline(panel, GetFocus() == GetDlgItem(dialog, 402) ? ui.accent : ui.border, 8);
+    }
     if (spec.kind == Dialog::Send || spec.kind == Dialog::Receive) {
         auto list = box(28, 120, w - 56, spec.kind == Dialog::Send ? 104 : 112);
         bool active = GetFocus() == GetDlgItem(dialog, 402);

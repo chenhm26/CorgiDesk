@@ -1,0 +1,122 @@
+"""Simulate Unicode IME result messages, never a system keyboard or real clipboard."""
+from contextlib import closing
+from pathlib import Path
+from struct import pack, unpack
+import sys
+import tempfile
+import time
+
+from apple_desktop import pushing
+from apple_peer import FRAME
+from loopback import listener, read, secure_desktop
+from ui_smoke import (WM_KEYDOWN, WM_KEYUP, fill, find_viewer, key, menu_items, quiet_environment,
+                      send, user, wait_for, wait_for_desktop)
+from ui_viewer import launch_viewer
+
+
+def exercise(proc, server):
+    window = wait_for(lambda: find_viewer(proc.pid))
+    field = lambda i: user.GetDlgItem(window, i)
+    wait_for(lambda: field(101))
+    time.sleep(0.12)
+    fill(field(101), "127.0.0.1:" + str(server.getsockname()[1]))
+    fill(field(102), "desktop")
+    fill(field(103), "test")
+    send(window, 0x111, 1, 0)
+
+    def compose():
+        send(window, 0x10d, 0, 0)  # WM_IME_STARTCOMPOSITION
+
+    def commit(value):
+        units = value.encode("utf-16le", errors="surrogatepass")
+        for char in unpack("<" + "H" * (len(units) // 2), units):
+            send(window, 0x286, char, 1)  # WM_IME_CHAR
+        send(window, 0x10e, 0, 0)  # WM_IME_ENDCOMPOSITION
+
+    def processed_key(vk, repeat=False):
+        # Exercise the message loop before TranslateMessage. No keyboard injection.
+        flags = (user.MapVirtualKeyW(vk, 0) << 16) | 1
+        assert user.PostMessageW(window, WM_KEYDOWN, 0xe5, flags)  # VK_PROCESSKEY
+        if repeat:
+            assert user.PostMessageW(window, WM_KEYDOWN, 0xe5, flags | (1 << 30))
+        assert user.PostMessageW(window, WM_KEYUP, vk, flags | (3 << 30))
+
+    def expect_key(symbol):
+        expected = b"".join(pack(">BBxxI", 4, down, symbol) for down in (1, 0))
+        actual = read(peer, 16)
+        assert expected == actual, (expected.hex(), actual.hex())
+
+    with closing(server.accept()[0]) as sock:
+        peer = secure_desktop(sock, "mac", 16, 16, commands={9, 10, 31, 33, 34}, clipboard=True)
+        peer.send_record(FRAME)
+        assert read(peer, 16) == pushing(16, 16)
+        wait_for_desktop(window)
+        time.sleep(0.15)
+        compose()
+        commit("默认不用")
+        menu_items(window, "mac", select=8)
+        compose()
+        for choice in (0x20, 0x31, 0x0d):
+            key(window, choice)
+        commit("")  # Candidate canceled
+        compose()
+        send(window, 8, 0, 0)  # WM_KILLFOCUS
+        commit("过期")
+        compose()
+        key(window, 0x79)  # View only cancels pending input
+        commit("禁止")
+        assert 9 not in menu_items(window, "mac"), "View only must not offer remote shortcuts"
+        key(window, 0x79)
+        assert read(peer, 8) == bytes.fromhex("0a0000000a000001")
+        compose()
+        processed_key(0x79, repeat=True)  # Pinyin already consumed F10.
+        assert read(peer, 4) == bytes.fromhex("0a000000")
+        commit("禁止")
+        key(window, 0x79)
+        assert read(peer, 4) == bytes.fromhex("0a000001")
+        # Microsoft Pinyin leaves only WM_SYSKEYUP during composition.
+        compose()
+        send(window, 0x105, 0x79, 0xc0440001)
+        commit("禁止")
+        send(window, 0x105, 0x79, 0xc0440001)  # Cannot turn control back on.
+        key(window, 0x79)
+        assert read(peer, 8) == bytes.fromhex("0a0000000a000001")
+        compose()
+        commit("\ud83d")
+        compose()
+        commit("\ude42\r\n")
+        sample = "十二月报表 2026，Hello!🙂"
+        compose()
+        commit(sample)
+        key(window, 0x25)
+        for code in [ord(char) for char in sample] + [0xff51]:
+            symbol = code if code <= 255 or code == 0xff51 else 0x01000000 | code
+            expect_key(symbol)
+        # Only an explicit menu selection opens the Mac character viewer.
+        menu_items(window, "mac", select=9)
+        for symbol, down in ((0xffe3, 1), (0xffeb, 1), (32, 1), (32, 0), (0xffeb, 0), (0xffe3, 0)):
+            assert read(peer, 8) == pack(">BBxxI", 4, down, symbol)
+        menu_items(window, "mac", select=8)
+        processed_key(ord("A"))
+        processed_key(ord("7"))
+        expect_key(ord("a"))
+        expect_key(ord("7"))
+        assert not user.GetPropW(window, "CorgiDeskTestCopied")
+        assert not user.GetPropW(window, "CorgiDeskTestFocusChecked")
+        assert not (user.GetWindowLongW(window, -20) & 0x10)
+    wait_for(lambda: user.IsWindowVisible(field(101)))
+    send(window, 0x10, 0, 0)
+    assert proc.wait(timeout=5) == 0
+
+
+if __name__ == "__main__":
+    if Path(sys.argv[1]).name.lower() != "clipboard_fixture.exe":
+        raise RuntimeError("This test requires the memory clipboard fixture")
+    with closing(listener()) as server, tempfile.TemporaryDirectory() as folder:
+        proc = launch_viewer(sys.argv[1], quiet_environment(folder), activate=True)
+        try:
+            exercise(proc, server)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()

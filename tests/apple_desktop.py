@@ -75,7 +75,9 @@ def control(conn):
     conn.sendall(layout(1280, 720, 2 / 3))
     assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 1280, 720)
     assert read(conn, 16) == pushing(1280, 720)
-    conn.sendall(update(rect(0, 0, 0, 0, 1011, counted(b"\x02" + bytes([1]) * 128)),
+    keyboard = b"com.apple.keylayout.UnicodeHexInput"
+    conn.sendall(update(rect(0, 0, 0, 0, 1109, pack(">H", len(keyboard)) + keyboard),
+                        rect(0, 0, 0, 0, 1011, counted(b"\x02" + bytes([1]) * 128)),
                         rect(0, 0, 8, 8, 1011, counted(adaptive("0000"))),
                         rect(8, 0, 8, 8, 1011, counted(adaptive("0000"))))[:-6])
     # Hold the final bytes back until the viewer has sent input.
@@ -86,6 +88,12 @@ def control(conn):
         assert unpack(">iii", event[26:38]) == (dx, dy, 0)
         assert unpack(">IHH", event[50:]) == (2, 960, 540)
     assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 0xffe7) for down in (1, 0))
+    # When the Mac explicitly reports Unicode Hex Input, keep Option down
+    # across both UTF-16 units. Never send a surrogate as a standalone keysym.
+    assert read(conn, 8) == pack(">BBxxI", 4, 1, 0xffe7)
+    for digit in b"d83dde42":
+        assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, digit) for down in (1, 0))
+    assert read(conn, 8) == pack(">BBxxI", 4, 0, 0xffe7)
     assert read(conn, 4) == bytes.fromhex("0a000000")
     assert read(conn, 4) == bytes.fromhex("0a000001")
     assert read(conn, 16) == pushing(1280, 720, 0xffffffff)
@@ -96,7 +104,66 @@ def control(conn):
         pass
 
 
+def check_link(sock, mode):
+    if mode == "recover":
+        conn = Records(sock)
+        assert handshake(sock, "mac", 16, 8, commands={9, 18, 31, 33, 34}, channel=conn)
+        assert setup(conn, mode)
+    else:
+        conn = desktop(sock, mode, {9, 33})
+    sock.settimeout(9)
+    image = rect(0, 0, 16, 8, 0, bytes(512))
+    conn.send_record(update(image))
+    assert read(conn, 16) == pushing(16, 8)
+    if mode == "idle":
+        assert read(conn, 16) == pushing(16, 8, 0xffffffff)
+    else:
+        assert read(conn, 14) == pack(">BBxxIBBHH", 4, 1, 97, 5, 1, 4, 3)
+    if mode == "recover":
+        # Hold the only upload receipt until after the interruption.
+        transaction = None
+        for command in (2, 100, 101, 102, 104):
+            kind, length, version, code, tx = unpack(">HIHHI", read(conn, 14))
+            assert (kind, version, code) == (0x2200, 1, command)
+            if transaction is None:
+                transaction = tx
+            assert tx == transaction
+            body = read(conn, length - 8)
+            if command == 102:
+                assert body == counted(b"sent once")
+
+    # A static desktop does not send incremental updates. Only the tiny,
+    # non-incremental picture request should be sent, even when minimized.
+    assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 1, 1)
+    probe = time.monotonic()
+    corner = update(rect(0, 0, 1, 1, 0, bytes(4)))
+    if mode == "link_timeout":
+        sock.settimeout(18)
+        assert not conn.recv(1)
+        assert 14.7 < time.monotonic() - probe < 17
+        return
+    if mode == "idle":
+        conn.send_record(corner)
+        assert read(conn, 10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
+        assert read(conn, 16) == pushing(16, 8)
+    else:
+        time.sleep(5)
+        # A receipt and a whole old image in one record predate the refresh request.
+        receipt = b"\x22\0" + counted(pack(">HHIH", 1, 200, transaction, 0))
+        conn.send_record(receipt + corner + update(image))
+        assert read(conn, 14) == pack(">BBxxIBBHH", 4, 0, 97, 5, 0, 4, 3)
+        assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 8)
+        conn.send_record(corner * 2)
+        time.sleep(0.3)
+        conn.send_record(update(rect(8, 0, 8, 8, 0, b"\x12" * 256)))
+        time.sleep(0.2)
+        conn.send_record(update(rect(0, 0, 8, 8, 0, b"\x34" * 256)))
+    assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 98) for down in (1, 0))
+
+
 def exercise(conn, mode, folder):
+    if mode in ("idle", "recover", "link_timeout"):
+        return check_link(conn, mode)
     if mode.startswith("startup"):
         conn = desktop(conn, mode, {9, 33})
         conn.sendall(layout(16, 8, 1))
@@ -148,6 +215,11 @@ def exercise(conn, mode, folder):
         for quality in ("full", "adaptive"):
             encodings(conn, quality)
             assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 800, 450)
+        # Switch in-session, then restore clarity without reconnecting.
+        assert read(conn, 10) == pack(">Bxd", 8, 2 / 3)
+        assert read(conn, 16) == pushing(800, 450)
+        assert read(conn, 10) == pack(">Bxd", 8, 1.0)
+        assert read(conn, 16) == pushing(800, 450)
         assert read(conn, 10) == pack(">Bxd", 8, 1.0)
         assert read(conn, 8) == pack(">BBxxI", 13, 1, 0)
         show(0xffffffff, 3840, 1080, 1)
@@ -232,8 +304,10 @@ def exercise(conn, mode, folder):
 
 if __name__ == "__main__":
     with closing(listener()) as server, TemporaryDirectory() as folder:
+        if sys.argv[2] == "recover":
+            (Path(folder) / "proof.txt").write_bytes(b"sent once")
         proc = subprocess.Popen([str(Path(sys.argv[1]).resolve()), str(server.getsockname()[1]), sys.argv[2]],
-                                cwd=folder if sys.argv[2] == "transfer" else None)
+                                cwd=folder if sys.argv[2] in ("transfer", "recover") else None)
         try:
             with closing(server.accept()[0]) as peer:
                 exercise(peer, sys.argv[2], folder)

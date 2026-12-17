@@ -6,6 +6,7 @@
 #include "frames.hpp"
 #include "viewport.hpp"
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -15,7 +16,21 @@ namespace fit {
 
 enum class Profile { Balanced, Bandwidth, Local };
 enum class Failure { None, Dns, Connect, Timeout, Auth, Method, Size, Protocol, Closed,
-                     AppleRequired, AppleSession, EncryptionRequired, Media };
+                     AppleRequired, AppleSession, EncryptionRequired, Media, RemoteEnded };
+
+enum class Phase { Resolving, Connecting, Account, Securing, Waiting, Desktop };
+
+struct ConnectionProgress {
+    Phase phase = Phase::Resolving;
+    std::array<uint64_t, size_t(Phase::Desktop) + 1> started{};
+    uint64_t until{};
+
+    uint64_t elapsed(Phase step) const {
+        if (step > phase || size_t(step) >= started.size()) return 0;
+        auto end = step == phase || step == Phase::Desktop ? until : started[size_t(step) + 1];
+        return end - started[size_t(step)];
+    }
+};
 
 struct Options {
     Endpoint endpoint;
@@ -37,6 +52,7 @@ struct Picture {
     std::vector<Screen> screens;
     uint32_t selected{}; // 0 = combined
     int limit = -1; // profile default, 0 = native, positive = longest edge
+    Profile profile = Profile::Balanced;
     bool available{}, canSelect{}, canScale{}, lossless{};
 };
 
@@ -54,13 +70,16 @@ public:
     void scroll(Point position, int dx, int dy);
     void viewOnly(bool enabled);
     void suspend(bool paused);
-    void key(int id, uint32_t symbol, bool down);
+    void key(int id, uint32_t symbol, bool down, bool repeat = false);
+    void character(uint32_t codepoint);
+    void openCharacterViewer();
     void release();
     void refresh();
     Picture picture();
     void selectScreen(uint32_t id);
     void limitPicture(int edge);
     void fullQuality(bool enabled);
+    void lowBandwidth(bool enabled);
     void setClipboardEnabled(bool enabled);
     void pullClipboard();
     void copyFromMac();
@@ -75,6 +94,8 @@ public:
     std::optional<ClipResult> takeClipboard();
     void stop();
     std::unique_ptr<CursorImage> takeCursor();
+    ConnectionProgress connectionProgress();
+    void framePublished();
 
     bool done() const { return finished.load(); }
     Failure failure() const { return done() ? reason : Failure::None; }
@@ -82,6 +103,8 @@ public:
 
     Frames frames;
     std::atomic<uint64_t> updates{}, bytes{};
+    std::atomic<bool> interrupted{};
+    std::atomic<unsigned> interruptions{};
     std::atomic<int> encoding{-1};
     std::atomic<bool> appleClipboard{}, appleFiles{}, encrypted{}, preciseScroll{};
     std::atomic<bool> mediaActive{}, muted{}, soundError{};
@@ -89,10 +112,14 @@ public:
 
 private:
     class Connection;
-    enum class Action { Move, Pointer, KeyDown, KeyUp, Release, Refresh, ClipOff, Pull, Copy, Push,
-                        Scroll, Mode, Suspend, SelectScreen, Limit, Quality, Image, Path, Upload, Download };
+    enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character, CharacterViewer,
+                        Release, Refresh, ClipOff, Pull, Copy, Push,
+                        Scroll, Mode, Suspend, SelectScreen, Limit, Quality, Bandwidth, Image, Path, Upload, Download };
     struct Command {
         Action action;
+        bool allowedDuringPause() const {
+            return action == Action::ClipOff || action == Action::Mode || action == Action::Suspend;
+        }
         int code{};
         uint32_t symbol{};
         Point position{};
@@ -103,6 +130,7 @@ private:
         std::shared_ptr<const UploadPlan> plan{};
     };
     void enqueue(Command command);
+    void enter(Phase phase);
     void run();
     void communicate();
 
@@ -116,6 +144,7 @@ private:
     std::atomic<uint32_t> clipId{};
     std::optional<ClipResult> clipboard;
     FileProgress progress;
+    ConnectionProgress timing;
     void* wake{};
     std::atomic<bool> stopping{}, finished{};
     Failure reason = Failure::None;

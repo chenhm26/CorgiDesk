@@ -65,6 +65,8 @@ void Window::drawHome() {
     auto security = tr(L"仅允许加密会话。无法验证 Mac 身份，请使用可信内网或 VPN。",
                       L"Encryption required. Mac identity unverified. Use a trusted LAN or VPN.");
     auto message = security;
+    std::wstring progress;
+    auto phase = busy ? session->connectionProgress().phase : Phase::Resolving;
     Color status = ui.muted;
     wchar_t symbol = L'\uEA18';
     if (historyOpen) {
@@ -79,7 +81,8 @@ void Window::drawHome() {
     } else if (busy) {
         status = ui.accent;
         symbol = L'\uE895';
-        message = tr(L"正在连接到 Mac…", L"Connecting to Mac…");
+        progress = std::to_wstring(std::min(5, int(phase) + 1)) + L" / 5    " + phaseName(phase) + L"…";
+        message = progress.c_str();
     } else if (highPerformance) {
         status = ui.warning;
         symbol = L'\uE7BA';
@@ -97,7 +100,26 @@ void Window::drawHome() {
             c.dot(left + 2 + 8 * i, 515 - 4 * lift, 2.4f, blend(ui.track, ui.accent, lift));
         }
     } else c.symbol(status == ui.danger ? L'\uE783' : symbol, box(left, 474, 20, 80), 17, status, iconAmount(Status));
-    if (highPerformance && !busy && !historyOpen && error.empty()) {
+    const bool failed = !busy && !historyOpen && lastReport && !error.empty() && invalidField == Empty;
+    if (busy) {
+        c.label(message, box(62, 487, 514, 26), 14, status, true);
+        for (int i = 0; i < 5; ++i)
+            c.fill(box(62 + i * 64, 524, 58, 4), i <= int(phase) ? ui.accent : ui.track, 2);
+    } else if (failed) {
+        c.label(message, box(62, 484, 524, 25), 13, status);
+        auto link = [&](Id id, float x, float w, const wchar_t* title) {
+            auto bounds = box(x, 512, w, 30);
+            if (hover == id || pressed == id) c.fill(bounds, ui.wash, 6);
+            c.center(title, bounds, 13, ui.accent, true);
+            homeButton(id, bounds);
+        };
+        link(Details, 54, 144, tr(L"查看连接详情", L"Connection details"));
+        if (highPerformance && lastReport->failure == Failure::Media)
+            link(Standard, 208, 168, tr(L"切换为标准模式", L"Use standard mode"));
+        else if (unfinishedTransfer)
+            c.label(tr(L"传输中断，请核对已保存的项目", L"Transfer interrupted. Check saved items."),
+                    box(210, 512, 365, 30), 13, ui.warning);
+    } else if (highPerformance && !historyOpen && error.empty()) {
         c.label(message, box(62, 490, 526, 23), 13, status);
         c.label(security, box(62, 513, 526, 23), 13, ui.muted);
     } else c.label(message, box(62, 474, 526, 80), 13, status);
@@ -111,7 +133,8 @@ void Window::drawHome() {
                  primary, 15, ui.ink, true);
     } else {
         c.fill(primary, pressed == Connect ? 0x1646B6 : hover == Connect ? ui.primaryHot : ui.primary, 9);
-        auto title = highPerformance ? tr(L"连接虚拟显示器", L"Connect virtual display")
+        auto title = resume ? tr(L"重新连接", L"Reconnect") :
+                     highPerformance ? tr(L"连接虚拟显示器", L"Connect virtual display")
                                      : tr(L"连接到 Mac", L"Connect to Mac");
         c.center(title, box(600, 491, 180, 46), 15, white, true);
         float arrow = 700 + c.textWidth(title, 15, true) / 2;
@@ -145,8 +168,14 @@ void Window::drawLogin() {
         c.symbol(glyph, box(left + 12, y, 20, fieldHeight), 16, emphasized ? stroke : ui.muted, iconAmount(id, active));
         homeButton(id, bounds, 8);
     };
+    auto target = box(176, fieldTop - 30, 112, 26);
+    if (hover == ReviewTarget) c.fill(target, ui.wash, 6);
+    c.center(tr(L"核对目标", L"Check target"), target, 12, ui.accent, true);
+    homeButton(ReviewTarget, target);
     field(Address, address, 0, L'\uE7F4', tr(L"Mac 地址", L"Mac address"));
-    c.label(tr(L"默认端口 5900", L"Default port 5900"), box(220, fieldTop - 28, 182, 22), 12, ui.muted,
+    auto port = targetPort ? tr(L"端口 ", L"Port ") + std::to_wstring(targetPort)
+                              : tr(L"默认端口 5900", L"Default port 5900");
+    c.label(port, box(288, fieldTop - 28, 114, 22), 12, ui.muted,
             false, DWRITE_TEXT_ALIGNMENT_TRAILING);
     field(Username, username, 1, L'\uE77B', tr(L"用户名", L"Username"));
     field(Password, password, 2, L'\uE72E', tr(L"密码", L"Password"));
@@ -228,6 +257,9 @@ void Window::drawPreferences() {
         c.label(tr(L"只读时暂停", L"Paused in view only"), box(621, 370, 137, 42), 12, ui.muted,
                 false, DWRITE_TEXT_ALIGNMENT_TRAILING);
     option(ViewOnly, 3, L'\uE890', tr(L"只读模式", L"View only"), readOnly);
+    if (readOnly)
+        c.label(tr(L"键鼠和传输已停用", L"No input or transfers"), box(600, 412, 158, 42), 12, ui.muted,
+                false, DWRITE_TEXT_ALIGNMENT_TRAILING);
 }
 
 void Window::drawHistory() {

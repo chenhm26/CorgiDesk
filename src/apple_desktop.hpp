@@ -25,7 +25,7 @@ public:
     Point size{}, layoutSize{};
     std::vector<uint32_t> pixels;
     double scale = 1.0;
-    bool singleDisplay{};
+    bool singleDisplay{}, unicodeHexInput{};
     Picture picture;
 
 private:

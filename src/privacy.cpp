@@ -62,7 +62,7 @@ std::wstring aboutText(bool chinese) {
                 L"高性能画面使用 Media Foundation，声音使用 WebView2。"
                 L"版权及其他组件见 THIRD_PARTY.md 和 licenses 文件夹。\r\n\r\n"
                 L"源码与反馈\r\n"
-                L"GitHub 公开预览版 · 下载与反馈\r\n"
+                L"本地开发预览版 · GitHub 项目主页\r\n"
                 L"https://github.com/chenhm26/CorgiDesk\r\n"
                 L"下载与验签见 Releases 和 SIGNING.md。一般问题请到 Issues 反馈。\r\n"
                 L"安全问题请按 SECURITY.md 私下报告，勿附密码或真实连接记录。";
@@ -73,7 +73,7 @@ std::wstring aboutText(bool chinese) {
                 L"High Performance uses Media Foundation for video and WebView2 for audio. "
                 L"See THIRD_PARTY.md and the licenses folder for credits and terms.\r\n\r\n"
                 L"Source and feedback\r\n"
-                L"GitHub public preview\r\n"
+                L"Local development preview · GitHub project\r\n"
                 L"https://github.com/chenhm26/CorgiDesk\r\n"
                 L"See Releases and SIGNING.md for downloads and verification. Use Issues for ordinary bugs.\r\n"
                 L"Report security issues privately via SECURITY.md. Omit credentials and connection history.";

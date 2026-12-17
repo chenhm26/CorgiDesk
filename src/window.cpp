@@ -3,6 +3,7 @@
 #include "windows_clip.hpp"
 
 #include <commctrl.h>
+#include <imm.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <bit>
@@ -12,6 +13,18 @@ namespace fit {
 static constexpr DWORD homeStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
                                    WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 static constexpr DWORD viewerStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE;
+
+// An IME can replace even F10 with VK_PROCESSKEY. Recover the key before
+// TranslateMessage, leaving candidate selection to the IME only in preview mode.
+static void recoverViewerKey(MSG& msg, bool windowsIme) {
+    if (msg.wParam != VK_PROCESSKEY) return;
+    if (msg.message != WM_KEYDOWN && msg.message != WM_KEYUP &&
+        msg.message != WM_SYSKEYDOWN && msg.message != WM_SYSKEYUP) return;
+    UINT key = msg.message == WM_KEYDOWN ? ImmGetVirtualKey(msg.hwnd) : 0;
+    if (!key || key == VK_PROCESSKEY)
+        key = MapVirtualKeyW((msg.lParam >> 16) & 0xff, MAPVK_VSC_TO_VK);
+    if (key && (!windowsIme || key == VK_F10)) msg.wParam = key;
+}
 
 static RECT workArea(HWND hwnd) {
     MONITORINFO info{};
@@ -90,7 +103,7 @@ void Window::layoutFields() {
         EnableWindow(edit, !session);
         ShowWindow(edit, viewing ? SW_HIDE : SW_SHOWNA);
     };
-    place(address, 0, formRight - 14, tr(L"主机名或 IP 地址", L"Host name or IP address"));
+    place(address, 0, formRight - 14, tr(L"例如 mac.local 或 192.168.1.8:5901", L"e.g. mac.local or 192.168.1.8:5901"));
     place(username, 1, formRight - 14, tr(L"Mac 短用户名", L"Mac short name"));
     place(password, 2, formRight - 84, tr(L"Mac 登录密码", L"Mac login password"));
     showPassword(reveal);
@@ -125,6 +138,7 @@ void Window::setSize(int w, int h) {
     showDetails = false;
     captionHot = 0;
     if (viewing) view.resize(w, std::max(0, h - top()));
+    if (composing) positionIme();
     redraw();
 }
 
@@ -274,6 +288,41 @@ void Window::historyAction(Id id) {
     redraw();
 }
 
+bool Window::reviewTarget(bool connecting) {
+    auto endpoint = parseEndpoint(getText(address));
+    if (!endpoint) {
+        invalidField = Address;
+        error = tr(L"请先填写有效的 Mac 地址。", L"Enter a valid Mac address first.");
+        SetFocus(address);
+        return false;
+    }
+    auto name = getText(username);
+    auto target = endpoint->host;
+    if (target.find(L':') != std::wstring::npos) target = L"[" + target + L"]";
+    target += L":" + std::to_wstring(endpoint->port);
+    std::wstring text = target + L"\r\n" + (name.empty() ? tr(L"未填用户名", L"No username yet") : name);
+    text += highPerformance ? tr(L"\r\n高性能", L"\r\nHigh Performance") : tr(L"\r\n标准模式", L"\r\nStandard");
+    text += profile == Profile::Bandwidth ? tr(L" · 省流量", L" · Low bandwidth") :
+            profile == Profile::Local ? tr(L" · 局域网", L" · Local network") : tr(L" · 均衡", L" · Balanced");
+    text += readOnly ? tr(L" · 只读", L" · View only") : tr(L" · 可控制", L" · Control");
+    text += readOnly ? tr(L"\r\n暂停剪贴板和文件传输", L"\r\nClipboard and file transfers paused") :
+            shareClipboard ? tr(L"\r\n开启剪贴板和文件传输", L"\r\nClipboard and file transfers on") :
+                             tr(L"\r\n关闭剪贴板和文件传输", L"\r\nClipboard and file transfers off");
+    Dialog panel{Dialog::Target, chinese, tr(L"核对连接目标", L"Check connection target")};
+    panel.initialize = [&](HWND dialog) {
+        SetDlgItemTextW(dialog, 401, tr(L"无法核验 Mac 身份。请核对完整地址、端口和账号。",
+            L"Mac identity is unverified. Check the full address, port and account."));
+        SetDlgItemTextW(dialog, 402, text.c_str());
+        SetDlgItemTextW(dialog, 405, tr(L"请使用可信内网或已验证对端的 VPN。登录后才能协商桌面加密。",
+            L"Use a trusted LAN or verified VPN. Desktop encryption is negotiated after login."));
+        SetDlgItemTextW(dialog, IDCANCEL, tr(L"返回修改", L"Back to edit"));
+        SetDlgItemTextW(dialog, IDOK, connecting ? tr(L"连接", L"Connect") : tr(L"知道了", L"OK"));
+    };
+    auto result = panel.show(hwnd);
+    if (result == -1) error = tr(L"无法打开核对窗口。", L"Could not open target details.");
+    return result == IDOK;
+}
+
 void Window::beginSession() {
     if (historyOpen) return;
     error.clear();
@@ -289,6 +338,11 @@ void Window::beginSession() {
         error = tr(L"请填写 Mac 短用户名，最长 63 字节。", L"Enter the Mac short name (up to 63 bytes).");
         SetFocus(username);
     } else {
+        // Long names are clipped by the single-line fields. Review the entire
+        // destination before reading the password and starting network I/O.
+        if ((canvas.textWidth(host, 15) > formRight - valueLeft - 28 ||
+             canvas.textWidth(getText(username), 15) > formRight - valueLeft - 28) &&
+            !reviewTarget(true)) return redraw();
         auto secret = getText(password);
         auto pass = utf8(secret);
         SecureZeroMemory(secret.data(), secret.size() * sizeof(wchar_t));
@@ -299,6 +353,7 @@ void Window::beginSession() {
             SetFocus(password);
         } else {
             clearPassword();
+            lastReport.reset();
             focus = Empty;
             SetFocus(hwnd);
             try {
@@ -317,6 +372,29 @@ void Window::beginSession() {
     redraw();
 }
 
+bool Window::inputPaused() const {
+    return viewing && (awaitingRefresh || session->interrupted || session->done() ||
+                       interruptions != session->interruptions);
+}
+
+void Window::dismissViewerDialogs() {
+    if (activeMenu) EndMenu();
+    if (auto dialog = GetWindow(hwnd, GW_ENABLEDPOPUP); dialog && dialog != hwnd)
+        PostMessageW(dialog, WM_CLOSE, 0, 0);
+}
+
+void Window::pauseInput() {
+    interruptions = session->interruptions;
+    awaitingRefresh = true;
+    resetInput();
+    dismissViewerDialogs();
+    // An already confirmed file keeps its original transaction and receipt.
+    if (scan || fileQueue.empty()) cancelTransfer();
+    DragAcceptFiles(hwnd, FALSE);
+    notice.clear();
+    redraw();
+}
+
 void Window::checkSession() {
     if (!session) return;
     if (auto cursor = session->takeCursor()) changeCursor(cursor.get());
@@ -324,16 +402,21 @@ void Window::checkSession() {
         disconnect(session->failure());
     } else if (session->updates) {
         if (!viewing) showViewer();
-        if (clip.enabled) {
+        if (interruptions != session->interruptions) pauseInput();
+        if (clip.enabled && !inputPaused()) {
             if (auto result = session->takeClipboard()) finishTransfer(std::move(*result));
         }
         redraw();
-    }
+    } else redraw();
 }
 
 void Window::showViewer() {
+    interruptions = 0;
+    inputClick.reset();
+    awaitingRefresh = false;
     viewing = true;
     startClipboard();
+    restorePicture();
     scale = GetDpiForWindow(hwnd) / 96.f;
     hover = pressed = focus = Empty;
     buttons.clear();
@@ -400,12 +483,29 @@ void Window::setFullscreen(bool enter) {
     setSize(width, height);
 }
 
-const wchar_t* Window::explain(Failure reason) const {
+const wchar_t* Window::phaseName(Phase phase) const {
+    switch (phase) {
+    case Phase::Resolving: return tr(L"查找 Mac", L"Find Mac");
+    case Phase::Connecting: return tr(L"连接屏幕共享", L"Connect to Screen Sharing");
+    case Phase::Account: return tr(L"验证 Mac 账号", L"Verify Mac account");
+    case Phase::Securing: return tr(L"建立加密桌面", L"Set up encrypted desktop");
+    case Phase::Waiting: return tr(L"等待首个画面", L"Wait for first picture");
+    case Phase::Desktop: return tr(L"远程桌面", L"Remote desktop");
+    }
+    return L"";
+}
+
+const wchar_t* Window::explain(Failure reason, Phase phase) const {
+    if (phase == Phase::Securing && reason == Failure::Protocol)
+        return tr(L"无法建立加密桌面，已停止连接。", L"Could not secure the desktop. Connection stopped.");
+    if (phase == Phase::Desktop && reason == Failure::Timeout)
+        return tr(L"连接已断开。15 秒内未能恢复画面，请核对网络后重新登录。",
+                  L"Connection lost. No desktop recovery in 15 s. Check your network and sign in again.");
     switch (reason) {
     case Failure::None: return L"";
     case Failure::Dns: return tr(L"找不到主机，请检查地址或改用 IP。", L"Host not found. Check the name or try the IP address.");
-    case Failure::Connect: return tr(L"连接失败，请检查地址、端口和 Mac 的屏幕共享。", L"Check the address, port and Screen Sharing on your Mac.");
-    case Failure::Auth: return tr(L"验证失败，请检查 Mac 账号和登录密码。", L"Check your Mac account and login password.");
+    case Failure::Connect: return tr(L"连接失败，请检查网络、VPN、端口和 Mac 的屏幕共享。", L"Check your network, VPN, port and Mac Screen Sharing.");
+    case Failure::Auth: return tr(L"验证失败，请核对 Mac 短用户名并重新输入登录密码。", L"Check your Mac short name and re-enter the login password.");
     case Failure::AppleRequired:
         return tr(L"此设备未提供 Mac 原生屏幕共享。", L"This device does not offer native macOS Screen Sharing.");
     case Failure::EncryptionRequired:
@@ -415,7 +515,8 @@ const wchar_t* Window::explain(Failure reason) const {
     case Failure::Size: return tr(L"远端分辨率超出限制，请调低分辨率。", L"Desktop too large. Reduce the remote resolution.");
     case Failure::Media: return tr(L"请检查 Mac、UDP 和 Windows 视频解码支持，或关闭高性能重连。",
                                    L"Check Mac, UDP and Windows video support, or turn off High Performance.");
-    case Failure::Closed: return tr(L"对方已断开连接。", L"Remote computer closed the connection.");
+    case Failure::Closed: return tr(L"连接已断开。", L"Connection lost.");
+    case Failure::RemoteEnded: return tr(L"对方已结束本次共享。", L"The Mac user ended screen sharing.");
     case Failure::AppleSession:
         return tr(L"Mac 无法共享当前桌面，请检查账号的屏幕共享权限。",
                   L"Check this account's Screen Sharing permissions on the Mac.");
@@ -426,6 +527,20 @@ const wchar_t* Window::explain(Failure reason) const {
 }
 
 void Window::disconnect(Failure reason) {
+    if (reason != Failure::None && session) {
+        lastReport = report(reason);
+        if (viewing) {
+            unfinishedTransfer = !fileQueue.empty() && !scan;
+            auto p = session->picture();
+            resume = Resume{profile, p.profile, highPerformance, p.lossless, p.selected, p.limit, view.fit() ? 0 : view.scale()};
+        }
+        if (reason == Failure::RemoteEnded) resume.reset();
+    } else {
+        resume.reset();
+        lastReport.reset();
+        unfinishedTransfer = false;
+    }
+    restoreZoom = 0;
     KillTimer(hwnd, 1);
     DragAcceptFiles(hwnd, FALSE);
     cancelTransfer();
@@ -433,26 +548,32 @@ void Window::disconnect(Failure reason) {
     shareClipboard = false;
     notice.clear();
     if (fullscreen) setFullscreen(false);
-    if (viewing) resetInput();
+    bool wasViewing = viewing;
+    if (viewing) {
+        resetInput();
+        dismissViewerDialogs();
+        viewing = false;
+    }
+    windowsIme = false;
     session.reset();
     changeCursor(nullptr);
     canvas.forgetDesktop();
-    if (viewing) {
+    if (wasViewing) {
         playChime(false);
         if (IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-        viewing = false;
         SetWindowLongPtrW(hwnd, GWL_STYLE, homeStyle | WS_VISIBLE);
         SetWindowTextW(hwnd, L"CorgiDesk");
         positionHome();
     }
     hover = pressed = focus = Empty;
     buttons.clear();
-    error = explain(reason);
+    error = lastReport ? explain(reason, lastReport->progress.phase) : L"";
     playIcon(Brand);
     playIcon(Status);
     tickMotion();
     layoutFields();
-    if (GetForegroundWindow() == hwnd) SetFocus(password);
+    if (GetForegroundWindow() == hwnd)
+        SetFocus(reason == Failure::Dns || reason == Failure::Connect ? address : password);
     redraw();
 }
 
@@ -460,7 +581,14 @@ void Window::paint(HDC print) {
     if (width <= 0 || height <= 0 || IsIconic(hwnd)) return;
     if (print) canvas.preparePrint(print, width, height);
     else canvas.prepare(hwnd, width, height);
+    // A print or a minimized window may already have consumed the dirty regions.
+    // Re-enable control only after a normal paint of the refreshed desktop.
+    bool resuming = viewing && awaitingRefresh && !session->interrupted && interruptions == session->interruptions;
     bool updated = viewing && canvas.upload(session->frames, view);
+    if (viewing && restoreZoom && canvas.desktopSize().x) {
+        view.zoom(restoreZoom, {width / 2, (height - top()) / 2});
+        restoreZoom = 0;
+    }
     canvas.begin(viewing ? ui.letterbox : ui.surface);
     if (viewing) canvas.drawDesktop(view, top());
     buttons.clear();
@@ -469,6 +597,15 @@ void Window::paint(HDC print) {
     if (!viewing) drawHome();
     else if (!fullscreen) drawBar();
     if (!fullscreen) drawCaption();
+    if (viewing && inputPaused()) {
+        auto panel = box((width / scale - 430) / 2, top() / scale + 18, 430, 66);
+        canvas.fill(panel, ui.surface, 10);
+        canvas.outline(panel, ui.warning, 10);
+        canvas.center(tr(L"连接不稳定，操作已暂停", L"Connection unstable. Input paused."),
+                      box(panel.left, panel.top + 7, 430, 26), 15, ui.warning, true);
+        canvas.center(tr(L"等待刷新画面。恢复后请核对刚才的操作。", L"Waiting for a new picture. Check your last action on return."),
+                      box(panel.left, panel.top + 33, 430, 24), 13, ui.muted);
+    }
     if (viewing && !fileQueue.empty()) drawFileMeter();
     else if (viewing && !notice.empty()) {
         float w = std::min(noticeWidth, width / scale - 20.f);
@@ -486,7 +623,15 @@ void Window::paint(HDC print) {
         canvas.reset();
         redraw();
     } else if (FAILED(result)) throw result;
-    else if (updated) ++presented;
+    else {
+        if (updated) ++presented;
+        if (resuming && !session->interrupted && interruptions == session->interruptions && !session->done()) {
+            awaitingRefresh = false;
+            DragAcceptFiles(hwnd, canTransferFiles());
+            clipNotice(tr(L"连接已恢复，请核对刚才的操作", L"Connection restored. Check your last action."));
+            PostMessageW(hwnd, sessionEvent, 0, 0);
+        }
+    }
 }
 
 LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
@@ -563,6 +708,15 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             redraw();
         }
         // Both manual edits and selecting a recent address send EN_CHANGE.
+        if ((LOWORD(wp) == Address || LOWORD(wp) == Username) && HIWORD(wp) == EN_CHANGE && !session) {
+            if (LOWORD(wp) == Address) {
+                auto endpoint = parseEndpoint(getText(address));
+                targetPort = endpoint ? endpoint->port : 0;
+            }
+            resume.reset();
+            lastReport.reset();
+            unfinishedTransfer = false;
+        }
         if (LOWORD(wp) == Address && HIWORD(wp) == EN_CHANGE && password && !session)
             restoreAccount();
         if (historyOpen && HIWORD(wp) == EN_SETFOCUS) setHistory(false);
@@ -601,7 +755,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             tickMotion();
             return 0;
         }
-        if (viewing && wp == clipDelay && pendingCopy) {
+        if (viewing && wp == clipDelay && pendingCopy && !inputPaused()) {
             KillTimer(hwnd, clipDelay);
             pendingCopy = false;
             if (clipboardSequence(hwnd) != clipSequence) {
@@ -635,6 +789,32 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             if (!fullscreen && !IsIconic(hwnd)) redraw();
         }
         return 0;
+    case WM_INPUTLANGCHANGE:
+        cancelComposition();
+        break;
+    case WM_IME_STARTCOMPOSITION:
+        if (viewing && windowsIme) {
+            if (readOnly || inputPaused() || GetFocus() != hwnd) return 0;
+            resetInput();
+            composing = true;
+            positionIme();
+        }
+        break;
+    case WM_IME_NOTIFY:
+        if (wp == IMN_OPENCANDIDATE && composing) positionIme();
+        break;
+    case WM_IME_CHAR:
+        // The default IME window converts a committed result to Unicode units.
+        // Consume each one here so DefWindowProc cannot forward it again.
+        if (viewing) {
+            imeCharacter(wchar_t(wp));
+            return 0;
+        }
+        break;
+    case WM_IME_ENDCOMPOSITION:
+        composing = false;
+        highSurrogate = 0;
+        break;
     case WM_KILLFOCUS:
         if (viewing) resetInput();
         else redraw();
@@ -724,7 +904,10 @@ int Window::run(HINSTANCE app, int show) {
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (msg.hwnd != hwnd && !viewing && (msg.message == WM_KEYDOWN ||
             msg.message == WM_KEYUP) && keyboard(msg)) continue;
-        if (!viewing) TranslateMessage(&msg);
+        if (viewing && msg.hwnd == hwnd) recoverViewerKey(msg, windowsIme);
+        if (!viewing || (windowsIme && !readOnly && !inputPaused() && msg.hwnd == hwnd &&
+                         msg.message == WM_KEYDOWN && msg.wParam == VK_PROCESSKEY))
+            TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     return int(msg.wParam);

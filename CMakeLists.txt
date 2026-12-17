@@ -73,12 +73,12 @@ set_property(SOURCE "${resources}/CorgiDesk.rc" PROPERTY OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/licenses/winpthreads.txt" "${ucrt}/share/licenses/webview2-loader/LICENSE"
     "${ucrt}/share/licenses/zlib/LICENSE"
     "${CMAKE_SOURCE_DIR}/assets/connected.wav" "${CMAKE_SOURCE_DIR}/assets/disconnected.wav")
-add_library(viewer OBJECT src/window.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/input.cpp src/viewer_clip.cpp
+add_library(viewer OBJECT src/window.cpp src/connection_details.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/input.cpp src/viewer_clip.cpp
         src/frame.cpp src/feedback.cpp src/dialog.cpp src/guide.cpp src/privacy.cpp
         src/native_transfer.cpp src/native_image.cpp)
 corgidesk_target(viewer)
 target_compile_definitions(viewer PRIVATE UNICODE _UNICODE CORGIDESK_VERSION=L"${CORGIDESK_VERSION}")
-target_link_libraries(viewer PUBLIC session recent d2d1 dwrite comctl32 windowscodecs ole32 comdlg32 winmm dwmapi uxtheme)
+target_link_libraries(viewer PUBLIC session recent d2d1 dwrite comctl32 windowscodecs ole32 comdlg32 winmm dwmapi uxtheme imm32)
 # WinLibs GCC 16 injects a second non-neutral manifest (binutils bug 34362).
 # Shadow just that object with an empty linker script, scoped to this target.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -149,7 +149,7 @@ if(BUILD_TESTING)
     set_tests_properties(apple_media apple_media_avc apple_media_bframes apple_media_recover
                          apple_media_audio_limit PROPERTIES RESOURCE_LOCK webview2_audio)
     foreach(mode adaptive full corrupt encrypted damaged bad_record controls slow display
-                 startup startup_complete startup_timeout transfer)
+                 startup startup_complete startup_timeout transfer idle recover link_timeout)
         add_test(NAME apple_desktop_${mode} COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_desktop.py" "$<TARGET_FILE:apple_desktop_test>" ${mode})
     endforeach()
@@ -162,9 +162,9 @@ if(BUILD_TESTING)
     option(CORGIDESK_UI_TESTS "Run visible viewer tests on an interactive desktop" OFF)
     if(CORGIDESK_UI_TESTS)
         corgidesk_viewer(clipboard_fixture tests/memory_clip.cpp)
-        foreach(script paste_ui transfer_ui copy_ui)
+        foreach(script paste_ui transfer_ui copy_ui recovery_ui connection_ui ime_ui)
             add_test(NAME ${script} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
-                     "$<TARGET_FILE:clipboard_fixture>")
+                     "$<TARGET_FILE:clipboard_fixture>" "${CMAKE_BINARY_DIR}/captures")
             set_tests_properties(${script} PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
         endforeach()
         foreach(script ui_smoke stream clipboard_ui history_ui apple_ui media_ui)

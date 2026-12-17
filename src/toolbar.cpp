@@ -125,10 +125,15 @@ void Window::drawBar() {
             c.label(codec, box(left + hostWidth + 86, 5, codecWidth, 23), 12, ui.muted);
     }
     const bool secure = session->encrypted;
-    const Color security = secure ? ui.secure : ui.warning;
+    const Color security = inputPaused() ? ui.warning : secure ? ui.secure : ui.warning;
+    auto details = box(left - 4, 29, chinese ? 68 : 88, 20);
+    if (hover == Details) c.fill(details, ui.wash, 5);
+    buttons.push_back({Details, details});
     c.symbol(secure ? L'\uE72E' : L'\uE785', box(left, 27, 14, 21), 12, security, iconAmount(Status));
-    c.label(secure ? tr(L"已加密", L"Encrypted") : tr(L"未加密", L"Unencrypted"),
+    c.label(inputPaused() ? tr(L"已暂停", L"Paused") :
+            secure ? tr(L"已加密", L"Encrypted") : tr(L"未加密", L"Unencrypted"),
             box(left + 18, 27, 82, 21), 12, security, true);
+    c.symbol(L'\uE76C', box(details.right - 12, 28, 12, 20), 9, security);
     auto d = canvas.desktopSize();
     auto resolution = std::to_wstring(d.x) + L" × " + std::to_wstring(d.y);
     const float start = left + (chinese ? 74 : secure ? 95 : 111);
@@ -157,6 +162,7 @@ void Window::drawTip(Id id) {
     if (!viewing && id != Theme && id != Chimes && id != Motion && id != About && id != Privacy && id != Language) return;
     std::wstring text;
     switch (id) {
+    case Details: text = tr(L"查看连接详情与诊断摘要", L"Connection details and diagnostics"); break;
     case Motion: text = motion ? tr(L"动效已开", L"Motion on") : tr(L"动效已关", L"Motion off"); break;
     case Chimes: text = chimes ? tr(L"提示音已开", L"Chimes on") : tr(L"提示音已关", L"Chimes off"); break;
     case About: text = tr(L"关于 CorgiDesk", L"About CorgiDesk"); break;

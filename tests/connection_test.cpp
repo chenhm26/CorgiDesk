@@ -79,6 +79,19 @@ static void checkKeyboard() {
     CHECK(keysym(VK_RETURN, 1 << 24, true) == 0xff8d);
     CHECK(keysym(VK_NUMPAD9, 0, true) == 0xffb9);
     CHECK(keysym(VK_F24, 0, true) == 0xffd5);
+
+    // Change only this test thread's input state. Caps Lock must not turn
+    // Command+C into a different shortcut, but Shift and plain typing still work.
+    BYTE original[256]{}, state[256]{};
+    CHECK(GetKeyboardState(original));
+    state[VK_CAPITAL] = 1;
+    CHECK(SetKeyboardState(state));
+    CHECK(keysym('C', 0, true) == 'C');
+    CHECK(keysym('C', 0, true, true) == 'c');
+    state[VK_SHIFT] = 0x80;
+    CHECK(SetKeyboardState(state));
+    CHECK(keysym('C', 0, true, true) == 'C');
+    CHECK(SetKeyboardState(original));
 }
 
 static void checkSession(int port, std::string mode) {
@@ -91,6 +104,17 @@ static void checkSession(int port, std::string mode) {
     options.password = "test";
     Session client(std::move(options), [] {});
     auto deadline = std::chrono::steady_clock::now() + 7s;
+    if (mode == "mac") {
+        while (!client.encrypted && !client.done() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        CHECK(client.encrypted && !client.updates);
+        CHECK(client.connectionProgress().phase == Phase::Waiting);
+        client.key(90, 'z', true);
+        client.pointer({3, 5}, 1);
+        client.setClipboardEnabled(true);
+        client.pullClipboard();
+        client.uploadFile(L"missing");
+    }
     bool sent = false;
     while (!client.done() && std::chrono::steady_clock::now() < deadline) {
         if (mode == "cancel") {
@@ -126,26 +150,36 @@ static void checkSession(int port, std::string mode) {
         std::this_thread::sleep_for(2ms);
     }
     CHECK(client.done());
+    const auto progress = client.connectionProgress();
+    for (size_t i = 1; i <= size_t(progress.phase); ++i)
+        CHECK(progress.started[i - 1] <= progress.started[i]);
+    CHECK(progress.until >= progress.started[size_t(progress.phase)]);
     if (mode == "cancel") {
         CHECK(client.failure() == Failure::None);
     } else if (mode == "standard" || mode == "legacy" || mode == "no_extensions" || mode == "empty_commands") {
         CHECK(!sent && !client.updates && client.failure() == Failure::AppleRequired);
     } else if (mode == "unsupported" || mode == "password_only") {
         CHECK(client.failure() == Failure::Method);
+        CHECK(progress.phase == Phase::Account);
     } else if (mode == "no_encryption" || mode == "bad_encryption") {
         CHECK(!sent && !client.updates && !client.encrypted);
         CHECK(!client.appleClipboard && !client.appleFiles && !client.takeClipboard());
         CHECK(client.failure() == (mode == "no_encryption" ? Failure::EncryptionRequired : Failure::Protocol));
+        CHECK(progress.phase == Phase::Securing);
     } else if (mode == "denied") {
         CHECK(client.failure() == Failure::Auth);
+        CHECK(progress.phase == Phase::Account);
     } else if (mode == "bad_bounds" || mode == "unknown" || mode == "unexpected_text") {
         CHECK(client.failure() == Failure::Protocol && !client.updates);
+        CHECK(progress.phase == Phase::Waiting);
     } else if (mode == "oversize") {
         CHECK(client.failure() == Failure::Size);
     } else {
         if (client.failure() != Failure::Closed)
             throw std::runtime_error("Unexpected disconnect: " + client.detail());
         CHECK(client.encrypted && sent && client.updates >= 2);
+        CHECK(progress.phase == Phase::Desktop);
+        CHECK(!client.takeClipboard());
         client.frames.read([](int w, int h, const uint32_t* data, const auto&) {
             CHECK(w == 40 && h == 20 && (data[799] & 0xffffff) == 0x0000ff);
         });

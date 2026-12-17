@@ -24,7 +24,7 @@ public:
     Transport(const Transport&) = delete;
     Transport& operator=(const Transport&) = delete;
 
-    void open(const Endpoint& endpoint, HANDLE cancel);
+    void open(const Endpoint& endpoint, HANDLE cancel, const std::function<void()>& resolved);
     void wait(HANDLE input, DWORD timeout, HANDLE sound = nullptr, HANDLE video = nullptr);
     SOCKET descriptor() const { return socketHandle; }
     bool receive(apple::Buffer& input);

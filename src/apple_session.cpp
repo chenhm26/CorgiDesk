@@ -155,7 +155,7 @@ Session::Read Session::readMessage(Buffer& in, std::optional<ClipResult>& reply)
         if (!in.hasData(4 + length)) return Read::Incomplete;
         in.skip(4);
         if (length == 4) {
-            if (in.readU32() == 0x00010001) throw Failure::Closed;
+            if (in.readU32() == 0x00010001) throw Failure::RemoteEnded;
         } else in.skip(length);
         return Read::Consumed;
     }

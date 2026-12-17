@@ -170,6 +170,10 @@ def test_peer(conn, mode):
         assert read(conn, 10) == pack(">BB4H", 3, 1, 0, 0, 4096, 2160)
         assert not conn.recv(1)
         return
+    if mode == "mac":
+        # Commands submitted after encryption but before the first picture
+        # must not be replayed when the desktop appears.
+        time.sleep(0.2)
     red = b"\x00\x00\xff\x00"
     green = b"\x00\xff\x00\x00"
     blue = b"\xff\x00\x00\x00"

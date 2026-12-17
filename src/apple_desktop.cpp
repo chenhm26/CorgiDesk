@@ -3,6 +3,7 @@
 #include <bit>
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace fit::apple {
 using Result = Desktop::Result;
@@ -154,6 +155,11 @@ Result Desktop::read(Buffer& in, int encoding, const Box& r) {
         if (!in.hasData(2)) return Result::Wait;
         auto bytes = in.peekU16();
         if (!in.hasData(2 + bytes)) return Result::Wait;
+        if (encoding == 1109) {
+            // Do not infer the active keyboard layout from the Mac's locale.
+            std::string_view layout(reinterpret_cast<const char*>(in.peek(bytes, 2)), bytes);
+            unicodeHexInput = layout == "com.apple.keylayout.UnicodeHexInput";
+        }
         in.skip(2 + bytes);
         return Result::Metadata;
     }

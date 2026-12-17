@@ -8,7 +8,7 @@ namespace fit {
 // macOS Screen Sharing uses X11 keysyms for non-printable keys.
 inline constexpr uint32_t commandKey = 0xffeb;
 
-inline uint32_t keysym(UINT key, LPARAM flags, bool macKeys) {
+inline uint32_t keysym(UINT key, LPARAM flags, bool macKeys, bool leftCtrlDown = false) {
     const bool extended = flags & (1 << 24);
     const auto scan = UINT((flags >> 16) & 0xff);
     if (key >= VK_F1 && key <= VK_F24) return 0xffbe + key - VK_F1;
@@ -48,6 +48,8 @@ inline uint32_t keysym(UINT key, LPARAM flags, bool macKeys) {
 
     BYTE state[256]{};
     if (!GetKeyboardState(state)) return 0;
+    // Command shortcuts honor an explicit Shift, independently of Caps Lock.
+    if (macKeys && leftCtrlDown) state[VK_CAPITAL] = 0;
     state[VK_CONTROL] = state[VK_LCONTROL] = state[VK_RCONTROL] = 0;
     state[VK_MENU] = state[VK_LMENU] = state[VK_RMENU] = 0;
     wchar_t text[4]{};

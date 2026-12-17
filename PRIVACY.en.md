@@ -20,6 +20,10 @@ Connections and sharing
 
 CorgiDesk uses the system resolver for hostnames and your credentials to sign in to the selected Mac. It exchanges screen and input data with the Mac.
 
+In Standard mode, if traffic stops, CorgiDesk requests a small picture over the same encrypted connection to check for a response. The optional Windows IME sends committed characters as keystrokes without clipboard sharing. This option resets on disconnect.
+
+Connection details can show versions, steps, mode, error category and performance numbers. Copy summary replaces the Windows clipboard with the previewed text. CorgiDesk never sends this summary automatically. Display settings for reconnection stay in memory in the current window.
+
 Clipboard sharing starts off and resets to off on disconnect. The two devices check for clipboard and file transfer support at connection time without exchanging clipboard contents. You can opt in at sign-in or switch sharing on or off under Clipboard in the viewer toolbar. Copy and paste can transfer content between devices only while sharing is on. Sharing stays off if the Mac does not offer its native clipboard.
 
 Images, files and folders require an encrypted session. When you select, drop or paste items, CorgiDesk scans names, paths, sizes and subfolders locally, including hidden items. After you confirm, it sends the destination path, folder structure, names and content to the Mac. Cancellation or disconnection can leave partial items on the Mac.

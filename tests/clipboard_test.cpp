@@ -96,7 +96,7 @@ static void native(int port, const std::string& mode) {
     client.release();
     auto limit = std::chrono::steady_clock::now() + 6s;
     while (!client.done() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(2ms);
-    CHECK(client.done() && client.failure() == Failure::Closed);
+    CHECK(client.done() && client.failure() == Failure::RemoteEnded);
 }
 
 int main(int argc, char** argv) {

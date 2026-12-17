@@ -33,7 +33,7 @@ private:
         Original, Full, Disconnect, Refresh, PictureMenu, TransferMenu, HighPerformance, Clipboard,
         Guide, Recent, CloseRecent, ClearRecent,
         RecentRow, RemoveRow = RecentRow + History::limit, RecentEnd = RemoveRow + History::limit,
-        FilePanel, CancelFiles, BackToReview, UseFolder, Chimes, Motion, Theme,
+        FilePanel, CancelFiles, BackToReview, UseFolder, Chimes, Motion, Theme, ReviewTarget, Details, Standard,
         Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, IconCount
     };
     struct Hit { Id id; Rect rect; };
@@ -113,14 +113,48 @@ private:
     void transferMenu();
     const wchar_t* transferRestriction() const;
     void beginSession();
+    bool reviewTarget(bool connecting);
+    struct Report {
+        ConnectionProgress progress;
+        Failure failure{};
+        Profile profile{};
+        bool highPerformance{}, interrupted{}, soundError{};
+        Point dimensions{};
+        int zoom{};
+        std::wstring rate, codec;
+    };
+    struct Resume {
+        Profile profile, activeProfile;
+        bool highPerformance, lossless;
+        uint32_t screen;
+        int limit;
+        double zoom;
+    };
+    std::optional<Report> lastReport;
+    std::optional<Resume> resume;
+    double restoreZoom{};
+    bool unfinishedTransfer{};
+    Report report(Failure failure);
+    void showDiagnostics();
+    void restorePicture();
     void checkSession();
+    bool inputPaused() const;
+    void dismissViewerDialogs();
+    void pauseInput();
     void showViewer();
     void disconnect(Failure reason = Failure::None);
-    const wchar_t* explain(Failure reason) const;
+    const wchar_t* phaseName(Phase phase) const;
+    const wchar_t* explain(Failure reason, Phase phase) const;
     void statistics();
     void pointer(UINT msg, Point p);
     void wheel(UINT msg, Point p, WPARAM flags);
     void resetInput();
+    void cancelComposition();
+    void positionIme();
+    void imeCharacter(wchar_t unit);
+    std::optional<Point> inputClick;
+    bool windowsIme{}, composing{};
+    wchar_t highSurrogate{};
     void changeCursor(const CursorImage* image);
     bool keyboard(MSG& msg);
     void startClipboard();
@@ -178,6 +212,8 @@ private:
     Canvas canvas;
     Viewport view;
     std::unique_ptr<Session> session;
+    unsigned interruptions{};
+    bool awaitingRefresh{};
     History history{localFile(L"history.txt", true)};
     bool historyOpen{}, historyError{};
     ClipSettings clip;
@@ -189,6 +225,7 @@ private:
     bool allowFinderKey{};
     std::vector<std::string> finderNames;
     std::wstring host, error, stats, rate, codec;
+    uint16_t targetPort{};
     float hostWidth{}, suffixWidth{}, rateWidth{}, codecWidth{}, titleEnd{};
     std::wstring hostSuffix;
     std::vector<Hit> buttons;

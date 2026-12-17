@@ -2,13 +2,17 @@
 
 # CorgiDesk
 
-[简体中文](README.md) · [Privacy](PRIVACY.en.md) · [Security](SECURITY.md) · [Verify downloads](SIGNING.md) · [Changelog](CHANGELOG.md) · [Branding](BRANDING.md) · Windows x64 · v0.10.0-beta.6 · GPL-2.0-or-later
+[简体中文](README.md) · [Privacy](PRIVACY.en.md) · [Security](SECURITY.md) · [Verify downloads](SIGNING.md) · [Changelog](CHANGELOG.md) · [Branding](BRANDING.md) · Windows x64 · v0.11.0-beta.2 · GPL-2.0-or-later
 
-**[Download the portable Windows x64 app](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-source.zip) · [Release notes and files](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues)
+<details><summary>Planned download links, available only after publication</summary>
+
+**[Download the portable Windows x64 app](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-source.zip) · [Release notes and files](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.11.0-beta.2) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues)
+
+</details>
 
 **First time?** Follow the [illustrated Mac setup guide](MAC_SETUP.en.md) or click **Setup guide** on the connection screen for offline instructions.
 
-This is the first public preview of CorgiDesk. Extract the ZIP and open `CorgiDesk.exe`. See [Verify downloads](SIGNING.md) to check the GPG signature and SHA-256 checksums. The EXE has no Windows Authenticode signature.
+**Local development preview.** This build is unpublished. Extract the portable ZIP and run `CorgiDesk.exe`. The checksum file is unsigned and the EXE has no Windows Authenticode signature.
 
 **Control your Mac from Windows using the Screen Sharing service built into macOS.** Sign in with your Mac account to share the clipboard, transfer files and switch displays. CorgiDesk requires the native Apple RFB 3.889 extensions.
 
@@ -32,6 +36,18 @@ On your Mac, open System Settings → General → Sharing, enable [Screen Sharin
 Drag the host address to move the window or double-click it to maximize and restore. Hover over it for the full address, resolution, frame rate, bandwidth and encoding. **Disconnect** returns to the login form. The window close button exits CorgiDesk.
 
 Use **Mac** for picture quality, displays or audio. Use **Transfer** for images and files. In narrow windows, hover over each icon to see its name and shortcut.
+
+## Connection progress and recovery
+
+- Click **Check target** to review the full address, port, account and permissions. Long entries open this review before sign-in. Follow five steps from lookup to the first usable desktop. Input is enabled once the picture is ready.
+- Click **Encrypted** or **Connection details** after a failure to see timings and error categories. **Copy summary** replaces your Windows clipboard with the preview text. It excludes addresses, accounts and desktop contents.
+- After 5 seconds without data, Standard mode requests one pixel over the existing connection. Input pauses after 3 seconds without a reply. It resumes only after a full refresh. The viewer disconnects if recovery takes 15 seconds from the request. High Performance has separate timeouts.
+- Input during a pause is discarded. Check earlier actions and incomplete files before retrying. To reconnect, enter your password again and choose sharing permissions. The window keeps view-only restrictions and tries to restore the display settings for the same destination.
+- On a Mac that supports remote scaling, use **Mac → Low bandwidth** to reduce traffic temporarily. Small text may look softer. Choose **Restore native clarity** to remove the limit.
+
+The Mac input method is the default. In Standard mode, choose **Mac → Windows IME (preview)** to send committed characters as keystrokes with clipboard sharing off. The candidate list follows the last click in the desktop. The exact Mac text caret is unavailable. Press F10 while composing to cancel and enter view-only mode. The option resets on disconnect.
+
+Some Mac apps ignore emoji sent as keystrokes. Check the document first. If the character is missing, choose **Mac → Emoji and Symbols** and select it on the Mac. This sends Control + Command + Space and requires control access. Only when the Mac reports Unicode Hex Input as the active layout does the viewer try Option with hexadecimal digits for supplementary characters. Results vary by app and input source. The viewer leaves the Mac keyboard settings unchanged.
 
 ## Appearance and feedback
 
@@ -124,11 +140,11 @@ A missing video decoder, a refusal or a 12-second first frame timeout ends the a
 
 ## Limits
 
-One connection per window. Up to 16384 pixels per side and 40 million pixels total, subject to hardware limits. CorgiDesk uses Mac account authentication (DH type 30) only. The username and password can each be up to 63 UTF-8 bytes. Compressed Apple picture payloads are limited to 31 MiB per rectangle. Dual virtual screens, HDR and local IME composition forwarding are unsupported. Use a remote input method. F8–F11 and system shortcuts can be reserved locally.
+One connection per window. Up to 16384 pixels per side and 40 million pixels total, subject to hardware limits. CorgiDesk uses Mac account authentication (DH type 30) only. The username and password can each be up to 63 UTF-8 bytes. Compressed Apple picture payloads are limited to 31 MiB per rectangle. Dual virtual screens and HDR are unsupported. F8–F11 and system shortcuts can be reserved locally.
 
 Automated tests use a synthetic loopback RFB server, including encrypted Mac sessions, a paced 1 Mbps stream, input, scaling, and continuous 4K desktop patches. The tile decoder has also been checked against a public Mac capture. Real Mac interoperability and WAN performance still need field testing.
 
-Tested with simulated peers on Windows 11 Enterprise LTSC 2024 x64. Windows 10 and broader macOS compatibility remain unverified. See the [release notes](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6) for the scope of hardware tests.
+Tested with simulated peers on Windows 11 Enterprise LTSC 2024 x64. Windows 10 and broader macOS compatibility remain unverified. See the [changelog](CHANGELOG.md) for the scope of testing.
 
 ## Build
 
@@ -141,6 +157,6 @@ ctest --test-dir build --output-on-failure
 py tools/package.py build
 ```
 
-Keep the portable package, matching `*-source.zip` and checksums from `dist/CorgiDesk-v0.10.0-beta.6` together. BUILD.txt records Windows signing status. Check any GPG signature on the checksum file [separately](SIGNING.md). The offline source archive includes dependency sources. The separate `*-repository.zip` snapshot omits Git history and dependency archives. Existing version directories are protected from overwrites. See CONTRIBUTING.md in the source archive for desktop tests and packaging.
+Keep the portable package, matching `*-source.zip` and checksums from `dist/CorgiDesk-v0.11.0-beta.2` together. BUILD.txt records Windows signing status. Check any GPG signature on the checksum file [separately](SIGNING.md). The offline source archive includes dependency sources. The separate `*-repository.zip` snapshot omits Git history and dependency archives. Existing version directories are protected from overwrites. See CONTRIBUTING.md in the source archive for desktop tests and packaging.
 
 CorgiDesk is an independent project licensed under [GPL version 2 or later](LICENSE). See [third-party notices](THIRD_PARTY.md).

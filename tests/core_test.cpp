@@ -63,6 +63,24 @@ void zoomPreservesAnchor() {
     CHECK(!v.remote(0, 0));
 }
 
+void positionsInputInsideVisibleDesktop() {
+    Viewport v;
+    v.resize(1000, 600);
+    v.desktop(2000, 1000);
+    CHECK(v.inputAnchor({}) == Point(500, 300));
+    auto click = v.remote(250, 200);
+    CHECK(v.inputAnchor(click) == Point(250, 200));
+    v.zoom(1.0, {250, 200});
+    CHECK(v.inputAnchor(click) == Point(250, 200));
+    v.resize(1100, 600);
+    CHECK(v.inputAnchor(click) == Point(300, 200));
+    v.pan(-2000, -1000);
+    CHECK(v.inputAnchor(click) == Point(550, 300));
+    v.desktop(16, 16);
+    CHECK(v.inputAnchor(click) == Point(550, 300));
+    CHECK(v.inputAnchor(Point{0, 0}) == Point(250, 0));
+}
+
 void handlesUnusualAspectRatios() {
     Viewport v;
     for (auto screen : {Point{6016, 3384}, Point{1920, 1080}, Point{1, 1}, Point{1080, 4096}}) {
@@ -128,6 +146,7 @@ int main() {
         fitsEveryPixel();
         reachesAllCorners();
         zoomPreservesAnchor();
+        positionsInputInsideVisibleDesktop();
         handlesUnusualAspectRatios();
         parsesEndpoints();
         switchMotion();

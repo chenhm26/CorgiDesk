@@ -204,7 +204,7 @@ struct Window::UploadScan {
 };
 
 bool Window::canTransferFiles() const {
-    return viewing && session && !session->done() && !readOnly && clip.enabled &&
+    return viewing && session && !inputPaused() && !readOnly && clip.enabled &&
            session->encrypted && session->appleFiles;
 }
 
@@ -545,7 +545,7 @@ void Window::nativeTransfer(int choice, HDROP drop) {
     }
     if (transferDeadline || pendingCopy)
         return clipNotice(tr(L"传输中，请稍候", L"Transfer in progress"));
-    if (!viewing || !session || readOnly || !session->encrypted || !clip.enabled ||
+    if (!viewing || !session || inputPaused() || readOnly || !session->encrypted || !clip.enabled ||
         (choice >= 62 && !canTransferFiles()))
         return clipStatus(ClipCode::Unsupported);
     pasteOnSuccess = false;

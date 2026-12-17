@@ -1,5 +1,6 @@
 #include "session.hpp"
 #include "apple_policy.hpp"
+#include "link_watch.hpp"
 #include "file_progress.hpp"
 #include <algorithm>
 #include <chrono>
@@ -16,7 +17,7 @@ static void exercise(int port, const std::string& mode) {
     config.endpoint = {L"127.0.0.1", static_cast<uint16_t>(port)};
     config.username = "fixture";
     config.password = "test";
-    config.advertiseClipboard = mode == "transfer";
+    config.advertiseClipboard = mode == "transfer" || mode == "recover";
     config.highPerformance = mode.starts_with("media");
     if (config.highPerformance) config.endpoint.host = L"127.0.0.2";
     config.profile = mode == "full" ? Profile::Local : Profile::Bandwidth;
@@ -51,6 +52,55 @@ static void exercise(int port, const std::string& mode) {
         return;
     }
     waitFor(1);
+    if (mode == "idle" || mode == "recover" || mode == "link_timeout") {
+        auto start = std::chrono::steady_clock::now();
+        if (mode == "idle") {
+            session.suspend(true);
+            limit = start + 9s;
+            waitFor(2);
+            session.suspend(false);
+        } else {
+            session.key(42, 'a', true);
+            session.pointer({4, 3}, 1);
+            if (mode == "recover") {
+                session.setClipboardEnabled(true);
+                session.uploadFile(std::filesystem::absolute(L"proof.txt").wstring());
+            }
+            while (!session.interrupted && !session.done() && std::chrono::steady_clock::now() < start + 10s)
+                std::this_thread::sleep_for(10ms);
+            auto elapsed = std::chrono::steady_clock::now() - start;
+            CHECK(session.interrupted && elapsed >= 7700ms && elapsed < 9500ms);
+            session.key(43, 'x', true);
+            session.character(0x6587);
+            session.pointer({8, 4}, 1);
+            session.scroll({8, 4}, 0, 40);
+            session.refresh();
+            session.setClipboardEnabled(true);
+            session.pushClipboard("do not replay");
+            session.uploadFile(L"missing");
+            if (mode == "link_timeout") {
+                while (!session.done() && std::chrono::steady_clock::now() < start + 23s)
+                    std::this_thread::sleep_for(10ms);
+                CHECK(session.done() && session.failure() == Failure::Timeout);
+                return;
+            }
+            limit = start + 15s;
+            waitFor(2);
+            CHECK(!session.interrupted && session.interruptions == 1);
+            session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+                CHECK(w == 16 && h == 8 && pixels[0] == 0x34343434 && pixels[127] == 0x12121212);
+            });
+            auto receipt = session.takeClipboard();
+            CHECK(receipt && receipt->code == ClipCode::FileSent && !session.takeClipboard());
+        }
+        session.key(42, 'a', true, true); // A held key must be pressed again after recovery.
+        session.key(44, 'b', true);
+        session.key(44, 'b', false);
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.done() && session.failure() == Failure::Closed);
+        return;
+    }
     if (mode.starts_with("startup")) {
         CHECK(session.updates == 1);
         session.frames.read([&](int w, int h, const uint32_t* pixels, const auto&) {
@@ -205,6 +255,8 @@ static void exercise(int port, const std::string& mode) {
         session.pointer({100, 100}, 0);
         session.fullQuality(true);
         session.fullQuality(false);
+        session.lowBandwidth(true);
+        session.lowBandwidth(false);
         session.limitPicture(0);
         session.selectScreen(0);
         waitFor(4);
@@ -220,7 +272,10 @@ static void exercise(int port, const std::string& mode) {
         session.scroll({640, 360}, -10, 0);
         session.key(12, 0xffe9, true);
         session.release();
+        session.character(0x1f642);
         session.viewOnly(true);
+        session.character(0x1f642);
+        session.openCharacterViewer();
         session.viewOnly(false);
         session.suspend(true);
         session.suspend(false);
@@ -272,6 +327,24 @@ static void pacing() {
     CHECK(policy.interval() == 0);
 }
 
+static void checkLinkTiming() {
+    using Event = LinkWatch::Event;
+    LinkWatch link;
+    link.activity(1000);
+    CHECK(link.poll(5999) == Event::None);
+    CHECK(link.poll(6000) == Event::Probe);
+    CHECK(link.poll(8999) == Event::None);
+    CHECK(link.poll(9000) == Event::Pause);
+    link.activity(9500);
+    CHECK(link.poll(20999) == Event::None);
+    CHECK(link.poll(21000) == Event::Timeout);
+    link.restored(21000);
+    for (uint64_t now = 26000; now < 626000; now += 5100) {
+        CHECK(link.poll(now) == Event::Probe);
+        link.activity(now + 100);
+    }
+}
+
 static void progressTiming() {
     FileMeter meter(100);
     CHECK(!meter.rate(100));
@@ -300,6 +373,7 @@ int main(int argc, char** argv) {
     try {
         CHECK(argc == 3);
         if (std::string_view(argv[2]) == "transfer") progressTiming();
+        if (std::string_view(argv[2]) == "idle") checkLinkTiming();
         pacing();
         exercise(std::stoi(argv[1]), argv[2]);
     } catch (const std::exception& error) {

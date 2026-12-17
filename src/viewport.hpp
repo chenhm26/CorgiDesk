@@ -91,6 +91,17 @@ public:
                      map(y - image.y, image.height, source.y)};
     }
 
+    // Screen sharing supplies pixels, not the text caret. Keep the last click
+    // anchored to the desktop through a local zoom, resize or pan.
+    Point inputAnchor(std::optional<Point> click) const {
+        if (!ready() || !click || click->x < 0 || click->x >= source.x ||
+            click->y < 0 || click->y >= source.y) return center();
+        Point p{image.x + int(double(click->x) * image.width / source.x),
+                image.y + int(double(click->y) * image.height / source.y)};
+        if (p.x < 0 || p.x >= window.x || p.y < 0 || p.y >= window.y) return center();
+        return p;
+    }
+
 private:
     bool ready() const { return source.x > 0 && source.y > 0 && window.x > 0 && window.y > 0; }
     Point center() const { return {window.x / 2, window.y / 2}; }

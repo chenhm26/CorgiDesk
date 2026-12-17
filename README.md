@@ -2,13 +2,17 @@
 
 # CorgiDesk · 柯基远程桌面
 
-[English](README.en.md) · [隐私说明](PRIVACY.md) · [安全反馈](SECURITY.md) · [下载验证](SIGNING.md) · [更新记录](CHANGELOG.md) · [名称与图标](BRANDING.md) · Windows x64 · v0.10.0-beta.6 · GPL-2.0-or-later
+[English](README.en.md) · [隐私说明](PRIVACY.md) · [安全反馈](SECURITY.md) · [下载验证](SIGNING.md) · [更新记录](CHANGELOG.md) · [名称与图标](BRANDING.md) · Windows x64 · v0.11.0-beta.2 · GPL-2.0-or-later
 
-**[下载 Windows x64 免安装版](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-windows-x64.zip)** · [离线源码包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.10.0-beta.6/CorgiDesk-v0.10.0-beta.6-source.zip) · [全部文件与发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues)
+<details><summary>计划发布地址，上传后才可使用</summary>
+
+**[下载 Windows x64 免安装版](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-windows-x64.zip)** · [离线源码包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.11.0-beta.2/CorgiDesk-v0.11.0-beta.2-source.zip) · [全部文件与发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.11.0-beta.2) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues)
+
+</details>
 
 **第一次连接？** 看[四步图文教程 · 设置 Mac 屏幕共享](MAC_SETUP.md)，或在连接页点「新手教程」离线查看。
 
-这是 CorgiDesk 的首次公开预览。解压后双击 `CorgiDesk.exe`，Mac 端只需开启「屏幕共享」。[下载验证](SIGNING.md)介绍如何核对 GPG 签名和 SHA-256。EXE 暂无 Windows 数字签名。
+**本地开发预览，尚未上传。** 解压免安装包后双击 `CorgiDesk.exe`，Mac 端只需开启「屏幕共享」。本次提供 SHA-256 校验清单，清单和 EXE 均未签名。
 
 CorgiDesk 使用 Mac 账号登录，支持跨设备复制粘贴、传送文件和切换显示器。连接需要 macOS 原生屏幕共享协议（Apple RFB 3.889）及其扩展。
 
@@ -35,6 +39,14 @@ CorgiDesk 使用 Mac 账号登录，支持跨设备复制粘贴、传送文件�
 4. 输入 Mac 的短用户名和登录密码。在右侧选择画面模式和会话选项，然后点右下角「连接到 Mac」。等待期间可点「取消连接」或按 Esc。通过 NPS 中转或带宽有限时建议选「省流量」。只看画面时可打开「只读模式」。
 
 **只连接你有权访问的可信 Mac。** 登录前请核对地址，使用可信内网或已验证对端的 VPN。客户端无法验证 Mac 身份。协议先进行账号登录，再协商桌面加密。Mac 不支持加密或协商失败时，客户端会断开，不进入桌面。
+
+## 连接进度和断线恢复
+
+- 填好地址后点「核对目标」，检查完整地址、端口、账号和权限。内容过长时，连接前会自动弹出核对窗口。从查找主机到显示桌面共五步，首个可用画面出现后才能操作。
+- 点顶栏「已加密」或失败提示下方的「查看连接详情」，可查看耗时和错误类别。点「复制诊断摘要」只复制预览框中的内容，覆盖本机剪贴板。摘要不含地址、账号或桌面内容。
+- 标准模式连续 5 秒没收到数据时，会通过原连接请求一个像素。从发出检查算起，3 秒无响应就暂停操作，收到回应并刷新整屏后才恢复。累计 15 秒未恢复则断开。高性能模式沿用独立的超时处理。
+- 暂停期间的按键和点击不会重放。先检查中断前的操作和文件是否已生效。断开后手动重连，重新填写密码并选择共享权限。对同一目标，窗口会尝试恢复显示设置并保留只读限制。
+- 如果 Mac 支持远端缩放，点「Mac → 省流量」可临时减少传输量，小字可能变模糊。点「恢复原始清晰度」可取消限制。
 
 ## 再次连接与隐私
 
@@ -74,7 +86,11 @@ CorgiDesk 使用 Mac 账号登录，支持跨设备复制粘贴、传送文件�
 | F11 | 进入或退出全屏，全屏时也可以用 Esc 返回 |
 | 左 Ctrl | 默认发送 Command 键，可在连接页关闭。右 Ctrl 保留 Control |
 
-F8 至 F11 由客户端使用。平时的滚轮操作发往远端，点击画面外的留白不会触发远端操作。中文输入建议直接使用 Mac 上的输入法。
+F8 至 F11 由客户端使用。平时的滚轮操作发往远端，点击画面外的留白不会触发远端操作。
+
+默认使用 Mac 输入法。标准模式可在「Mac → Windows 输入法（试用）」中开启本机选词，确认的文字以按键发送，无需共享剪贴板。候选栏靠近上次点击的画面位置，无法获取 Mac 的实际文字光标。选词时按 F10 可取消并切到只读。试用选项在断开后自动关闭。
+
+部分 Mac 应用收不到直接发送的表情。如果没有显示，先确认文稿中没有重复字符，再点「Mac → 表情与符号」，从 Mac 面板选取。此操作发送 Control + Command + 空格，需要控制权限。只有 Mac 报告正在使用「Unicode 十六进制输入」时，客户端才尝试用 Option 加十六进制按键输入扩展字符。实际显示取决于输入源和应用，客户端不会替你改动 Mac 键盘设置。
 
 ## 在 Windows 和 Mac 之间复制文字
 
@@ -146,7 +162,7 @@ CorgiDesk 使用 WinSock 处理网络通信，通过 Direct2D 显示桌面，支
 - 使用 Mac 账号认证（类型 30）。用户名和密码各最多 63 个 UTF-8 字节。
 - 每个窗口一个会话。单边最多 16384 像素，总计最多 4000 万像素。单个压缩图块包上限 31 MiB。实际还受显卡和可用内存限制。
 - 本次在 Windows 11 企业版 LTSC 2024 x64（24H2，26100.10251）运行窗口和加密回环测试。尚未在 Windows 10 验收。Windows 保留的系统快捷键可能无法转发。
-- 尚未完成各 macOS 版本的兼容性验收。具体测试范围见[本次发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.10.0-beta.6)。
+- 尚未完成各 macOS 版本的兼容性验收。测试范围见[更新记录](CHANGELOG.md)。
 - 已用模拟 Mac、约 1 Mbps 的加密传输回放和公开的 Mac 画面样本测试。真实 Mac 机型、系统版本及 NPS 中转下的实际延迟仍需实机验证。复测方法见源码包内的 CONTRIBUTING.md。
 
 ## 构建与开源
@@ -160,6 +176,6 @@ ctest --test-dir build --output-on-failure
 py tools/package.py build
 ```
 
-输出为 `build/CorgiDesk.exe`。打包后请一起分发 `dist/CorgiDesk-v0.10.0-beta.6` 中的便携包、同版本完整源码包和校验清单。使用 `*-source.zip` 离线构建。`*-repository.zip` 只包含仓库文件，不带 Git 历史或依赖缓存。程序包内的 BUILD.txt 标明 Windows 签名状态。校验清单的 GPG 签名请按[下载验证](SIGNING.md)单独核验。已有版本目录不会被覆盖。窗口测试、代码结构和打包流程见源码包内的 CONTRIBUTING.md。
+输出为 `build/CorgiDesk.exe`。打包后请一起分发 `dist/CorgiDesk-v0.11.0-beta.2` 中的便携包、同版本完整源码包和校验清单。使用 `*-source.zip` 离线构建。`*-repository.zip` 只包含仓库文件，不带 Git 历史或依赖缓存。程序包内的 BUILD.txt 标明 Windows 签名状态。校验清单的 GPG 签名请按[下载验证](SIGNING.md)单独核验。已有版本目录不会被覆盖。窗口测试、代码结构和打包流程见源码包内的 CONTRIBUTING.md。
 
 CorgiDesk 是独立项目，按 [GNU GPL v2 或更高版本](LICENSE) 发布。依赖和版权说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
