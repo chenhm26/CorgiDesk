@@ -1,13 +1,24 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <atomic>
+#include <string>
 
 namespace fit {
+
+// The worker can finish before the UI processes the notification (e.g. on
+// disconnect). Publish the final name or remaining staging path before stage.
+struct FileReceipt {
+    enum Stage { Pending, Sent, Complete, Residue };
+    std::atomic<Stage> stage{Pending};
+    std::wstring name;
+};
 
 struct FileProgress {
     uint64_t bytes{}, total{};
     bool ready{};
     size_t items{}, itemCount{};
+    std::wstring currentName{};
 };
 
 // The viewer samples the worker once a second. Repainting or seeing the same

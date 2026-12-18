@@ -175,8 +175,8 @@ void Window::drawTip(Id id) {
         id != Language && id < AddTab) return;
     std::wstring text;
     switch (id) {
-    case AddTab: text = tr(L"新建连接   F12", L"New connection   F12"); break;
-    case CloseTab: text = tr(L"关闭当前标签   Ctrl+F4", L"Close tab   Ctrl+F4"); break;
+    case AddTab: text = shortcutHint(tr(L"新建连接", L"New connection"), shortcut::NewTab); break;
+    case CloseTab: text = shortcutHint(tr(L"关闭当前标签", L"Close tab"), shortcut::CloseTab); break;
     case TabList: text = tr(L"其他标签", L"Other tabs"); break;
     case MoveTab: text = drawnTabs.size() > 1 ? tr(L"移到新窗口", L"Move to new window")
                                              : tr(L"合并到另一窗口", L"Merge into another window"); break;
@@ -187,18 +187,18 @@ void Window::drawTip(Id id) {
     case Privacy: text = tr(L"隐私说明", L"Privacy notice"); break;
     case Language: text = tr(L"切换到英语（English）", L"Switch to Chinese · 简体中文"); break;
     case Theme: text = ui.dark ? tr(L"深色主题", L"Dark theme") : tr(L"浅色主题", L"Light theme"); break;
-    case Fit: text = tr(L"自适应窗口  F8", L"Fit to window  F8"); break;
-    case Original: text = tr(L"原始尺寸  F9", L"Actual size  F9"); break;
-    case Smaller: text = tr(L"缩小", L"Zoom out"); break;
-    case Bigger: text = tr(L"放大", L"Zoom in"); break;
+    case Fit: text = shortcutHint(tr(L"自适应窗口", L"Fit to window"), shortcut::Fit); break;
+    case Original: text = shortcutHint(tr(L"原始尺寸", L"Actual size"), shortcut::Original); break;
+    case Smaller: text = shortcutHint(tr(L"缩小", L"Zoom out"), shortcut::ZoomOut); break;
+    case Bigger: text = shortcutHint(tr(L"放大", L"Zoom in"), shortcut::ZoomIn); break;
     case PictureMenu:
         text = session->mediaActive ? tr(L"音频与刷新", L"Audio and refresh")
                                     : tr(L"画质与显示器", L"Quality and displays");
         break;
     case Refresh: text = tr(L"刷新画面", L"Refresh"); break;
-    case ViewOnly: text = readOnly ? tr(L"恢复控制  F10", L"Resume control  F10")
-                                  : tr(L"只读模式  F10", L"View only  F10"); break;
-    case Full: text = tr(L"全屏  F11", L"Full screen  F11"); break;
+    case ViewOnly: text = shortcutHint(readOnly ? tr(L"恢复控制", L"Resume control")
+                                               : tr(L"只读模式", L"View only"), shortcut::ViewOnly); break;
+    case Full: text = shortcutHint(tr(L"全屏", L"Full screen"), shortcut::Full); break;
     case Disconnect: text = tr(L"断开连接", L"Disconnect"); break;
     case Clipboard: text = tr(L"剪贴板设置", L"Clipboard settings"); break;
     case TransferMenu:

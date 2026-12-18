@@ -1,6 +1,7 @@
 #include "transfer_tree.hpp"
 #include <objbase.h>
 #include <cstring>
+#include <nettle/sha2.h>
 
 namespace fit {
 namespace {
@@ -34,21 +35,46 @@ struct FindCloser {
     void operator()(HANDLE search) const { FindClose(search); }
 };
 
-void scan(UploadPlan& plan, const std::wstring& path, unsigned depth, std::stop_token stop) {
+UploadItem::BlockHash readBlock(HANDLE file, uint64_t remaining, std::vector<uint8_t>& bytes) {
+    bytes.resize(std::min<uint64_t>(remaining, UploadItem::blockSize));
+    DWORD read{};
+    if (!ReadFile(file, bytes.data(), DWORD(bytes.size()), &read, nullptr)) throw ClipCode::Failed;
+    if (read != bytes.size()) throw ClipCode::SourceChanged;
+    UploadItem::BlockHash hash;
+    static_assert(hash.size() == SHA256_DIGEST_SIZE);
+    sha256_ctx context;
+    sha256_init(&context);
+    sha256_update(&context, bytes.size(), bytes.data());
+    sha256_digest(&context, hash.size(), hash.data());
+    return hash;
+}
+
+void scan(UploadPlan& plan, const std::wstring& path, unsigned depth, std::stop_token stop,
+          std::atomic<uint64_t>* checkedBytes) {
     if (stop.stop_requested()) throw ClipCode::Changed;
     if (depth > depthLimit || plan.items.size() == treeLimit || path.size() > pathBudget - plan.pathUnits)
         throw ClipCode::TreeLimit;
     if (path.size() >= 32768) throw ClipCode::Invalid;
-    auto file = openDisk(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    auto file = openDisk(path, GENERIC_READ, FILE_SHARE_READ);
     auto info = inspect(file.get());
     bool directory = directoryOf(info);
     uint64_t size = directory ? 0 : sizeOf(info);
     if (size > fileLimit) throw ClipCode::TooLarge;
-    plan.items.push_back({path, identity(info), info.ftLastWriteTime, size, depth, directory});
+    plan.items.push_back({path, identity(info), info.ftCreationTime, info.ftLastWriteTime, size, depth, directory, {}});
     plan.bytes += size;
     plan.pathUnits += path.size();
     if (info.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ++plan.hidden;
-    if (!directory) return;
+    if (!directory) {
+        auto& hashes = plan.items.back().hashes;
+        hashes.reserve((size + UploadItem::blockSize - 1) / UploadItem::blockSize);
+        std::vector<uint8_t> bytes;
+        for (uint64_t offset = 0; offset < size; offset += UploadItem::blockSize) {
+            if (stop.stop_requested()) throw ClipCode::Changed;
+            hashes.push_back(readBlock(file.get(), size - offset, bytes));
+            if (checkedBytes) *checkedBytes += bytes.size();
+        }
+        return;
+    }
     ++plan.directories;
     WIN32_FIND_DATAW item{};
     HANDLE raw = FindFirstFileW((path + L"\\*").c_str(), &item);
@@ -62,7 +88,7 @@ void scan(UploadPlan& plan, const std::wstring& path, unsigned depth, std::stop_
         std::wstring_view name = item.cFileName;
         if (name == L"." || name == L"..") continue;
         if (!names.insert(nameKey(name)).second) throw ClipCode::Exists;
-        scan(plan, path + L"\\" + item.cFileName, depth + 1, stop);
+        scan(plan, path + L"\\" + item.cFileName, depth + 1, stop, checkedBytes);
     } while (FindNextFileW(search.get(), &item));
     if (GetLastError() != ERROR_NO_MORE_FILES) throw ClipCode::Failed;
 }
@@ -104,11 +130,19 @@ std::wstring nameKey(std::wstring_view name) {
     return key;
 }
 
-std::shared_ptr<const UploadPlan> scanUpload(const std::wstring& source, std::stop_token stop) {
+std::shared_ptr<UploadPlan> scanUpload(const std::wstring& source, std::stop_token stop,
+                                      std::atomic<uint64_t>* checkedBytes) {
     if (!localTransferPath(source)) throw ClipCode::Invalid;
     auto plan = std::make_shared<UploadPlan>();
-    scan(*plan, source, 0, stop);
+    scan(*plan, source, 0, stop, checkedBytes);
     return plan;
+}
+
+void UploadItem::readVerifiedBlock(HANDLE file, uint64_t offset, std::vector<uint8_t>& bytes) const {
+    auto index = offset / blockSize;
+    if (offset >= size || offset % blockSize || index >= hashes.size() ||
+        readBlock(file, size - offset, bytes) != hashes[index])
+        throw ClipCode::SourceChanged;
 }
 
 DiskHandle UploadItem::reopen() const {
@@ -116,7 +150,8 @@ DiskHandle UploadItem::reopen() const {
     auto file = openDisk(path, GENERIC_READ, FILE_SHARE_READ);
     auto info = inspect(file.get());
     if (identity != fit::identity(info) || directory != directoryOf(info) ||
-        (!directory && size != sizeOf(info)) || CompareFileTime(&modified, &info.ftLastWriteTime))
+        (!directory && size != sizeOf(info)) || CompareFileTime(&created, &info.ftCreationTime) ||
+        CompareFileTime(&modified, &info.ftLastWriteTime))
         throw ClipCode::SourceChanged;
     return file;
 }
@@ -143,7 +178,7 @@ StagedTree::StagedTree(const std::wstring& destination) {
     if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, std::size(suffix))) throw ClipCode::Failed;
     root = destination.substr(0, destination.rfind(L'\\') + 1) + L".corgidesk-" + suffix + L".part";
     if (!localTransferPath(root) || !CreateDirectoryW(root.c_str(), nullptr)) throw ClipCode::Failed;
-    handle = openDisk(root, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    handle = openDisk(root, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
     try {
         record(root, handle.get());
     } catch (...) {
@@ -159,12 +194,13 @@ void StagedTree::record(const std::wstring& path, HANDLE file) {
     if (units > pathBudget) throw ClipCode::TreeLimit;
 }
 
-void StagedTree::directory(const std::wstring& path) {
+DiskHandle StagedTree::directory(const std::wstring& path) {
     if (!localTransferPath(path)) throw ClipCode::Invalid;
     if (!CreateDirectoryW(path.c_str(), nullptr))
         throw GetLastError() == ERROR_ALREADY_EXISTS ? ClipCode::Exists : ClipCode::Failed;
-    auto child = openDisk(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    auto child = openDisk(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
     record(path, child.get());
+    return child;
 }
 
 void StagedTree::publish(const std::wstring& destination, bool temporary) {

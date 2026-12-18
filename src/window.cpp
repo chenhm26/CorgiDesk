@@ -14,16 +14,16 @@ static constexpr DWORD homeStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
                                    WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 static constexpr DWORD viewerStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE;
 
-// An IME can replace even F10 with VK_PROCESSKEY. Recover the key before
+// An IME can replace even the view-only key with VK_PROCESSKEY. Recover it before
 // TranslateMessage, leaving candidate selection to the IME only in preview mode.
-static void recoverViewerKey(MSG& msg, bool windowsIme) {
+static void recoverViewerKey(MSG& msg, bool windowsIme, ShortcutKey viewOnly) {
     if (msg.wParam != VK_PROCESSKEY) return;
     if (msg.message != WM_KEYDOWN && msg.message != WM_KEYUP &&
         msg.message != WM_SYSKEYDOWN && msg.message != WM_SYSKEYUP) return;
     UINT key = msg.message == WM_KEYDOWN ? ImmGetVirtualKey(msg.hwnd) : 0;
     if (!key || key == VK_PROCESSKEY)
         key = MapVirtualKeyW((msg.lParam >> 16) & 0xff, MAPVK_VSC_TO_VK);
-    if (key && (!windowsIme || key == VK_F10)) msg.wParam = key;
+    if (key && (!windowsIme || viewOnly == ShortcutKey{key, heldModifiers()})) msg.wParam = key;
 }
 
 static RECT workArea(HWND hwnd) {
@@ -407,7 +407,7 @@ void Window::pauseInput() {
     resetInput();
     dismissViewerDialogs();
     // An already confirmed file keeps its original transaction and receipt.
-    if (scan || fileQueue.empty()) cancelTransfer();
+    if (!richTransfer || fileQueue.empty()) cancelTransfer();
     DragAcceptFiles(hwnd, FALSE);
     notice.clear();
     redraw();
@@ -582,6 +582,7 @@ void Window::disconnect(Failure reason) {
     cancelTransfer();
     clip = {};
     shareClipboard = false;
+    forceQuitViaMenu = false;
     notice.clear();
     if (fullscreen) setFullscreen(false);
     bool wasViewing = viewing;
@@ -651,7 +652,7 @@ void Window::paint(HDC print) {
         canvas.center(tr(L"等待刷新画面。恢复后请核对刚才的操作。", L"Waiting for a new picture. Check your last action on return."),
                       box(panel.left, panel.top + 33, 430, 24), 13, ui.muted);
     }
-    if (viewing && !fileQueue.empty()) drawFileMeter();
+    if (viewing && !fileQueue.empty() && (scan || richTransfer)) drawFileMeter();
     else if (viewing && !notice.empty()) {
         float w = std::min(noticeWidth, width / scale - 20.f);
         float rise = 10 * (1 - easeOut(GetTickCount64(), noticeEnd, 160));
@@ -680,6 +681,12 @@ void Window::paint(HDC print) {
 }
 
 LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
+    // The custom frame handles WM_NCHITTEST itself. Intercept a direct click
+    // on a local control before that path can return HTCLIENT to the IME.
+    if (msg == WM_NCHITTEST && viewing) {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (ScreenToClient(hwnd, &p)) trackImePointer({int(p.x), int(p.y)});
+    }
     if (!fullscreen) {
         if (auto result = frameMessage(msg, wp, lp)) return *result;
     }
@@ -867,8 +874,9 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
                 cancelTransfer();
                 clipStatus(ClipCode::Changed);
             }
-            if (!fileQueue.empty() && !scan) updateFileMeter(now);
+            if (!fileQueue.empty() && (richTransfer || scanWorker.joinable())) updateFileMeter(now);
             if (transferDeadline && now >= transferDeadline) {
+                if (activeBatch && fileIndex < fileQueue.size()) fileQueue[fileIndex]->stop(ClipCode::Timeout);
                 cancelTransfer();
                 clipStatus(ClipCode::Timeout);
             }
@@ -913,6 +921,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         if (mask || panning || pressed != Empty) resetInput();
         break; // Let Windows dismiss an open toolbar menu on WM_CANCELMODE.
     case WM_MOUSELEAVE:
+        toolbarPointer.reset();
         showTip = false;
         if (hover != Empty) { hover = Empty; redraw(); }
         return 0;
@@ -927,9 +936,9 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: case WM_LBUTTONUP:
     case WM_RBUTTONDOWN: case WM_RBUTTONUP:
     case WM_MBUTTONDOWN: case WM_MBUTTONUP:
-        if (msg == WM_MOUSEMOVE && panning && !(wp & MK_MBUTTON)) return 0;
-        if (selected) pointer(msg, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
-        return 0;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        if (selected) pointer(msg, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, wp);
+        return msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP;
     case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd, &p);
@@ -989,7 +998,8 @@ int Window::run(HINSTANCE app, int show) {
         Window* owner = it == workspace.windows.end() ? nullptr : it->get();
         if (owner && msg.hwnd != root && !owner->viewing &&
             (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP) && owner->keyboard(msg)) continue;
-        if (owner && owner->viewing && msg.hwnd == root) recoverViewerKey(msg, owner->windowsIme);
+        if (owner && owner->viewing && msg.hwnd == root)
+            recoverViewerKey(msg, owner->windowsIme, workspace.shortcuts[shortcut::ViewOnly]);
         if (!owner || !owner->viewing || (owner->windowsIme && !owner->readOnly && !owner->inputPaused() &&
                           msg.hwnd == root && msg.message == WM_KEYDOWN && msg.wParam == VK_PROCESSKEY))
             TranslateMessage(&msg);

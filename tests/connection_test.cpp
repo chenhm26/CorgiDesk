@@ -72,6 +72,26 @@ static void checkWire() {
 }
 
 static void checkKeyboard() {
+    auto keys = defaultShortcuts;
+    CHECK(checkShortcuts(keys) == KeyConflict::None);
+    keys[0] = {VK_F10};
+    CHECK(checkShortcuts(keys) == KeyConflict::Duplicate);
+    keys[shortcut::ViewOnly] = {'K', MOD_CONTROL | MOD_SHIFT};
+    keys[1] = {'K', MOD_CONTROL};
+    keys[2] = {VK_XBUTTON2};
+    keys[3] = {VK_LBUTTON, MOD_ALT};
+    CHECK(checkShortcuts(keys) == KeyConflict::None);
+    keys[4] = keys[1];
+    CHECK(checkShortcuts(keys) == KeyConflict::Duplicate);
+    for (UINT vk : {VK_F13, VK_F24, VK_LBUTTON, VK_RBUTTON, VK_PROCESSKEY, VK_LWIN, VK_SHIFT}) {
+        keys[4] = {vk};
+        CHECK(checkShortcuts(keys) == KeyConflict::Reserved);
+    }
+    keys[4] = {VK_F4, MOD_ALT};
+    CHECK(checkShortcuts(keys) == KeyConflict::Reserved);
+    keys[4] = {VK_F12};
+    keys[shortcut::NewTab] = {};
+    CHECK(checkShortcuts(keys) == KeyConflict::None);
     CHECK(keysym(VK_CONTROL, 0, true) == 0xffeb);
     CHECK(keysym(VK_CONTROL, 0, false) == 0xffe3);
     CHECK(keysym(VK_CONTROL, 1 << 24, true) == 0xffe4);

@@ -131,8 +131,10 @@ void Window::drawHome() {
         link(Details, 54, 144, tr(L"查看连接详情", L"Connection details"));
         if (highPerformance && lastReport->failure == Failure::Media)
             link(Standard, 208, 168, tr(L"切换为标准模式", L"Use standard mode"));
+        else if (!workspace.transfers.empty())
+            link(Tasks, 208, 220, tr(L"查看传输任务", L"View transfer tasks"));
         else if (unfinishedTransfer)
-            c.label(tr(L"传输中断，请核对已保存的项目", L"Transfer interrupted. Check saved items."),
+            c.label(tr(L"复制中断，请重新选择项目", L"Copy interrupted. Select items again."),
                     box(210, 512, 365, 30), 13, ui.warning);
     } else if (highPerformance && !historyOpen && error.empty()) {
         c.label(message, box(62, 490, 526, 23), 13, status);
@@ -241,6 +243,12 @@ void Window::drawLogin() {
 void Window::drawPreferences() {
     auto& c = canvas;
     c.label(tr(L"画面模式", L"Display profile"), box(side, 92, sideWidth, 34), 19, ui.ink, true);
+    if (!workspace.transfers.empty() && (!lastReport || error.empty())) {
+        auto taskLink = box(side + 196, 92, 146, 34);
+        if (hover == Tasks) c.fill(taskLink, ui.wash, 7);
+        c.center(tr(L"查看传输任务", L"Transfer tasks"), taskLink, 13, ui.accent);
+        homeButton(Tasks, taskLink);
+    }
     auto mode = [&](Id id, Profile value, float x, wchar_t glyph, const wchar_t* title,
                     const wchar_t* detail, const wchar_t* resolution) {
         auto bounds = box(x, 140, 108, 64);

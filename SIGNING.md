@@ -2,9 +2,9 @@
 
 ## 中文
 
-[公开预览版 v0.12.0-beta.4](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.12.0-beta.4) 使用 `CorgiDesk Release` 签署 SHA-256 清单，EXE 暂无 Windows 数字签名。发布公钥指纹为 `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F`。使用前请通过独立渠道确认指纹。
+[公开预览版 v0.13.0-beta.1](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.13.0-beta.1) 使用 `CorgiDesk Release` 签署 SHA-256 清单，EXE 暂无 Windows 数字签名。发布公钥指纹为 `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F`。使用前请通过独立渠道确认指纹。
 
-下载便携包时，同时下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。仅下载便携包时，下面示例的最后一项换成 `CorgiDesk-v0.12.0-beta.4-windows-x64.zip`。
+下载便携包时，同时下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。仅下载便携包时，下面示例的最后一项换成 `CorgiDesk-v0.13.0-beta.1-windows-x64.zip`。
 
 ### 核对 GPG 签名和 SHA-256
 
@@ -26,9 +26,9 @@ python tools/verify_release.py "$folder" --fingerprint "$fp" --only CorgiDesk.ex
 
 ## English
 
-[Public preview v0.12.0-beta.4](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.12.0-beta.4) ships with a checksum manifest signed by `CorgiDesk Release`. The EXE has no Windows Authenticode signature. Confirm the primary fingerprint `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F` through an independent channel.
+[Public preview v0.13.0-beta.1](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.13.0-beta.1) ships with a checksum manifest signed by `CorgiDesk Release`. The EXE has no Windows Authenticode signature. Confirm the primary fingerprint `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F` through an independent channel.
 
-For the portable ZIP, download `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `CorgiDesk-release-key.asc` alongside it. Use `--only CorgiDesk-v0.12.0-beta.4-windows-x64.zip` in the example below.
+For the portable ZIP, download `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `CorgiDesk-release-key.asc` alongside it. Use `--only CorgiDesk-v0.13.0-beta.1-windows-x64.zip` in the example below.
 
 ### Verify the GPG signature and SHA-256 checksums
 

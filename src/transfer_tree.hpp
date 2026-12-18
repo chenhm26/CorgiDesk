@@ -1,8 +1,11 @@
 #pragma once
 #include "transfer_paths.hpp"
+#include <array>
+#include <atomic>
 #include <memory>
 #include <set>
 #include <stop_token>
+#include <vector>
 
 namespace fit {
 
@@ -21,23 +24,30 @@ struct FileIdentity {
 };
 
 struct UploadItem {
+    static constexpr size_t blockSize = 256 * 1024;
+    using BlockHash = std::array<uint8_t, 32>;
+
     std::wstring path;
     FileIdentity identity;
-    FILETIME modified;
+    FILETIME created, modified;
     uint64_t size;
     unsigned depth;
     bool directory;
+    std::vector<BlockHash> hashes;
 
     DiskHandle reopen() const;
+    void readVerifiedBlock(HANDLE file, uint64_t offset, std::vector<uint8_t>& bytes) const;
 };
 
 struct UploadPlan {
+    std::wstring alternateName;
     std::vector<UploadItem> items;
     uint64_t bytes{};
     size_t directories{}, hidden{}, pathUnits{};
 };
 
-std::shared_ptr<const UploadPlan> scanUpload(const std::wstring& source, std::stop_token stop = {});
+std::shared_ptr<UploadPlan> scanUpload(const std::wstring& source, std::stop_token stop = {},
+                                      std::atomic<uint64_t>* checkedBytes = nullptr);
 bool localTransferPath(const std::wstring& path);
 std::wstring nameKey(std::wstring_view name);
 void renameNew(HANDLE file, const std::wstring& destination);
@@ -49,7 +59,8 @@ public:
     explicit StagedTree(const std::wstring& destination);
     ~StagedTree();
     const std::wstring& path() const { return root; }
-    void directory(const std::wstring& path);
+    HANDLE rootHandle() const { return handle.get(); }
+    DiskHandle directory(const std::wstring& path);
     void record(const std::wstring& path, HANDLE file);
     void publish(const std::wstring& destination, bool temporary);
 

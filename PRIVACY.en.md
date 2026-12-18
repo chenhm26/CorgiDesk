@@ -1,4 +1,4 @@
-CorgiDesk privacy notice · 17 December 2026
+CorgiDesk privacy notice · 18 December 2026
 
 You can connect without saving anything. CorgiDesk never saves your login password or uploads your history, screen, keystrokes or clipboard contents to the developer.
 
@@ -32,11 +32,17 @@ CorgiDesk uses the system resolver for hostnames and your credentials to sign in
 
 In Standard mode, if traffic stops, CorgiDesk requests a small picture over the same encrypted connection to check for a response. The optional Windows IME sends committed characters as keystrokes without clipboard sharing. This option resets on disconnect.
 
+Shortcut assignments apply to the current session only. Send text requires sharing. The preview stays on this PC. Confirming replaces the Mac clipboard and pastes only after verification while the viewer is still focused. Cancelling the paste does not restore the previous Mac clipboard.
+
 Connection details can show versions, steps, mode, error category and performance numbers. Copy summary replaces the Windows clipboard with the previewed text. CorgiDesk never sends this summary automatically. Display settings for reconnection stay in memory in the current window.
 
 Clipboard sharing starts off and resets to off on disconnect. The two devices check for clipboard and file transfer support at connection time without exchanging clipboard contents. You can opt in at sign-in or switch sharing on or off under Clipboard in the viewer toolbar. Copy and paste can transfer content between devices only while sharing is on. Sharing stays off if the Mac does not offer its native clipboard.
 
 Images, files and folders require an encrypted session. When you select, drop or paste items, CorgiDesk scans names, paths, sizes and subfolders locally, including hidden items. After you confirm, it sends the destination path, folder structure, names and content to the Mac. Cancellation or disconnection can leave partial items on the Mac.
+
+Uploads and direct saves have an in-memory task list. It includes device name, address, port, account, paths, status, staging paths where cleanup failed and file metadata for retries, even when you do not save your address or username. SHA-256 hashes of upload blocks stay in local memory for content checks. All windows in this instance can display the list. Disconnecting or deleting a profile leaves the list intact. Use Clear batch in View tasks to remove one batch or exit to clear the list. Saved copies and any remaining staging files stay in place.
+
+Getting Finder selections in File manager and retrying downloads replace the Mac clipboard with paths. Retries require you to check the paths again. CorgiDesk never retries automatically.
 
 When you press Left Ctrl+C in Finder, CorgiDesk requests file addresses and content. If only names and icons are available, it sends Option + Command + C and checks the paths against your selection before downloading. Copy files and folders from Finder, Send copied items to selected Finder folder, and Use selection also send this shortcut and ask you to review the paths. These path requests replace the Mac clipboard contents.
 

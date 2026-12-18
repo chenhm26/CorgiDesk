@@ -88,6 +88,7 @@ def exercise(proc, server, folder):
                 summary = value_of(user.GetDlgItem(dialog, 401))
                 assert ("3 个文件" in summary or "3 files" in summary) and "119.6 KiB" in summary
                 assert "文件夹" not in summary and "folders" not in summary
+                assert "修改时间" not in original and "modification" not in original
                 assert not user.GetWindowLongW(user.GetDlgItem(dialog, 402), -16) & 0x200000
                 snapshot(dialog, "review-default")
                 for code, name in ((408, "Desktop"), (409, "Documents"), (410, "Pictures"), (407, "Downloads")):
@@ -95,8 +96,11 @@ def exercise(proc, server, folder):
             if shortcut:
                 choose(*shortcut)
             if target:
-                assert "资料" in value_of(user.GetDlgItem(dialog, 402))
+                paths = value_of(user.GetDlgItem(dialog, 402))
+                assert "资料" in paths
                 assert "隐藏" in original or "hidden" in original
+                assert "修改时间" in original or "modification" in original
+                assert "资料\\中文" in paths and "零.txt" not in paths
                 fill(path, "/Users/test/../bad")
                 send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
                 assert user.IsWindow(dialog) and value_of(hint) != original
@@ -106,6 +110,8 @@ def exercise(proc, server, folder):
                 assert value_of(hint) != invalid
                 fill(path, target)
                 assert value_of(hint) != invalid and value_of(path) == target
+                assert "修改时间" in value_of(hint) or "modification" in value_of(hint)
+                assert value_of(user.GetDlgItem(dialog, 402)) == paths
                 snapshot(dialog, "review-upload")
             button = wait_for(lambda: user.GetDlgItem(dialog, 1 if accept else 2))
             send(button, 0xf5, 0, 0)
@@ -270,7 +276,7 @@ def exercise(proc, server, folder):
         x = width // 2 + round(219 * scale)
         y = height - round(64 * scale)
         assert pixel(x - round(22 * scale), y - round(10 * scale)) != bytes(3)
-        assert menu_items(window, "transfer") == {64}, "Busy transfers can only be cancelled"
+        assert menu_items(window, "transfer") == {64, 70}, "Busy transfers allow cancellation and task review only"
         mouse(window, x, y)
         while True:
             cmd, current, data = file_packet()
@@ -296,6 +302,56 @@ def exercise(proc, server, folder):
         # A single confirmation covers both roots, with one user-chosen parent on the Mac.
         assert user.SetPropW(window, "CorgiDeskTestFolder", 1)
         target = "/Users/test/项目 A"
+        tree = folder / "资料"
+        leaf = tree / "中文" / "零.txt"
+        leaf.unlink()
+        menu_items(window, "transfer", select=65)
+        dialog = transfer_dialog(window)
+        hint = value_of(user.GetDlgItem(dialog, 405))
+        assert "修改时间" not in hint and "modification" not in hint
+        assert "资料\\中文" not in value_of(user.GetDlgItem(dialog, 402))
+        send(user.GetDlgItem(dialog, 2), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
+        leaf.touch()
+        # The first and last nonempty subfolders and a parent with only
+        # subdirectories need a warning. Empty folders and the root do not.
+        (tree / "a-first" / "inner" / "empty").mkdir(parents=True)
+        (tree / "empty").mkdir()
+        menu_items(window, "transfer", select=65)
+        dialog = transfer_dialog(window)
+        paths = value_of(user.GetDlgItem(dialog, 402))
+        assert "empty" not in paths
+        for name in (r"资料\a-first", r"资料\a-first\inner", r"资料\中文"):
+            assert any(line.endswith(name) for line in paths.splitlines()), paths
+        hint = value_of(user.GetDlgItem(dialog, 405))
+        assert "3 个子目录" in hint or "3 subfolders" in hint, hint
+        snapshot(dialog, "review-dates")
+        send(user.GetDlgItem(dialog, 2), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
+        (tree / "a-first" / "inner" / "empty").rmdir()
+        (tree / "a-first" / "inner").rmdir()
+        (tree / "a-first").rmdir()
+        (tree / "empty").rmdir()
+        # A large list must remain readable without truncating the last path.
+        for index in range(150):
+            (tree / (f"{index:03d}-" + "x" * 116) / "empty").mkdir(parents=True)
+        menu_items(window, "transfer", select=65)
+        dialog = transfer_dialog(window)
+        next_page = user.GetDlgItem(dialog, 412)
+        assert next_page and user.IsWindowVisible(next_page)
+        listing = user.GetDlgItem(dialog, 402)
+        first = value_of(listing)
+        assert "资料\\000-" in first
+        send(next_page, 0xf5, 0, 0)
+        assert "资料\\149-" in value_of(listing)
+        send(user.GetDlgItem(dialog, 411), 0xf5, 0, 0)
+        assert value_of(listing) == first
+        send(user.GetDlgItem(dialog, 2), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
+        for index in range(150):
+            dated = tree / (f"{index:03d}-" + "x" * 116)
+            (dated / "empty").rmdir()
+            dated.rmdir()
         paste(True, target)
         acknowledge(receive("one file.bin", target))
         tx, destination = message(2)

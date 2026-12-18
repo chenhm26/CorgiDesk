@@ -4,6 +4,20 @@ import zlib
 from loopback import read, rect, update
 
 
+def dated(header, created=1_600_000_000, modified=1_700_000_000):
+    # Mac UTCDateTime, including distinct creation and modification fractions.
+    birth = ((created + 2_082_844_800) << 16) + 0x4000
+    write = ((modified + 2_082_844_800) << 16) + 0xc000
+    return header[:50] + pack(">5Q", birth, write, write, write, 0) + header[90:]
+
+
+def check_dates(path, created=1_600_000_000, modified=1_700_000_000):
+    info = path.stat()
+    birth = info.st_birthtime_ns if hasattr(info, "st_birthtime_ns") else info.st_ctime_ns
+    assert birth == created * 10**9 + 250_000_000, (path, birth)
+    assert info.st_mtime_ns == modified * 10**9 + 750_000_000, (path, info.st_mtime_ns)
+
+
 def transfer(peer, folder):
     def field(data):
         return pack(">I", len(data)) + data
@@ -43,7 +57,7 @@ def transfer(peer, folder):
 
     total = 33 * 1024 * 1024 + 17
     # The real Mac included 263 bytes after the ordinary item's terminated name.
-    header = item(b"A B.bin", total) + bytes([0xa5]) * 263
+    header = dated(item(b"A B.bin", total)) + bytes([0xa5]) * 263
     peer.sendall(message(100, tx, summary(total)) + message(101, tx, header))
     compressor = zlib.compressobj()
     for offset in range(0, total, 65536):
@@ -55,7 +69,8 @@ def transfer(peer, folder):
     destination = bytes(8) + b"\0\x0b~/Downloads\0"
     tx, _ = receive(2, destination)
     assert receive(100, summary(total))[0] == tx
-    assert receive(101, item(b"A B.bin", total))[0] == tx
+    check_dates(folder / "A B.bin")
+    assert receive(101, dated(item(b"A B.bin", total)))[0] == tx
     for offset in range(0, total, 32768):
         expected = bytes([offset // 65536 % 251]) * min(total - offset, 32768)
         assert receive(102, field(expected))[0] == tx
@@ -68,11 +83,14 @@ def transfer(peer, folder):
                  message(102, tx, field(b"new")) + message(104, tx, b""))
     assert receive(5, b"")[0] == tx
     tx, _ = receive(1, request)
-    peer.sendall(message(100, tx, summary(0)) + message(101, tx, item(b"A B.bin", 0)) +
+    # Exercise the 48-bit seconds field beyond the 2040 low-word rollover.
+    future = 2_250_000_000
+    peer.sendall(message(100, tx, summary(0)) + message(101, tx, dated(item(b"A B.bin", 0), modified=future)) +
                  message(104, tx, b""))
     tx, _ = receive(2, destination)
     receive(100, summary(0))
-    receive(101, item(b"empty.bin", 0))
+    check_dates(folder / "empty.bin", modified=future)
+    receive(101, dated(item(b"empty.bin", 0), modified=future))
     receive(104, bytes(4))
     peer.sendall(message(200, tx, bytes(2)))
     tx, _ = receive(1, request)
@@ -103,15 +121,19 @@ def transfer(peer, folder):
     # A final regular filename may have no trailing NUL. A complete file's
     # end record may omit the status word.
     peer.sendall(message(100, new_tx, pack(">II5QI", 1, 0, 3, 3, 1, 0, 0, 0)))
-    peer.sendall(message(101, new_tx, item(b"A B.bin", 3)[:-1]))
+    # Absent creation time and an unrepresentable modification time leave
+    # the Windows defaults intact, without wrapping or losing the contents.
+    incoming = item(b"A B.bin", 3)[:-1]
+    peer.sendall(message(101, new_tx, incoming[:58] + b"\xff" * 8 + incoming[66:]))
     peer.sendall(message(102, new_tx, field(b"new")) + message(104, new_tx, b""))
     # One encrypted transaction carries the complete tree in pre-order.
     def entry(name, depth, size=None, kind=None):
         name = name.encode()
         folder = size is None
-        return (pack(">B41xQ40xHHHIHH", kind or (2 if folder else 1), size or 0,
-                     16 if folder else 0, depth, 0o40755 if folder else 0o100644, 126,
-                     len(name), 0) + name + b"\0")
+        header = pack(">B41xQ40xHHHIHH", kind or (2 if folder else 1), size or 0,
+                      16 if folder else 0, depth, 0o40755 if folder else 0o100644, 126,
+                      len(name), 0)
+        return dated(header + name + b"\0", modified=1_700_000_000 + depth)
 
     def tree(files, folders, size):
         return pack(">II5QI", 0, 0, size, size, files, 0, folders, 0)
@@ -128,6 +150,9 @@ def transfer(peer, folder):
             frames += [message(101, tx, entry("zero", 1, 0)), message(101, tx, entry("b.txt", 1, 5))]
     peer.sendall(b"".join(frames) + message(104, tx, bytes(4)))
     tx, _ = receive(2, destination)
+    info = (folder / "new.bin").stat()
+    birth = info.st_birthtime if hasattr(info, "st_birthtime") else info.st_ctime
+    assert birth > 1_600_000_000 and info.st_mtime > 1_600_000_000
     assert receive(100, tree(3, 3, 10))[0] == tx
     made, parents = {}, []
     for _ in range(6):
@@ -139,6 +164,7 @@ def transfer(peer, folder):
         assert depth <= len(parents)
         parents = parents[:depth]
         rel = "/".join(parents + [name])
+        check_dates(folder / rel, modified=1_700_000_000 + depth)
         if kind == 2:
             parents.append(name)
             made[rel] = None

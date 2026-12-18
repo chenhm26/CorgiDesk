@@ -139,6 +139,31 @@ static void finderBatch() {
     CHECK(copy(text(large)).code == ClipCode::TooLarge);
 }
 
+static void finderPathList() {
+    auto text = [](std::string data) { return number(1) + flavor("public.utf8-plain-text", data); };
+    auto paths = [&](std::string data) { return decode(text(data), 0, PasteType::Path); };
+    const std::string plain = "/test/01-说明.txt /test/02-empty.bin /test/03-中文目录";
+    CHECK((paths(plain).paths == std::vector<std::string>{
+        "/test/01-说明.txt", "/test/02-empty.bin", "/test/03-中文目录"}));
+    const std::string quoted = "'/test/图 片.bin' '/test/nested A'";
+    CHECK((paths(quoted).paths == std::vector<std::string>{"/test/图 片.bin", "/test/nested A"}));
+    CHECK((paths("/test/a '/test/b c' /test/d").paths ==
+           std::vector<std::string>{"/test/a", "/test/b c", "/test/d"}));
+    CHECK(paths("/test/My Folder").paths == std::vector<std::string>{"/test/My Folder"});
+    CHECK(paths("'/test/O'Brien Folder'").paths == std::vector<std::string>{"/test/O'Brien Folder"});
+    CHECK(paths("'/test/parent /child'").paths == std::vector<std::string>{"/test/parent /child"});
+    CHECK(paths("/test/a '/test/a'").code == ClipCode::Invalid);
+    CHECK(paths("/test/a '/test/b").code == ClipCode::Invalid);
+    CHECK(paths("'/test/a' relative").code == ClipCode::Invalid);
+    CHECK(paths("/test/a /test/../b").code == ClipCode::Invalid);
+    CHECK(decode(text(plain), 0, PasteType::Copy).code == ClipCode::Text);
+    CHECK(decode(text(quoted)).text == quoted);
+    std::string large = "/test/0";
+    for (size_t i = 1; i < fileCountLimit; ++i) large += " /test/" + std::to_string(i);
+    CHECK(paths(large).paths.size() == fileCountLimit);
+    CHECK(paths(large + " /test/extra").code == ClipCode::TooMany);
+}
+
 static void bounds() {
     auto one = number(1) + flavor("public.utf8-plain-text", "ok");
     CHECK(decode(one, 1).code == ClipCode::Invalid);
@@ -158,6 +183,7 @@ int main() {
         paths();
         copyShortcut();
         finderBatch();
+        finderPathList();
         bounds();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

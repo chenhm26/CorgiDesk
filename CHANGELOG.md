@@ -1,5 +1,29 @@
 # 更新记录 / Changelog
 
+## 0.13.0-beta.1 · 2026-12-18
+
+**Windows x64 公开预览版** · [下载免安装包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.13.0-beta.1/CorgiDesk-v0.13.0-beta.1-windows-x64.zip) · [下载验证](SIGNING.md)
+
+- 在「传输 → 文件管理器」选择双向传输项目，遇到可预知的重名时选择跳过、保留两份或取消。
+- 在「查看任务」按顶层项目查看结果、取消或重试。断开后先用原账号重连并重新授权。上传缺少回执时先核对访达，接收重试需重新选择相同路径。
+- 在「Mac → 快捷键」统一设置 24 项键盘或鼠标快捷键。强制退出组合键无响应时，可改为展开苹果菜单，再自行选择「强制退出…」。
+- 支持 Windows 拼音选词与取消。另可预览多行文字，开启共享后核对 Mac 剪贴板内容再粘贴。
+- 修复上传时漏检同大小、同修改时间的内容变化。跳过重名项后释放候选名，下载重试保留清理失败的暂存路径。
+- 解决访达把多个路径放在同一行时只识别一项的问题。传输提示和任务列表都将主动跳过的项目排除在剩余数量之外。
+- 传输时尝试保留创建和修改时间。发送预览列出 Mac 写入子项时可能改变修改时间的非空子目录。
+- 在一台 Mac 上实测时，上传中断后首项仍显示已完成。重连后只重传了第二项。Mac 保留了残件并为新目录改名，回传的 3 个文件哈希均一致。
+
+**Windows x64 public preview** · [Portable ZIP](https://github.com/chenhm26/CorgiDesk/releases/download/v0.13.0-beta.1/CorgiDesk-v0.13.0-beta.1-windows-x64.zip) · [Verify downloads](SIGNING.md)
+
+- File manager lets you select files and folders in both directions. Skip, keep both or cancel when a name clash is known in advance.
+- View tasks, cancel or retry individual top-level items. Reconnect with the original account and enable sharing again. Check unacknowledged uploads in Finder. Reselect matching Finder paths for download retries.
+- Customize keyboard and mouse bindings for 24 actions under Mac → Shortcuts. If the Force Quit chord fails, switch to the Apple menu and choose Force Quit yourself.
+- Select or cancel Windows Pinyin candidates. Separately, preview multiline text and paste after verifying the Mac clipboard with sharing enabled.
+- Uploads detect changed content even when size and modification time match. Skipping a duplicate leaves its proposed name available. Download retries retain staging paths where cleanup failed.
+- Fixed a case where multiple Finder paths on one line appeared as a single item. Both the completion message and the task list now exclude skipped items from the remaining count.
+- Transfers try to preserve creation and modification times. The preview lists nonempty subfolders whose modification times may change when the Mac writes their contents.
+- In a test on one Mac, the first item stayed complete after a TCP disconnect. We reconnected and retried only the second item. The Mac kept the partial copy and renamed the new folder. All three files matched their original hashes on return.
+
 ## 0.12.0-beta.4 · 2026-12-17
 
 **公开预览版** · Windows x64。[下载免安装包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.12.0-beta.4/CorgiDesk-v0.12.0-beta.4-windows-x64.zip) · [下载验证](SIGNING.md)

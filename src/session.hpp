@@ -72,6 +72,8 @@ public:
     void suspend(bool paused);
     void key(int id, uint32_t symbol, bool down, bool repeat = false);
     void character(uint32_t codepoint);
+    void shortcut(size_t index);
+    void openAppleMenu();
     void release();
     void refresh();
     Picture picture();
@@ -86,9 +88,9 @@ public:
     void image(std::string png = {});
     void macFilePath();
     void downloadFile(std::string path, std::wstring destination,
-                      std::shared_ptr<ClipboardFiles> cache = {});
+                      std::shared_ptr<ClipboardFiles> cache = {}, std::shared_ptr<FileReceipt> receipt = {});
     void uploadFile(std::wstring source, std::string directory = "~/Downloads",
-                    std::shared_ptr<const UploadPlan> plan = {});
+                    std::shared_ptr<const UploadPlan> plan = {}, std::shared_ptr<FileReceipt> receipt = {});
     FileProgress fileProgress();
     std::optional<ClipResult> takeClipboard();
     void stop();
@@ -112,7 +114,7 @@ public:
 
 private:
     class Connection;
-    enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character,
+    enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character, Shortcut,
                         Release, Refresh, ClipOff, Pull, Copy, Push,
                         Scroll, Mode, Suspend, SelectScreen, Limit, Quality, Bandwidth, Image, Path, Upload, Download };
     struct Command {
@@ -128,6 +130,7 @@ private:
         std::wstring localPath{};
         std::shared_ptr<ClipboardFiles> cache{};
         std::shared_ptr<const UploadPlan> plan{};
+        std::shared_ptr<FileReceipt> receipt{};
     };
     void enqueue(Command command);
     void enter(Phase phase);

@@ -238,9 +238,13 @@ void Window::pictureMenu() {
     }
     separator();
     if (!highPerformance) item(8, tr(L"Windows 输入法", L"Windows IME"), windowsIme);
+    item(80, tr(L"快捷键…", L"Shortcuts…"));
+    if (!readOnly && clip.enabled && session->encrypted) item(81, tr(L"发送一段文字…", L"Send text…"));
     item(3, tr(L"刷新画面", L"Refresh"));
     item(5, tr(L"连接提示音", L"Connection chimes"), chimes);
     int choice = trackMenu(menu, PictureMenu);
+    if (choice == 80) return showShortcuts();
+    if (choice == 81) return composeText();
     if (choice == 1 || choice == 2) session->fullQuality(choice == 2);
     if (choice == 3) session->refresh();
     if (choice == 4) session->muted = !session->muted;
@@ -248,7 +252,8 @@ void Window::pictureMenu() {
     if (choice == 8) {
         windowsIme = !windowsIme;
         SetFocus(hwnd);
-        clipNotice(windowsIme ? tr(L"已切换到 Windows 输入法", L"Using Windows IME")
+        clipNotice(windowsIme ? tr(L"已切换到 Windows 输入法。若文字未显示，请切回 Mac 输入法",
+                                    L"Windows IME on. If text is missing, switch back to Mac input.")
                               : tr(L"已切回 Mac 输入法", L"Using the Mac input method"));
     }
     if (choice == 6 || choice == 7) {
@@ -272,13 +277,20 @@ const wchar_t* Window::transferRestriction() const {
 }
 
 void Window::transferMenu() {
-    if (auto reason = transferRestriction()) return clipNotice(reason);
+    if (auto reason = transferRestriction()) {
+        if (!workspace.transfers.empty()) return showTasks();
+        return clipNotice(reason);
+    }
     auto menu = CreatePopupMenu();
     if (!menu) return;
     if (transferDeadline || pendingCopy) {
+        if (activeBatch) AppendMenuW(menu, MF_STRING, 70, tr(L"查看任务…", L"View tasks…"));
         AppendMenuW(menu, MF_STRING, 64, tr(L"取消传输", L"Cancel transfer"));
     } else {
         if (session->appleFiles) {
+            AppendMenuW(menu, MF_STRING, 69, tr(L"文件管理器…", L"File manager…"));
+            AppendMenuW(menu, MF_STRING, 70, tr(L"查看任务…", L"View tasks…"));
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_STRING, 63, tr(L"选择文件发送到 Mac…", L"Send files to Mac…"));
             AppendMenuW(menu, MF_STRING, 67, tr(L"选择文件夹发送到 Mac…", L"Send folders to Mac…"));
             AppendMenuW(menu, MF_STRING, 65, tr(L"发送 Windows 已复制的项目…", L"Send copied Windows items…"));
@@ -292,6 +304,8 @@ void Window::transferMenu() {
         AppendMenuW(menu, MF_STRING, 60, tr(L"取回 Mac 剪贴板图片", L"Get clipboard image from Mac"));
     }
     int choice = trackMenu(menu, TransferMenu);
+    if (choice == 69) showFileManager();
+    if (choice == 70) showTasks();
     if (choice >= 60 && choice <= 68) nativeTransfer(choice);
 }
 
@@ -304,6 +318,7 @@ void Window::action(Id id) {
         return;
     }
     if (id == Details) return showDiagnostics();
+    if (id == Tasks) return showTasks();
     if (!viewing) {
         if (session && id != Connect) return;
         error.clear();
@@ -396,6 +411,19 @@ void Window::positionIme() {
     ImmReleaseContext(hwnd, context);
 }
 
+void Window::trackImePointer(Point p) {
+    if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= toolsBottom()) {
+        toolbarPointer.reset();
+        return;
+    }
+    // The candidate window can trigger another hit test and mouse move
+    // without moving the pointer. A click at that same spot still counts.
+    if (composing && (toolbarPointer != p || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
+                      (GetAsyncKeyState(VK_RBUTTON) & 0x8000)))
+        cancelComposition();
+    toolbarPointer = p;
+}
+
 void Window::cancelComposition() {
     highSurrogate = 0;
     if (!composing) return;
@@ -425,7 +453,9 @@ void Window::imeCharacter(wchar_t unit) {
 void Window::resetInput() {
     cancelComposition();
     showTip = false;
-    leftCtrlDown = pasteOnSuccess = copyAfterKey = allowFinderKey = false;
+    leftCtrlDown = pasteOnSuccess = allowFinderKey = false;
+    heldKeys.clear();
+    shortcutModifiers = panKey = 0;
     pressed = Empty;
     panning = false;
     mask = wheelDelta = horizontalDelta = 0;
@@ -434,7 +464,7 @@ void Window::resetInput() {
     if (viewing) session->release();
 }
 
-void Window::pointer(UINT msg, Point p) {
+void Window::pointer(UINT msg, Point p, WPARAM flags) {
     if (fullscreen && msg == WM_MOUSEMOVE && !mask && !panning && pressed == Empty) {
         bool show = p.y < px(4) || (revealBar && p.y < px(barHeight + strip()));
         if (show != revealBar) {
@@ -443,16 +473,22 @@ void Window::pointer(UINT msg, Point p) {
             redraw();
         }
     }
-    if (composing && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN))
-        cancelComposition();
-    if (msg != WM_MOUSEMOVE) pasteOnSuccess = allowFinderKey = false;
+    // Microsoft Pinyin can commit the raw preedit and consume the first click
+    // before WM_LBUTTONDOWN. Cancel when the pointer enters our local controls.
+    if (msg == WM_MOUSEMOVE) trackImePointer(p);
+    if (composing && mouseTrigger(msg, flags)) cancelComposition();
+    // Releasing a bound mouse button is part of the same copy/paste gesture.
+    if (mouseTrigger(msg, flags)) pasteOnSuccess = allowFinderKey = false;
     if (panning) {
         if (msg == WM_MOUSEMOVE) {
             view.pan(p.x - last.x, p.y - last.y);
             last = p;
             SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
             redraw();
-        } else if (msg == WM_MBUTTONUP) {
+        } else if ((msg == WM_MBUTTONUP && panKey == VK_MBUTTON) ||
+                   (msg == WM_LBUTTONUP && panKey == VK_LBUTTON) ||
+                   (msg == WM_RBUTTONUP && panKey == VK_RBUTTON) ||
+                   (msg == WM_XBUTTONUP && panKey == mouseTrigger(WM_XBUTTONDOWN, flags))) {
             panning = false;
             ReleaseCapture();
         }
@@ -492,13 +528,9 @@ void Window::pointer(UINT msg, Point p) {
     if (!point) return;
     if (remoteCursor && !readOnly) SetCursor(remoteCursor);
     if (msg != WM_MOUSEMOVE) SetFocus(hwnd);
-    auto image = view.bounds();
-    if (!mask && msg == WM_MBUTTONDOWN &&
-        (image.width > width || image.height > height - top())) {
-        panning = true;
-        last = p;
-        SetCapture(hwnd);
-        return;
+    if (auto key = mouseTrigger(msg, flags); key && !mask && GetFocus() == hwnd) {
+        auto binding = findShortcut(workspace.shortcuts, {key, shortcutModifiers | mouseModifiers(flags)});
+        if (runShortcut(binding, false, p)) return;
     }
     if (readOnly) return;
     int next = mask;
@@ -518,6 +550,7 @@ void Window::pointer(UINT msg, Point p) {
     default: return;
     }
     if (next == mask) return;
+    if (next) forwardModifiers();
     if (!mask && next) SetCapture(hwnd);
     if (next & ~mask) {
         DWORD now = GetMessageTime();
@@ -541,15 +574,21 @@ void Window::wheel(UINT msg, Point p, WPARAM flags) {
     auto target = hit(p);
     if (p.y < toolsBottom() || panning || target == FilePanel || target == CancelFiles ||
         target == BackToReview || target == UseFolder) return;
-    p.y -= top();
     int delta = GET_WHEEL_DELTA_WPARAM(flags);
-    if (LOWORD(flags) & MK_CONTROL) {
-        view.zoom(view.scale() * std::pow(1.15, double(delta) / WHEEL_DELTA), p);
-        redraw();
-        return;
+    if (!mask && delta && msg == WM_MOUSEWHEEL && GetFocus() == hwnd) {
+        auto binding = findShortcut(workspace.shortcuts, {mouseTrigger(msg, flags), shortcutModifiers | mouseModifiers(flags)});
+        if (binding == shortcut::ZoomIn || binding == shortcut::ZoomOut) {
+            double amount = std::abs(delta) / double(WHEEL_DELTA);
+            view.zoom(view.scale() * std::pow(1.15, binding == shortcut::ZoomIn ? amount : -amount), {p.x, p.y - top()});
+            redraw();
+            return;
+        }
+        if (view.remote(p.x, p.y - top()) && runShortcut(binding, false, p)) return;
     }
+    p.y -= top();
     auto point = view.remote(p.x, p.y);
     if (!point || readOnly) return;
+    forwardModifiers();
     bool horizontal = msg == WM_MOUSEHWHEEL;
     auto& pending = horizontal ? horizontalDelta : wheelDelta;
     if (session->preciseScroll) {
@@ -591,26 +630,74 @@ void Window::changeFocus(bool backwards) {
     redraw();
 }
 
+void Window::forwardModifiers() {
+    for (auto& key : heldKeys) {
+        if (key.forwarded) continue;
+        session->key(key.id, key.symbol, true);
+        key.forwarded = true;
+        if (key.symbol == commandKey) leftCtrlDown = true;
+    }
+}
+
+bool Window::runShortcut(shortcut::Action id, bool repeat, Point point) {
+    if (id == shortcut::Count) return false;
+    if (id >= shortcut::NewTab && id <= shortcut::CloseTab) {
+        if (!tabbed && id != shortcut::NewTab) return false;
+        if (repeat) return true;
+        if (id == shortcut::NewTab) newTab();
+        else if (id == shortcut::CloseTab) closeTab(false);
+        else {
+            auto groupTabs = tabs();
+            auto index = size_t(std::ranges::find(groupTabs, this) - groupTabs.begin());
+            index += id == shortcut::PreviousTab ? groupTabs.size() - 1 : 1;
+            groupTabs[index % groupTabs.size()]->activateTab();
+        }
+        return true;
+    }
+    if (id == shortcut::ExitFull && !fullscreen) return false;
+    if (repeat) return true;
+    for (auto& key : heldKeys) key.used = true;
+    if (id >= shortcut::Fit && id <= shortcut::Full) {
+        static constexpr Id actions[]{Fit, Original, ViewOnly, Full};
+        action(actions[id - shortcut::Fit]);
+    } else if (id == shortcut::ExitFull) {
+        setFullscreen(false);
+    } else if (inputPaused()) {
+        return true;
+    } else if (id == shortcut::ZoomIn || id == shortcut::ZoomOut) {
+        action(id == shortcut::ZoomIn ? Bigger : Smaller);
+    } else if (id == shortcut::Pan) {
+        auto image = view.bounds();
+        if (mask || (image.width <= width && image.height <= height - top())) return false;
+        panKey = workspace.shortcuts[id].key;
+        panning = true;
+        last = point;
+        SetCapture(hwnd);
+    } else if (id >= shortcut::FetchText) {
+        return clipboardShortcut(id);
+    } else if (!readOnly && !mask) {
+        // Session::shortcut releases remote input. Restore held modifiers only
+        // when the next ordinary keystroke or pointer action needs them.
+        for (auto& key : heldKeys) key.forwarded = false;
+        leftCtrlDown = false;
+        sendMacShortcut(id, forceQuitViaMenu);
+    }
+    return true;
+}
+
 bool Window::keyboard(MSG& msg) {
     if (!selected || !IsWindowEnabled(hwnd)) return true;
     UINT key = UINT(msg.wParam);
     bool down = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
     bool repeat = (msg.lParam & (1 << 30)) != 0;
-    if (key == VK_F12) {
-        if (down && !repeat) newTab();
-        return true;
-    }
-    if (tabbed && (GetKeyState(VK_CONTROL) < 0 || leftCtrlDown) && (key == VK_TAB || key == VK_F4)) {
-        if (down && !repeat) {
-            if (key == VK_F4) closeTab(false);
-            else {
-                auto groupTabs = tabs();
-                auto index = size_t(std::ranges::find(groupTabs, this) - groupTabs.begin());
-                index += GetKeyState(VK_SHIFT) < 0 ? groupTabs.size() - 1 : 1;
-                groupTabs[index % groupTabs.size()]->activateTab();
-            }
-        }
-        return true;
+    const UINT modifier = shortcutModifier(key);
+    const UINT mods = heldModifiers() | shortcutModifiers;
+    const auto binding = findShortcut(workspace.shortcuts, {key, mods});
+    if (!viewing && binding >= shortcut::NewTab && binding <= shortcut::CloseTab &&
+        (msg.hwnd == hwnd || (key >= VK_F1 && key <= VK_F12) || (mods & MOD_ALT) ||
+         ((mods & MOD_CONTROL) && (key == VK_TAB || key == VK_NEXT || key == VK_PRIOR)))) {
+        // Never steal text or editing shortcuts from login and search fields.
+        if (runShortcut(binding, !down || repeat, {})) return true;
     }
     if (!viewing) {
         if (devicePage && down && !repeat) {
@@ -688,29 +775,56 @@ bool Window::keyboard(MSG& msg) {
     }
     if (!current() || GetFocus() != hwnd) return true;
     if (key == VK_F4 && (msg.lParam & (1 << 29))) return false;
-    if (key >= VK_F8 && key <= VK_F11) {
-        static constexpr Id actions[]{Fit, Original, ViewOnly, Full};
-        // Pinyin can swallow F10 down but still deliver its release. A normal
-        // down cancels composition, so the release can only enter view-only.
-        bool stopControl = !down && key == VK_F10 && composing && !readOnly && GetFocus() == hwnd;
-        if ((down && !repeat) || stopControl) action(actions[key - VK_F8]);
-        return true;
-    }
-    if (windowsIme && (composing || key == VK_PROCESSKEY)) return true;
-    if (key == VK_ESCAPE && choosingFolder) {
+    if (key == VK_ESCAPE && choosingFolder && !composing) {
         if (down && !repeat) chooseFolder(false);
         return true;
     }
-    if (key == VK_ESCAPE && fullscreen) {
-        if (down) setFullscreen(false);
+    if (windowsIme && (composing || key == VK_PROCESSKEY)) {
+        // Microsoft Pinyin may deliver only the release of the view-only key.
+        // A release can stop control but must never restore it.
+        if (binding == shortcut::ViewOnly && !readOnly && (!down || !repeat)) action(ViewOnly);
         return true;
     }
-    if (inputPaused()) return true;
-    if (clipboardKey(key, down, repeat)) return true;
-    if (readOnly) return true;
-    if (key == VK_CONTROL && !(msg.lParam & (1 << 24))) leftCtrlDown = down;
-    auto symbol = down ? keysym(key, msg.lParam, macKeys, leftCtrlDown) : 0;
+    if (panning && !down && key == panKey) {
+        panning = false;
+        ReleaseCapture();
+        return true;
+    }
+    if (modifier) {
+        if (down) shortcutModifiers |= modifier;
+        else shortcutModifiers &= ~modifier;
+    }
+    if (down && !repeat) pasteOnSuccess = allowFinderKey = false;
+    if (down && binding != shortcut::Count) {
+        POINT cursor{};
+        if (binding == shortcut::Pan) {
+            GetCursorPos(&cursor);
+            ScreenToClient(hwnd, &cursor);
+        }
+        if (runShortcut(binding, repeat, {int(cursor.x), int(cursor.y)})) return true;
+    }
+    if (readOnly || inputPaused()) return true;
     int id = int(key) | (int((msg.lParam >> 16) & 0x1ff) << 8);
+    if (modifier) {
+        auto held = std::ranges::find(heldKeys, id, &HeldModifier::id);
+        if (down && !repeat && held == heldKeys.end()) {
+            // Wait for a possible custom shortcut before forwarding its modifiers.
+            heldKeys.push_back({id, keysym(key, msg.lParam, macKeys)});
+            bool custom = false;
+            for (size_t i = 0; i < workspace.shortcuts.size(); ++i)
+                if (workspace.shortcuts[i] != defaultShortcuts[i] && (workspace.shortcuts[i].modifiers & modifier))
+                    custom = true;
+            if (!custom) forwardModifiers();
+        } else if (!down && held != heldKeys.end()) {
+            if (!held->used && !held->forwarded) session->key(id, held->symbol, true);
+            if (held->symbol == commandKey) leftCtrlDown = false;
+            session->key(id, 0, false);
+            heldKeys.erase(held);
+        }
+        return true;
+    }
+    if (down && !repeat) forwardModifiers();
+    auto symbol = down ? keysym(key, msg.lParam, macKeys, leftCtrlDown) : 0;
     if (!down || symbol) session->key(id, symbol, down, repeat);
     return true;
 }

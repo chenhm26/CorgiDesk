@@ -2,7 +2,9 @@
 
 # CorgiDesk
 
-**[Download CorgiDesk v0.12.0-beta.4 for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.12.0-beta.4/CorgiDesk-v0.12.0-beta.4-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.12.0-beta.4/CorgiDesk-v0.12.0-beta.4-source.zip) · [Release notes and checksums](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.12.0-beta.4)
+**Public preview v0.13.0-beta.1** adds a two-way file manager and a task list. Retry individual transfers and customize keyboard and mouse shortcuts for 24 actions in one window.
+
+**[Download CorgiDesk v0.13.0-beta.1 for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.13.0-beta.1/CorgiDesk-v0.13.0-beta.1-windows-x64.zip)** · [Offline source](https://github.com/chenhm26/CorgiDesk/releases/download/v0.13.0-beta.1/CorgiDesk-v0.13.0-beta.1-source.zip) · [Release notes and checksums](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.13.0-beta.1)
 
 [简体中文](README.md) · [Privacy](PRIVACY.en.md) · [Security](SECURITY.md) · [Verify downloads](SIGNING.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues) · [Branding](BRANDING.md) · GPL-2.0-or-later
 
@@ -43,6 +45,8 @@ Use **Mac** for picture quality, displays or audio. Use **Transfer** for images 
 
 The Mac input method is the default. In Standard mode, choose **Mac → Windows IME** to send committed characters as keystrokes with clipboard sharing off. The candidate list follows the last click in the desktop. The exact Mac text caret is unavailable. Press F10 while composing to cancel and enter view-only mode. Uncheck the option to switch back to Mac input. It resets on disconnect.
 
+Moving the pointer to the toolbar or tabs cancels unfinished Pinyin. Select a candidate first to keep your text, or press Esc to cancel before clicking.
+
 Some Mac apps ignore emoji sent as keystrokes. If the character is missing from the document, choose [**Edit → Emoji & Symbols**](https://support.apple.com/guide/mac-help/mchlp1560/mac) in the remote Mac app to insert it. This requires control access. Only when the Mac reports Unicode Hex Input as the active layout does the viewer try Option with hexadecimal digits for supplementary characters. Results vary by app and input source. The viewer leaves the Mac keyboard settings unchanged.
 
 ## Appearance and feedback
@@ -67,7 +71,7 @@ Hover over the connection screen icons for their names and current states. From 
 - Within one running copy, a second connection to a host checks the port, account, display mode, live control and sharing permissions, session health and network changes. Confirm to return to a matching desktop. Otherwise cancel or sign in independently.
 - Switching releases held keys and mouse buttons, cancels composition, pending pastes and clipboard-dependent work, and mutes background audio. Confirmed file transfers independent of the clipboard can continue on the original tab. Closing during a transfer defaults to staying connected. Review the affected tabs and transfers before closing a window.
 
-**Test scope**　v0.12.0-beta.4 is a Windows x64 public preview with a GPG-signed SHA-256 manifest. The EXE has no Windows code signature. We tested a view-only encrypted Standard session on one Mac, including tab switching and permission checks when reconnecting to the same target. Cross-session input and file transfers were tested with encrypted loopback peers. Simultaneous connections to two Macs, LAN discovery, VPN changes and concurrent audio still need live testing.
+**Test scope**　This Windows x64 preview has a GPG-signed SHA-256 manifest. The EXE has no Windows code signature. Tests on one Mac covered Pinyin selection and cancellation, key and middle-click bindings, multiline paste, multiple selections in Finder, two-way folder transfers, and cancelling and retrying selected items. After a TCP disconnect, we reconnected and retried only the incomplete folder. All three files matched their original SHA-256 hashes on return. The Force Quit chooser opened through the Apple menu on that Mac. The direct key combination did not open it. Two Macs at once, VPN changes and concurrent audio still need live testing.
 
 ## Reconnecting and privacy
 
@@ -91,6 +95,18 @@ After startup, press Esc in Devices to return to the form with the most recent a
 
 ## Share text with a Mac
 
+**v0.13 shortcuts** · Open **Mac → Shortcuts** to change the Windows bindings for 24 actions under **Send to Mac**, **Display and control**, and **Tabs and clipboard**. This guide lists the defaults. The eight Mac actions start as **Menu only**. Click **Send** to run one immediately. View-only mode allows editing but disables sending.
+
+**Open the Force Quit window** · The default sends Command + Option + Esc. If the chooser does not appear, click the Apple menu on the Mac and choose **Force Quit…**. Press Esc to cancel.
+
+To use your existing binding, try **Focus menu bar** first. If the Apple logo highlights, press Esc, then open **Mac → Shortcuts**, turn on **Use Apple menu for Force Quit** and click **Apply**. Your key or mouse binding and the row’s **Send** button now send Control + F2 followed by ↓. Choose **Force Quit…** yourself when the menu opens. If the Mac has disabled menu bar focus, ↓ may go to the active app. The switch resets on disconnect.
+
+Click a binding, then press a key or combination, click a middle or side button, or turn the wheel over that field. You can add Ctrl, Alt or Shift. Left and right clicks require a modifier. Press Esc to cancel recording. For example, record Ctrl + Shift + K for Spotlight and click **Apply**. Binding a single letter takes over that key during normal typing. Mouse shortcuts act over the remote desktop.
+
+Each binding can have one action. To reuse F10, first change or clear **Toggle view only**. Click **Apply** to update all tabs until the app exits. Use **Default** for an individual local action or **Reset all defaults**, then click **Apply**. Clipboard shortcuts still require the corresponding sharing permissions.
+
+**v0.13 text preview** · With control and sharing enabled, choose **Mac → Send text**, enter text and preview it. **Send and paste** replaces the Mac clipboard. The viewer sends Command+V only after matching the read-back with the viewer still focused. It adds no Return. Existing line breaks are preserved, so check each line before pasting into a terminal.
+
 **Clipboard sharing is off by default.** In the viewer toolbar, choose **Clipboard → Share the Mac clipboard → Apply**. Uncheck the box and apply to turn it off again. You can also enable sharing at sign-in. Sharing resets to off on disconnect. If the Mac does not offer its native clipboard, the option is disabled.
 
 Sharing requires an encrypted session and pauses in View only mode. Text shortcuts transfer up to 64 KiB of plain text per action, including Unicode and line breaks. Use **Transfer** for images. Files also support drag and drop and Left Ctrl+V. CorgiDesk does not monitor the Windows clipboard in the background.
@@ -107,6 +123,20 @@ Native text shortcuts extract plain text from a Mac pasteboard archive. The enti
 
 Use **Transfer ▾** on an encrypted session with Mac native clipboard enabled and View only off. Exit full screen with Esc to see the toolbar. Availability depends on the capabilities announced by the Mac.
 
+### v0.13 File manager and tasks
+
+1. In **File manager**, add Windows files and folders on the left and choose **Send to Mac** to review the destination. For downloads, first select items in Finder. Get the selection on the right, choose a local folder and verify the paths. Getting paths replaces the Mac clipboard. Sizes are unknown before downloading.
+2. Skip, keep both or cancel for duplicate upload names or existing Windows targets. Skipping leaves the suggested name available to later items. Existing Windows items stay intact. CorgiDesk cannot list the Mac destination in advance. Check for any renames in Finder.
+3. In **Transfer → View tasks**, each top-level folder counts once. Ctrl-click to select multiple items. Cancel items or stop the batch. Clipboard copies are temporary and do not count as direct saves.
+4. After a disconnect the sign-in page still shows a link to tasks. Check the Mac identity yourself. Reconnect with the original alias, address, port and account. Enable control and sharing again. Select waiting or incomplete items. For missing receipts, check Finder first and confirm the items are incomplete. Select changed sources again in File manager. For download retries, reselect the exact items in Finder. Retry copies the paths again. Confirm to restart each selection from the beginning.
+5. If cleanup fails after an interrupted download, task details keep each affected staging path even after a successful retry. Check the contents first. **Clear batch** or exiting removes the records and leaves saved files and any remaining staging paths in place.
+
+**Check folder dates** · The upload preview counts and lists nonempty subfolders marked **Date may change**. Scroll or use the page buttons for long lists. The Mac may update these modification times as it writes children. The warning uses the local folder structure. CorgiDesk does not run a date repair tool on the Mac.
+
+Before uploading, CorgiDesk reads each file locally and computes a SHA-256 hash per block. This can take time for large files and you can cancel the scan. Retries check the original list. CorgiDesk also checks each block before sending it. A content change stops the transfer even if the file size and modification time match. Select the changed files again.
+
+### Other transfer options
+
 - Copy a picture on either computer, choose the direction in the menu, then paste in the destination app. Windows sends PNG and accepts PNG, TIFF or JPEG as opaque bitmaps. Limits are 12 MiB per image, 16 million pixels and a 16 MiB archive.
 - **Windows → Mac**. Copy a mix of files and folders in Explorer and press **Left Ctrl+V** in the viewer, or drag them into the viewer. The shortcut requires Command mapping and clipboard shortcuts. You can also select files or folders from **Transfer**. Check the counts, size, hidden items and destination after scanning, then click **Send**.
 - **Choose a Mac destination**. Click **Downloads**, **Desktop**, **Documents** or **Pictures**, or edit the path. Left Ctrl+V cannot reliably identify the current Finder folder. It suggests `~/Downloads`.
@@ -116,7 +146,7 @@ Use **Transfer ▾** on an encrypted session with Mac native clipboard enabled a
 - **If you get text or the icons are too large**, select the items and choose **Transfer → Copy files and folders from Finder**. Check all paths before clicking **Receive**. This action and recovering missing paths from names and icons send Option + Command + C. This replaces the Mac clipboard with paths. Copying plain text never starts a download.
 - **Save directly**. Copy items in Finder and choose **Transfer → Save items copied in Finder**. Choose a new name for one file or folder, or confirm a batch and choose one parent directory. If addresses are missing, copy the paths with Option + Command + C first. Each completed top-level item is renamed into place without overwriting existing items.
 - **Progress and cancellation**. Each folder travels as one tree, including empty files and directories. Click **Cancel** or **Transfer → Cancel transfer** to stop the batch. Errors, view-only mode, disabling sharing, disconnects and three minutes without progress also stop the queue. Completed direct saves remain. An interrupted upload can leave partial items on the Mac.
-- **Limits**. Use local Windows drives. Select up to 256 top-level items, each file under 4 GiB. Each outgoing batch or incoming tree allows up to 100,000 entries and 128 levels below the root, subject to system path, manifest size and disk limits. Hidden files are included. Links, reparse points, Mac resource forks and incompatible names stop the transfer. Permissions and extended attributes are not preserved. Dragging out of the Mac is unsupported.
+- **Limits**. Use local Windows drives. Select up to 256 top-level items, each file under 4 GiB. Each outgoing batch or incoming tree allows up to 100,000 entries and 128 levels below the root, subject to system path, manifest size and disk limits. Hidden files are included. Links, reparse points, Mac resource forks and incompatible names stop the transfer. CorgiDesk tries to preserve creation and modification times. Precision can vary, and the Mac may update a folder’s modification time when adding files. Permissions and extended attributes are not preserved. Dragging out of the Mac is unsupported.
 
 ## Performance
 
@@ -150,7 +180,7 @@ A missing video decoder, a refusal or a 12-second first frame timeout ends the a
 
 ## Limits
 
-One connection per tab. Up to 16384 pixels per side and 40 million pixels total, subject to hardware limits. CorgiDesk uses Mac account authentication (DH type 30) only. The username and password can each be up to 63 UTF-8 bytes. Compressed Apple picture payloads are limited to 31 MiB per rectangle. Dual virtual screens and HDR are unsupported. F8–F12 and system shortcuts can be reserved locally.
+One connection per tab. Up to 16384 pixels per side and 40 million pixels total, subject to hardware limits. CorgiDesk uses Mac account authentication (DH type 30) only. The username and password can each be up to 63 UTF-8 bytes. Compressed Apple picture payloads are limited to 31 MiB per rectangle. Dual virtual screens and HDR are unsupported. Windows may intercept system shortcuts.
 
 Automated tests use a synthetic loopback RFB server, including encrypted Mac sessions, a paced 1 Mbps stream, input, scaling, and continuous 4K desktop patches. The tile decoder has also been checked against a public Mac capture. Real Mac interoperability and WAN performance still need field testing.
 
@@ -167,6 +197,6 @@ ctest --test-dir build --output-on-failure
 py tools/package.py build
 ```
 
-Keep the portable package, matching `*-source.zip` and checksums from `dist/CorgiDesk-v0.12.0-beta.4` together. BUILD.txt records Windows signing status. Check any GPG signature on the checksum file [separately](SIGNING.md). The offline source archive includes dependency sources. The separate `*-repository.zip` snapshot omits Git history and dependency archives. Existing version directories are protected from overwrites. See CONTRIBUTING.md in the source archive for desktop tests and packaging.
+Keep the portable package, matching `*-source.zip` and checksums from `dist/CorgiDesk-v0.13.0-beta.1` together. BUILD.txt records Windows signing status. Check any GPG signature on the checksum file [separately](SIGNING.md). The offline source archive includes dependency sources. The separate `*-repository.zip` snapshot omits Git history and dependency archives. Existing version directories are protected from overwrites. See CONTRIBUTING.md in the source archive for desktop tests and packaging.
 
 CorgiDesk is an independent project licensed under [GPL version 2 or later](LICENSE). See [third-party notices](THIRD_PARTY.md).

@@ -97,6 +97,37 @@ struct TransferReview {
     std::wstring title, summary, paths;
     std::optional<std::string> directory; // Only uploads have an editable destination.
     std::wstring hint{}, details{};
+    bool locked{};
+    std::vector<std::wstring> morePaths{};
+
+    void addUploadLine(std::wstring line) {
+        // Keep long manifests out of a single multiline Win32 edit control.
+        // Never split a path across pages, even for a very long path.
+        auto& page = morePaths.empty() ? paths : morePaths.back();
+        if (!page.empty() && page.size() + line.size() + 2 > 16 * 1024) {
+            morePaths.push_back(std::move(line));
+            return;
+        }
+        if (!page.empty()) page += L"\r\n";
+        page += line;
+    }
+
+    size_t addFolderWarnings(const UploadPlan& plan) {
+        if (plan.directories < 2) return 0;
+        const auto& root = plan.items.front().path;
+        auto name = plan.alternateName.empty() ? root.substr(root.rfind(L'\\') + 1) : plan.alternateName;
+        size_t affected = 0;
+        // In pre-order only a nonempty directory has a deeper next item.
+        // On the tested Mac the root is stamped again after the transfer.
+        for (size_t i = 1; i + 1 < plan.items.size(); ++i) {
+            const auto& dir = plan.items[i];
+            if (!dir.directory || plan.items[i + 1].depth <= dir.depth) continue;
+            ++affected;
+            auto label = chinese ? L"  ·  修改时间可能变化    " : L"  ·  Date may change    ";
+            addUploadLine(label + name + dir.path.substr(root.size()));
+        }
+        return affected;
+    }
 
     void useFinderSelection(std::string path) {
         directory = std::move(path);
@@ -120,9 +151,9 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
     auto updatePath = [&](HWND dialog) {
         wchar_t path[4097]{};
         GetDlgItemTextW(dialog, 403, path, std::size(path));
-        box.selectedFolder = 0;
+        box.selectedButton = 0;
         for (int i = 0; i < int(std::size(folders)); ++i) {
-            if (std::wstring_view(path) == folders[i].path) box.selectedFolder = 407 + i;
+            if (std::wstring_view(path) == folders[i].path) box.selectedButton = 407 + i;
             InvalidateRect(GetDlgItem(dialog, 407 + i), nullptr, FALSE);
         }
         box.invalidPath = false;
@@ -131,10 +162,25 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
         InvalidateRect(dialog, nullptr, FALSE);
     };
     bool ready = false;
+    size_t page = 0;
+    auto showPaths = [&](HWND dialog) {
+        const auto& paths = page ? review.morePaths[page - 1] : review.paths;
+        SetDlgItemTextW(dialog, 402, paths.c_str());
+        if (!send) return;
+        for (int id : {411, 412})
+            ShowWindow(GetDlgItem(dialog, id), review.morePaths.empty() ? SW_HIDE : SW_SHOW);
+        if (review.morePaths.empty()) return;
+        auto status = std::to_wstring(page + 1) + L"/" + std::to_wstring(review.morePaths.size() + 1);
+        SetDlgItemTextW(dialog, 411, zh ? L"上一页" : L"Previous");
+        SetDlgItemTextW(dialog, 412, ((zh ? L"下一页  " : L"Next  ") + status).c_str());
+        EnableWindow(GetDlgItem(dialog, 411), page > 0);
+        EnableWindow(GetDlgItem(dialog, 412), page < review.morePaths.size());
+        ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, TRUE);
+    };
     box.initialize = [&](HWND dialog) {
         SetDlgItemTextW(dialog, 401, review.summary.c_str());
         if (review.paths.ends_with(L"\r\n")) review.paths.resize(review.paths.size() - 2);
-        SetDlgItemTextW(dialog, 402, review.paths.c_str());
+        showPaths(dialog);
         SetDlgItemTextW(dialog, IDCANCEL, zh ? L"取消" : L"Cancel");
         if (send) {
             SetDlgItemTextW(dialog, IDOK, zh ? L"发送" : L"Send");
@@ -145,19 +191,29 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
             for (int i = 0; i < int(std::size(folders)); ++i)
                 SetDlgItemTextW(dialog, 407 + i, zh ? folders[i].zh : folders[i].en);
             updatePath(dialog);
-            ready = true;
+            ready = !review.locked;
+            if (review.locked) {
+                SendDlgItemMessageW(dialog, 403, EM_SETREADONLY, TRUE, 0);
+                for (int id = 406; id <= 410; ++id) EnableWindow(GetDlgItem(dialog, id), FALSE);
+            }
         } else {
             ShowWindow(GetDlgItem(dialog, 403), SW_HIDE);
             ShowWindow(GetDlgItem(dialog, 404), SW_HIDE);
             ShowWindow(GetDlgItem(dialog, 406), SW_HIDE);
             for (int i = 0; i < int(std::size(folders)); ++i)
                 ShowWindow(GetDlgItem(dialog, 407 + i), SW_HIDE);
-            SetDlgItemTextW(dialog, 405, zh ? L"请核对访达返回的路径。文件夹包含子目录和隐藏文件。"
-                : L"Check the paths from Finder. Folders include subfolders and hidden files.");
+            SetDlgItemTextW(dialog, 405, zh ? L"大小和类型未知。文件夹含隐藏项。每个文件须小于 4 GiB，请核对路径。"
+                : L"Size and type unknown. Includes hidden items. Check paths. Each file must be under 4 GiB.");
             SetDlgItemTextW(dialog, IDOK, zh ? L"接收" : L"Receive");
         }
     };
     box.command = [&](HWND dialog, int id, int event) {
+        if (send && (id == 411 || id == 412) && event == BN_CLICKED) {
+            if (id == 411 && page) --page;
+            if (id == 412 && page < review.morePaths.size()) ++page;
+            showPaths(dialog);
+            return true;
+        }
         if (ready && id >= 407 && id < 407 + int(std::size(folders)) && event == BN_CLICKED) {
             SetDlgItemTextW(dialog, 403, folders[id - 407].path);
             return true;
@@ -197,6 +253,8 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
 
 struct Window::UploadScan {
     TransferReview review{};
+    std::atomic<uint64_t> checkedBytes{};
+    uint64_t displayedBytes{};
     std::vector<std::shared_ptr<const UploadPlan>> plans;
     size_t count{}, folders{}, hidden{};
     uint64_t bytes{};
@@ -212,9 +270,25 @@ void Window::sendFiles(std::vector<std::wstring> paths, bool fromClipboard, std:
     if (paths.empty() || !canTransferFiles() || transferDeadline) return;
     if (paths.size() > fileCountLimit) throw ClipCode::TooMany;
     resetInput();
+    auto before = interruptions;
+    TransferItems items;
+    std::set<std::wstring> names;
+    for (const auto& path : paths) {
+        auto name = path.substr(path.rfind(L'\\') + 1);
+        auto resolved = resolveName(path, {}, name, names);
+        if (!resolved || !canTransferFiles() || before != interruptions || !current()) return;
+        auto item = std::make_shared<TransferItem>(path);
+        if (resolved->empty()) item->skip();
+        else if (*resolved != name) item->alternateName = *resolved;
+        items.push_back(std::move(item));
+    }
     clipboardUpload = fromClipboard;
     uploadDirectory = std::move(finderSelection);
-    for (const auto& path : paths) fileQueue.push_back({path, {}});
+    fileQueue = std::move(items);
+    scanFiles();
+}
+
+void Window::scanFiles() {
     fileTitle = tr(L"正在检查文件和文件夹…", L"Checking files and folders…");
     fileDetails = tr(L"核对后再发送，可随时取消", L"Review before sending. You can cancel at any time.");
     fileMeter = FileMeter(GetTickCount64());
@@ -222,15 +296,20 @@ void Window::sendFiles(std::vector<std::wstring> paths, bool fromClipboard, std:
     scan = std::make_shared<UploadScan>();
     redraw();
     try {
-        scanWorker = std::jthread([result = scan, paths = std::move(paths), target = hwnd,
+        scanWorker = std::jthread([result = scan, items = fileQueue, retry = bool(activeBatch), target = hwnd,
                                     generation = ++scanGeneration](std::stop_token stop) {
             try {
-                std::set<std::wstring> names;
                 size_t units = 0;
-                for (auto& path : paths) {
-                    auto plan = scanUpload(path, stop);
-                    auto name = path.substr(path.rfind(L'\\') + 1);
-                    if (!names.insert(nameKey(name)).second) throw ClipCode::Exists;
+                for (auto& item : items) {
+                    if (item->state() == TaskState::Skipped) {
+                        result->plans.push_back({});
+                        continue;
+                    }
+                    const auto& path = item->local;
+                    auto plan = scanUpload(path, stop, &result->checkedBytes);
+                    if (retry && (!item->upload || !sameSource(*item->upload, *plan)))
+                        throw ClipCode::SourceChanged;
+                    plan->alternateName = item->alternateName;
                     result->count += plan->items.size();
                     units += plan->pathUnits;
                     if (result->count > treeLimit || units > pathBudget) throw ClipCode::TreeLimit;
@@ -256,14 +335,27 @@ void Window::uploadScanned(WPARAM generation) {
     scanWorker.join();
     if (!canTransferFiles()) return cancelTransfer();
     try {
-        if (scan->error) throw *scan->error;
+        if (scan->error) {
+            auto index = scan->plans.size();
+            auto code = *scan->error;
+            if (index >= fileQueue.size()) throw code;
+            auto item = fileQueue[index];
+            item->error = code;
+            nativeResult({code});
+            return clipNotice((item->savedName() + L" · " + notice).c_str());
+        }
         if (clipboardUpload && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
         // The file channel needs a path. Neither the default nor a selected item
         // identifies Finder's frontmost folder, so both require explicit review.
         auto& review = scan->review;
         review = {chinese, tr(L"发送到 Mac", L"Send to Mac"), {}, {}, {}};
-        if (tabbed) review.title += L" · " + displayName;
-        if (uploadDirectory.empty()) {
+        review.title += L" · " + displayName;
+        if (activeBatch) {
+            review.locked = true;
+            review.directory = uploadDirectory;
+            review.hint = tr(L"将从头重传所选项目，请确认设备和目标目录。",
+                             L"Restart selected items. Check the Mac and destination.");
+        } else if (uploadDirectory.empty()) {
             review.directory = "~/Downloads";
             review.hint = tr(L"无法识别访达当前目录，请核对上方路径。",
                              L"Cannot detect the current Finder folder. Check the path above.");
@@ -281,7 +373,22 @@ void Window::uploadScanned(WPARAM generation) {
             tr(L" 个文件夹   ·   ", scan->folders == 1 ? L" folder   ·   " : L" folders   ·   ");
         review.summary += fileSize(scan->bytes);
         if (scan->hidden) review.summary += tr(L"   ·   含隐藏项 ", L"   ·   Hidden items ") + std::to_wstring(scan->hidden);
-        for (const auto& entry : fileQueue) review.paths += entry.local + L"\r\n";
+        for (const auto& entry : fileQueue) {
+            auto line = entry->local;
+            if (entry->state() == TaskState::Skipped) line += tr(L"  ·  跳过", L"  ·  Skip");
+            else if (!entry->alternateName.empty()) line += L"  →  " + entry->alternateName;
+            review.addUploadLine(std::move(line));
+        }
+        size_t affected = 0;
+        for (const auto& plan : scan->plans)
+            if (plan) affected += review.addFolderWarnings(*plan);
+        if (affected) {
+            auto count = std::to_wstring(affected);
+            review.details = chinese
+                ? L"也会发送隐藏项，重名可能改名。" + count + L" 个子目录的修改时间可能变化。"
+                : L"Includes hidden items. Names and modification times of " + count +
+                  (affected == 1 ? L" subfolder may change." : L" subfolders may change.");
+        }
         if (current()) reviewUpload();
         else {
             pendingReview = true;
@@ -305,17 +412,22 @@ void Window::reviewUpload() {
     try {
         auto choice = confirmFiles(hwnd, batch->review);
         if (batch != scan) return;
-        if (choice == ReviewChoice::Cancel || !canTransferFiles()) return clearFileQueue();
+        if (choice == ReviewChoice::Cancel || !canTransferFiles() || !current()) return clearFileQueue();
         if (clipboardUpload && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
         if (choice == ReviewChoice::Finder) {
             choosingFolder = true;
             fileTitle = tr(L"在访达中单击选中一个文件夹", L"Select one folder in Finder");
             return redraw();
         }
+        if (activeBatch && (transferTarget() != activeBatch->target ||
+                            *batch->review.directory != activeBatch->directory)) {
+            clearFileQueue();
+            return clipNotice(tr(L"目标已变，请重新选择文件", L"Destination changed. Select the files again."));
+        }
         uploadDirectory = std::move(*batch->review.directory);
-        for (size_t i = 0; i < fileQueue.size(); ++i) fileQueue[i].upload = std::move(scan->plans[i]);
+        for (size_t i = 0; i < fileQueue.size(); ++i) fileQueue[i]->upload = std::move(scan->plans[i]);
         scan.reset();
-        nextFile();
+        beginFileQueue();
     } catch (ClipCode code) {
         nativeResult({code});
     }
@@ -348,6 +460,20 @@ void Window::finishFinderRequest(ClipResult result) {
     finderRequest = FinderRequest::None;
     auto expected = std::move(finderNames);
     finderNames.clear();
+    if (request == FinderRequest::Retry || request == FinderRequest::Manager) {
+        if (!canTransferFiles() || !current() || !allowFinderKey || !clipboardFocus(hwnd) ||
+            clipboardSequence(hwnd) != clipSequence || result.code != ClipCode::Path || result.paths.empty()) {
+            clearFileQueue();
+            return clipNotice(tr(L"未获取有效路径，请在访达重新选择", L"Select the items in Finder again."));
+        }
+        if (request == FinderRequest::Manager) return showFileManager(std::move(result.paths));
+        if (!activeBatch || activeBatch->target != transferTarget() ||
+            !std::ranges::is_permutation(fileQueue, result.paths, {}, &TransferItem::remote)) {
+            clearFileQueue();
+            return clipNotice(tr(L"访达选区与重试清单不符，请重新选择", L"Select exactly the same items in Finder."));
+        }
+        return reviewDownloads(fileQueue);
+    }
     if (request == FinderRequest::Pick) {
         if (!choosingFolder || !scan || !canTransferFiles()) return cancelTransfer();
         transferDeadline = UINT64_MAX;
@@ -417,9 +543,6 @@ void Window::receiveFiles(std::vector<std::string> paths, bool toClipboard) {
         names.front() = saveAs(hwnd, title, names.front());
         if (names.front().empty()) return;
     } else {
-        std::set<std::wstring> keys;
-        for (auto& name : names)
-            if (!keys.insert(nameKey(name)).second) throw ClipCode::Exists;
         TransferReview review{chinese, tr(L"从 Mac 接收", L"Receive from Mac"),
                               std::to_wstring(paths.size()) + tr(L" 个项目", L" items"), {}, {}};
         if (tabbed) review.title += L" · " + displayName;
@@ -433,12 +556,218 @@ void Window::receiveFiles(std::vector<std::string> paths, bool toClipboard) {
         for (auto& name : names) name = folder + name;
     }
     if (!canTransferFiles() || transferDeadline) return;
+    TransferItems items;
     for (size_t i = 0; i < paths.size(); ++i)
-        fileQueue.push_back({std::move(names[i]), std::move(paths[i])});
+        items.push_back(std::make_shared<TransferItem>(std::move(names[i]), std::move(paths[i])));
+    if (!toClipboard) return reviewDownloads(std::move(items));
+    fileQueue = std::move(items);
+    beginFileQueue();
+}
+
+void Window::showFileManager(std::vector<std::string> paths) {
+    if (!canTransferFiles() || transferDeadline || pendingCopy || !current()) return;
+    resetInput();
+    auto before = interruptions;
+    auto local = std::move(selection);
+    selection = {};
+    Dialog panel{Dialog::Manager, chinese, tr(L"文件管理器", L"File manager")};
+    auto refresh = [&](HWND d) {
+        std::wstring list;
+        for (auto& path : local.windows) list += (list.empty() ? L"" : L"\r\n") + path;
+        SetDlgItemTextW(d, 951, list.c_str());
+        EnableWindow(GetDlgItem(d, IDOK), !local.windows.empty());
+        EnableWindow(GetDlgItem(d, 957), !local.windows.empty());
+    };
+    panel.initialize = [&](HWND d) {
+        SetDlgItemTextW(d, 961, tr(L"Windows · 要发送的项目", L"Windows · Items to send"));
+        SetDlgItemTextW(d, 962, (L"Mac · " + displayName).c_str());
+        SetDlgItemTextW(d, 963, tr(L"接收到 Windows 文件夹", L"Save to this Windows folder"));
+        SetDlgItemTextW(d, 954, tr(L"浏览…", L"Browse…"));
+        SetDlgItemTextW(d, 955, tr(L"添加文件", L"Add files"));
+        SetDlgItemTextW(d, 956, tr(L"添加文件夹", L"Add folders"));
+        SetDlgItemTextW(d, 957, tr(L"清空", L"Clear"));
+        SetDlgItemTextW(d, 958, tr(L"读取访达选区（替换 Mac 剪贴板）", L"Get selection (replaces Mac clipboard)"));
+        SetDlgItemTextW(d, 959, tr(L"← 另存到 Windows…", L"← Save to Windows…"));
+        SetDlgItemTextW(d, IDOK, tr(L"发送到 Mac →", L"Send to Mac →"));
+        SetDlgItemTextW(d, IDCANCEL, tr(L"关闭", L"Close"));
+        SetDlgItemTextW(d, 405, tr(L"先在访达选中要接收的项目。发送到 Mac 时，下一步可指定目标文件夹。每批最多 256 项。",
+            L"Select items in Finder before opening this panel. Choose the Mac destination on the next screen. Up to 256 items."));
+        SendDlgItemMessageW(d, 953, EM_SETLIMITTEXT, 32767, 0);
+        SetDlgItemTextW(d, 953, local.folder.c_str());
+        std::wstring list;
+        for (auto& path : paths) list += (list.empty() ? L"" : L"\r\n") + toWindows(path);
+        SetDlgItemTextW(d, 952, list.c_str());
+        EnableWindow(GetDlgItem(d, 959), !paths.empty());
+        refresh(d);
+    };
+    panel.command = [&](HWND d, int id, int event) {
+        if (event != BN_CLICKED) return false;
+        if (id == 957) {
+            local.windows.clear();
+            refresh(d);
+            return true;
+        }
+        if (id >= 954 && id <= 956) {
+            try {
+                auto picked = choosePaths(d, id != 955, panel.title.c_str(), id == 956);
+                if (picked.empty()) return true;
+                if (id == 954) SetDlgItemTextW(d, 953, picked.front().c_str());
+                else {
+                    if (local.windows.size() + picked.size() > fileCountLimit) throw ClipCode::TooMany;
+                    for (auto& path : picked)
+                        if (std::ranges::find(local.windows, path) == local.windows.end()) local.windows.push_back(path);
+                    refresh(d);
+                }
+            } catch (ClipCode code) {
+                SetDlgItemTextW(d, 405, code == ClipCode::TooMany ? tr(L"每批最多 256 个项目", L"Select up to 256 items.")
+                    : tr(L"请重新选择本机路径", L"Select a local path again."));
+            }
+            return true;
+        }
+        if (id == 958 || id == 959) {
+            local.folder = getText(GetDlgItem(d, 953));
+            if (!local.folder.empty() && !local.folder.ends_with(L'\\')) local.folder += L'\\';
+            if (id == 959 && (local.folder.empty() || !localTransferPath(local.folder + L"test"))) {
+                SetDlgItemTextW(d, 405, tr(L"请选择可用的本机保存目录，不能使用链接。", L"Choose an existing local folder without links."));
+                SetFocus(GetDlgItem(d, 953));
+                return true;
+            }
+            EndDialog(d, id);
+            return true;
+        }
+        return false;
+    };
+    auto choice = panel.show(hwnd);
+    if (!canTransferFiles() || !current() || interruptions != before || transferDeadline || pendingCopy) return;
+    try {
+        if (choice == IDOK) return sendFiles(std::move(local.windows), false);
+        if (choice == 958) {
+            clipSequence = clipboardSequence(hwnd);
+            allowFinderKey = true;
+            requestFinderPath(FinderRequest::Manager);
+            if (pendingCopy) selection = std::move(local);
+        } else if (choice == 959 && !paths.empty()) {
+            TransferItems items;
+            for (auto& path : paths) {
+                auto name = toWindows(path.substr(path.rfind('/') + 1));
+                if (!validLocalName(name)) throw ClipCode::InvalidFile;
+                items.push_back(std::make_shared<TransferItem>(local.folder + name, path));
+            }
+            reviewDownloads(std::move(items));
+        }
+    } catch (ClipCode code) {
+        nativeResult({code});
+    }
+}
+
+std::optional<std::wstring> Window::resolveName(const std::wstring& source, const std::wstring& parent,
+                                                 const std::wstring& name, std::set<std::wstring>& reserved) {
+    const bool local = !parent.empty();
+    auto available = [&](const std::wstring& candidate) {
+        if (reserved.contains(nameKey(candidate))) return false;
+        if (!local) return true;
+        if (!localTransferPath(parent + candidate)) throw ClipCode::InvalidFile;
+        if (GetFileAttributesW((parent + candidate).c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+        if (GetLastError() != ERROR_FILE_NOT_FOUND) throw ClipCode::Failed;
+        return true;
+    };
+    auto accept = [&](const std::wstring& candidate) {
+        reserved.insert(nameKey(candidate));
+        return parent + candidate;
+    };
+    if (available(name)) return accept(name);
+    auto dot = name.rfind(L'.');
+    if (dot == 0 || dot == name.npos) dot = name.size();
+    std::wstring alternative;
+    for (int n = 2; n <= 9999; ++n) {
+        auto candidate = name.substr(0, dot) + L" (" + std::to_wstring(n) + L")" + name.substr(dot);
+        if (candidate.size() > 255) break;
+        if (available(candidate)) { alternative = std::move(candidate); break; }
+    }
+    Dialog conflict{Dialog::Conflict, chinese, tr(L"已存在同名项目", L"Name already in use")};
+    conflict.initialize = [&](HWND d) {
+        SetDlgItemTextW(d, 401, tr(L"原文件将保留。可跳过此项或另存为新名称。",
+            L"Keep the original. Skip this item or save a second copy."));
+        SetDlgItemTextW(d, 402, (source + L"\r\n→ " + parent + name).c_str());
+        SetDlgItemTextW(d, 405, alternative.empty() ? tr(L"请缩短文件名后重试", L"Shorten the name first.")
+                                                   : (parent + alternative).c_str());
+        SetDlgItemTextW(d, 701, tr(L"跳过", L"Skip"));
+        SetDlgItemTextW(d, IDCANCEL, tr(L"取消", L"Cancel"));
+        SetDlgItemTextW(d, IDOK, tr(L"保留两份", L"Keep both"));
+        EnableWindow(GetDlgItem(d, IDOK), !alternative.empty());
+    };
+    conflict.command = [](HWND d, int id, int) {
+        if (id != 701) return false;
+        EndDialog(d, id);
+        return true;
+    };
+    auto choice = conflict.show(hwnd);
+    if (choice == 701) return std::wstring{};
+    if (choice != IDOK || alternative.empty()) return std::nullopt;
+    return accept(alternative);
+}
+
+void Window::reviewDownloads(TransferItems items) {
+    if (!canTransferFiles() || !current() || items.empty() || items.size() > fileCountLimit)
+        return clearFileQueue();
+    auto before = interruptions;
+    auto ready = [&] { return canTransferFiles() && current() && before == interruptions; };
+    TransferReview review{chinese, tr(L"另存到 Windows · ", L"Save to Windows · ") + displayName,
+        std::to_wstring(items.size()) + tr(L" 个项目 · 不覆盖已有文件", L" items · No overwrites"), {}, {}};
+    std::set<std::wstring> reserved;
+    std::vector<std::wstring> destinations;
+    transferDeadline = UINT64_MAX;
+    try {
+        for (auto& item : items) {
+            const auto& target = item->local;
+            auto split = target.rfind(L'\\') + 1;
+            auto resolved = resolveName(toWindows(item->remote), target.substr(0, split), target.substr(split), reserved);
+            if (!resolved || !ready()) return cancelTransfer();
+            auto& path = *resolved;
+            destinations.push_back(path);
+            review.paths += toWindows(item->remote) + L"\r\n  → " +
+                (path.empty() ? tr(L"跳过", L"Skip") : path) + L"\r\n";
+        }
+        if (confirmFiles(hwnd, review) != ReviewChoice::Confirm || !ready()) return cancelTransfer();
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (destinations[i].empty()) items[i]->skip();
+            else items[i]->local = std::move(destinations[i]);
+        }
+        fileQueue = std::move(items);
+        transferDeadline = 0;
+        beginFileQueue();
+    } catch (ClipCode code) {
+        transferDeadline = 0;
+        nativeResult({code});
+    }
+}
+
+TransferTarget Window::transferTarget() const {
+    return {fullAddress(host), sessionUser, sessionAlias};
+}
+
+void Window::beginFileQueue() {
+    // Clipboard files are a single temporary selection. Never retain cache
+    // paths or count them as files saved to the user's Windows folder.
+    if (!pendingFiles && !activeBatch) {
+        activeBatch = std::make_shared<TransferBatch>(transferTarget(), uploadDirectory, fileQueue, true);
+        workspace.transfers.push_back(activeBatch);
+    }
+    while (fileIndex < fileQueue.size() && fileQueue[fileIndex]->state() == TaskState::Skipped) ++fileIndex;
+    if (fileIndex == fileQueue.size()) {
+        clearFileQueue();
+        return clipNotice(tr(L"已跳过全部项目", L"All items skipped."));
+    }
     nextFile();
 }
 
-void Window::clearFileQueue() {
+void Window::clearFileQueue(ClipCode reason) {
+    selection = {};
+    if (activeBatch) {
+        if (fileIndex < fileQueue.size()) fileQueue[fileIndex]->stop(reason);
+        activeBatch->busy = false;
+        activeBatch.reset();
+    }
     pendingReview = false;
     if (scanWorker.joinable()) {
         scanWorker.request_stop();
@@ -460,7 +789,8 @@ void Window::clearFileQueue() {
 
 void Window::nextFile() {
     if (!canTransferFiles()) return cancelTransfer();
-    const auto& item = fileQueue.at(fileIndex);
+    auto& item = *fileQueue.at(fileIndex);
+    item.start();
     richTransfer = true;
     auto now = GetTickCount64();
     fileMeter = FileMeter(now);
@@ -468,12 +798,47 @@ void Window::nextFile() {
     else fileTitle = item.remote.empty() ? tr(L"发送 ", L"Sending ") : tr(L"接收 ", L"Receiving ");
     fileTitle += std::to_wstring(fileIndex + 1) + L"/" + std::to_wstring(fileQueue.size()) +
                  L"   ·   " + item.local.substr(item.local.rfind(L'\\') + 1);
-    if (item.remote.empty()) session->uploadFile(item.local, uploadDirectory, item.upload);
-    else session->downloadFile(item.remote, item.local, pendingFiles);
+    if (item.remote.empty()) session->uploadFile(item.local, uploadDirectory, item.upload, item.receipt);
+    else session->downloadFile(item.remote, item.local, pendingFiles, item.receipt);
     updateFileMeter(now);
 }
 
+void Window::advanceQueue() {
+    while (++fileIndex < fileQueue.size()) {
+        if (fileQueue[fileIndex]->state() != TaskState::Skipped) return nextFile();
+    }
+    if (pendingFiles) {
+        auto code = writeWindowsFiles(hwnd, clipSequence, pendingFiles->files());
+        if (code != ClipCode::File) throw code;
+        publishedFiles = std::move(pendingFiles);
+        clearFileQueue();
+        return clipNotice(tr(L"文件已就绪，请按 Ctrl+V 粘贴。粘贴前勿复制其他内容或退出",
+                             L"Files ready. Paste with Ctrl+V before copying again or exiting."));
+    }
+    std::wstring message;
+    const auto skipped = activeBatch ? activeBatch->count(TaskState::Skipped) : 0;
+    if (activeBatch && activeBatch->remaining())
+        message = tr(L"部分项目未完成，请查看任务", L"Some items remain. See View tasks.");
+    else if (!savedNames.empty()) message = tr(L"Mac 已改名为 ", L"Renamed by Mac to ") + savedNames;
+    else if (skipped)
+        message = tr(L"已完成 ", L"Completed ") + std::to_wstring(activeBatch->count(TaskState::Complete));
+    else if (uploadDirectory.empty()) message = tr(L"已保存所选项目", L"Items saved");
+    else message = tr(L"已发送到 ", L"Sent to ") + toWindows(uploadDirectory);
+    if (skipped) message += tr(L"   ·   已跳过 ", L"   ·   Skipped ") + std::to_wstring(skipped);
+    clearFileQueue();
+    clipNotice(message.c_str());
+}
+
 void Window::updateFileMeter(uint64_t now) {
+    if (scan && scanWorker.joinable()) {
+        auto bytes = scan->checkedBytes.load();
+        if (bytes > scan->displayedBytes) {
+            scan->displayedBytes = bytes;
+            transferDeadline = FileMeter(now).deadline();
+            fileDetails = tr(L"已检查 ", L"Checked ") + fileSize(bytes) + tr(L"   ·   可随时取消", L"   ·   Cancel at any time");
+        }
+        return;
+    }
     fileMeter.update(session->fileProgress(), now);
     transferDeadline = fileMeter.deadline();
     auto p = fileMeter.progress;
@@ -483,7 +848,7 @@ void Window::updateFileMeter(uint64_t now) {
             std::to_wstring(fileIndex + 1) + L"/" + std::to_wstring(fileQueue.size()) +
             L"   ·   " + std::to_wstring(p.items) + L"/" + std::to_wstring(p.itemCount) +
             tr(L" 项   ·   ", L" entries   ·   ") +
-            fileQueue[fileIndex].local.substr(fileQueue[fileIndex].local.rfind(L'\\') + 1);
+            fileQueue[fileIndex]->savedName() + L"  /  " + p.currentName;
         auto percent = p.total ? 100 * p.bytes / p.total : 100 * p.items / std::max<size_t>(1, p.itemCount);
         fileDetails = !percent && p.bytes ? L"<1%" : std::to_wstring(percent) + L"%";
         fileDetails += L"    " + fileSize(p.bytes) + L" / " + fileSize(p.total);
@@ -496,6 +861,8 @@ void Window::updateFileMeter(uint64_t now) {
             fileDetails += std::to_wstring(seconds % 60) + tr(L" 秒", L"s");
         } else fileDetails += tr(L"    等待数据…", L"    Waiting for data…");
     }
+    fileQueue[fileIndex]->progress = fileDetails;
+    if (p.itemCount > 1) fileQueue[fileIndex]->progress += L"   ·   " + p.currentName;
     redraw();
 }
 
@@ -590,29 +957,14 @@ void Window::nativeResult(ClipResult result, bool toClipboard) {
         case ClipCode::File:
         case ClipCode::FileSent:
             if (pendingFiles && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
+            fileQueue.at(fileIndex)->finish(result);
             if (result.code == ClipCode::FileSent && !result.text.empty()) {
-                auto& path = fileQueue.at(fileIndex).local;
+                auto& path = fileQueue.at(fileIndex)->local;
                 auto actual = toWindows(result.text);
                 if (actual != path.substr(path.rfind(L'\\') + 1))
                     savedNames += (savedNames.empty() ? L"" : L", ") + actual;
             }
-            if (++fileIndex < fileQueue.size()) return nextFile();
-            if (pendingFiles) {
-                auto code = writeWindowsFiles(hwnd, clipSequence, pendingFiles->files());
-                if (code != ClipCode::File) throw code;
-                publishedFiles = std::move(pendingFiles);
-                clearFileQueue();
-                return clipNotice(tr(L"文件已就绪，请在 Windows 文件夹按 Ctrl+V 粘贴",
-                                     L"Files ready. Press Ctrl+V in a Windows folder."));
-            }
-            if (result.code == ClipCode::FileSent) {
-                auto message = savedNames.empty() ? tr(L"已发送到 ", L"Sent to ") + toWindows(uploadDirectory)
-                                                 : tr(L"Mac 已改名为 ", L"Renamed by Mac to ") + savedNames;
-                clearFileQueue();
-                return clipNotice(message.c_str());
-            }
-            clearFileQueue();
-            return clipNotice(tr(L"已保存所选项目", L"Items saved"));
+            return advanceQueue();
         case ClipCode::Image:
             copyImage(hwnd, clipSequence, result.text);
             return clipNotice(tr(L"图片已复制到 Windows", L"Image copied to Windows"));
@@ -622,7 +974,7 @@ void Window::nativeResult(ClipResult result, bool toClipboard) {
         }
     } catch (ClipCode error) {
         bool file = !fileQueue.empty();
-        clearFileQueue();
+        clearFileQueue(error);
         if (toClipboard && error == ClipCode::Exists)
             return clipNotice(tr(L"有同名文件，请分批复制", L"Copy files with matching names separately."));
         if (error == ClipCode::TooMany)
@@ -630,7 +982,7 @@ void Window::nativeResult(ClipResult result, bool toClipboard) {
         if (error == ClipCode::TreeLimit)
             return clipNotice(tr(L"目录过深或项目过多，请分批传输", L"Tree too deep or large. Transfer smaller groups."));
         if (error == ClipCode::SourceChanged)
-            return clipNotice(tr(L"源文件已变化，请重新复制", L"Source changed. Copy the items again."));
+            return clipNotice(tr(L"源文件已变化，请在文件管理器中重新选择", L"Source changed. Select again in File manager."));
         if (error == ClipCode::DiskSpace)
             return clipNotice(tr(L"本机磁盘空间不足", L"Not enough local disk space."));
         if (error == ClipCode::Unsupported)

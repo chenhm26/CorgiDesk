@@ -39,10 +39,10 @@ void Window::configureClipboard() {
         else
             label(212, L"当前会话已加密。点顶栏「传输」收发图片和文件。",
                        L"This session is encrypted. Use Transfer for images and files.");
-        label(shortcuts, L"左 Ctrl+C / V 跨设备复制粘贴（需开启 Command 映射）",
-                         L"Left Ctrl+C / V across devices (requires Command mapping)");
-        label(208, L"F6 取回 Mac 文字，F7 发送 Windows 文字。\r\n每次最多传 64 KiB。只读时暂停共享。",
-                   L"F6 gets text from Mac. F7 sends Windows text.\r\nUp to 64 KiB at a time. Sharing pauses in view-only mode.");
+        label(shortcuts, L"启用跨设备复制粘贴快捷键（需开启 Command 映射）",
+                         L"Copy and paste shortcuts (requires Command mapping)");
+        label(208, L"在「Mac → 快捷键」中查看和更改按键。\r\n每次最多传 64 KiB。只读时暂停共享。",
+                   L"View or edit bindings under Mac → Shortcuts.\r\nUp to 64 KiB at a time. Sharing pauses in view-only mode.");
         label(IDOK, L"应用", L"Apply");
         label(IDCANCEL, L"取消", L"Cancel");
         CheckDlgButton(dialog, share, settings.enabled ? BST_CHECKED : BST_UNCHECKED);
@@ -70,8 +70,8 @@ void Window::configureClipboard() {
     applyClipboard();
     if (!clip.enabled) clipNotice(tr(L"共享已关闭", L"Clipboard sharing is off"));
     else if (readOnly) clipNotice(tr(L"只读模式已暂停共享", L"View only pauses clipboard sharing"));
-    else clipNotice(tr(L"F6 取回 Mac 文字    ·    F7 发送 Windows 文字",
-                       L"F6 gets Mac text    ·    F7 sends Windows text"));
+    else clipNotice(tr(L"共享已开启，可在「Mac → 快捷键」查看按键",
+                       L"Sharing enabled. See Mac → Shortcuts for bindings."));
 }
 
 void Window::clipNotice(const wchar_t* text) {
@@ -119,7 +119,7 @@ void Window::cancelTransfer() {
 
 void Window::cancelClipboardRequest() {
     KillTimer(hwnd, clipDelay);
-    pendingCopy = copyAfterKey = pasteOnSuccess = allowFinderKey = false;
+    pendingCopy = pasteOnSuccess = allowFinderKey = false;
     finderNames.clear();
     if (session && transferDeadline && clip.enabled && (!scan || finderRequest == FinderRequest::Pick)) {
         session->setClipboardEnabled(false);
@@ -172,7 +172,7 @@ void Window::requestFinderPath(FinderRequest request, std::vector<std::string> n
 
 void Window::finishTransfer(ClipResult result) {
     if (!transferDeadline || readOnly || !clip.enabled || inputPaused()) return;
-    if (!current() && (fileQueue.empty() || pendingFiles || scan)) return cancelTransfer();
+    if (!current() && (fileQueue.empty() || pendingFiles || !richTransfer)) return cancelTransfer();
     transferDeadline = 0;
     if (richTransfer) return nativeResult(std::move(result));
     if (finderRequest != FinderRequest::None) return finishFinderRequest(std::move(result));
@@ -199,32 +199,37 @@ void Window::finishTransfer(ClipResult result) {
     clipStatus(result.code);
 }
 
-bool Window::clipboardKey(UINT key, bool down, bool repeat) {
+bool Window::clipboardShortcut(shortcut::Action id) {
     if (!clip.enabled) return false;
-    if (down && !repeat) pasteOnSuccess = allowFinderKey = false;
-    if (key == VK_F6 || key == VK_F7) {
-        if (down && !repeat) {
-            if (readOnly) clipNotice(tr(L"只读模式已暂停共享", L"View only pauses clipboard sharing"));
-            else transferText(key == VK_F7);
-        }
+    if (id == shortcut::FetchText || id == shortcut::SendText) {
+        if (readOnly) clipNotice(tr(L"只读模式已暂停共享", L"View only pauses clipboard sharing"));
+        else transferText(id == shortcut::SendText);
         return true;
     }
     if (readOnly || !macKeys || !clip.shortcuts) return false;
-    if (!down && key == 'C' && copyAfterKey) {
-        copyAfterKey = false;
+    if (workspace.shortcuts[id] == defaultShortcuts[id]) {
+        // Only left Ctrl is mapped to Command. Keep right Ctrl available to macOS.
+        if (GetKeyState(VK_RCONTROL) < 0) return false;
+        forwardModifiers();
+        if (!leftCtrlDown) return false;
+    } else {
+        // A custom chord must not change the modifiers on the Mac copy or paste.
+        session->release();
+        for (auto& key : heldKeys) key.forwarded = false;
+        leftCtrlDown = false;
+    }
+    if (id == shortcut::Copy) {
+        if (!leftCtrlDown) session->key(-1, commandKey, true);
+        session->key(-2, 'c', true);
+        session->key(-2, 'c', false);
+        if (!leftCtrlDown) session->key(-1, commandKey, false);
         if (!transferDeadline && finderRequest == FinderRequest::None) {
-            pendingCopy = true;
+            pendingCopy = allowFinderKey = true;
             clipSequence = clipboardSequence(hwnd);
-            // Give the Mac application time to process the forwarded Command+C.
+            // Give the Mac application time to process Command+C.
             SetTimer(hwnd, clipDelay, 250, nullptr);
         }
-        return false;
-    }
-    if (!down || !leftCtrlDown || GetKeyState(VK_RCONTROL) < 0 ||
-        GetKeyState(VK_MENU) < 0 || GetKeyState(VK_SHIFT) < 0) return false;
-    if (key == 'C') copyAfterKey = allowFinderKey = true;
-    if (key != 'V') return false;
-    if (!repeat && clipboardFocus(hwnd)) {
+    } else if (clipboardFocus(hwnd)) {
         if (hasWindowsFiles(hwnd)) nativeTransfer(65);
         else transferText(true, true);
     }

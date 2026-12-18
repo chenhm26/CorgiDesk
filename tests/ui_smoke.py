@@ -345,27 +345,13 @@ def menu_items(window, control, checked=False, restore_system=False, select=None
             assert select in ids, (select, ids)
             assert user.GetMenuStringW(menu, select, label, len(label), 0)  # MF_BYCOMMAND
 
-            def highlighted():
-                for i, command in enumerate(ids):
-                    flags = user.GetMenuState(menu, i, 0x400)
-                    assert flags != -1, "Menu closed while selecting a command"
-                    if flags & 0x80:  # MF_HILITE
-                        return command
-                return None
-
-            # The mouse may already be over a menu item when the popup opens.
-            current = highlighted()
-            for _ in range(count):
-                if current == select:
-                    break
-                assert user.PostMessageW(window, WM_KEYDOWN, 0x28, 1)
-                def moved():
-                    command = highlighted()
-                    return command if command != current else None
-
-                current = wait_for(moved)
-            assert current == select, (current, select)
-            assert user.PostMessageW(window, WM_KEYDOWN, 0x0d, 1)
+            # On inactive desktops the menu loop can ignore posted keys.
+            # Click only this popup's row and check its highlight before release.
+            index = ids.index(select)
+            send(menu_window, 0x01ed, index, 0)  # MN_BUTTONDOWN
+            flags = user.GetMenuState(menu, index, 0x400)
+            assert flags != -1 and flags & 0x80 and not flags & 3, (select, flags)
+            assert user.PostMessageW(menu_window, 0x01ef, index, 0)  # MN_BUTTONUP
             wait_for(lambda: not user.IsWindow(menu_window))
             return label.value
         return {user.GetMenuItemID(menu, i) for i in range(count)

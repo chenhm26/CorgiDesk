@@ -99,8 +99,38 @@ struct PasteItem {
     }
 };
 
+// Finder can put several absolute paths on one line, quoting names with
+// spaces. A plain path from an older peer may itself contain unquoted spaces.
+ClipCode appendPathLine(std::vector<std::string>& selection, std::string_view line) {
+    const bool hasSeparator = line.find(" /") != line.npos || line.find(" '/") != line.npos ||
+                              line.find(" \"/") != line.npos;
+    for (;;) {
+        if (selection.size() >= fileCountLimit) return ClipCode::TooMany;
+        if (line.empty()) return ClipCode::Invalid;
+        std::string_view path;
+        if (line.front() == '\'' || line.front() == '"') {
+            const char quote = line.front();
+            auto end = line.find(quote, 1);
+            // An apostrophe inside a name is not a closing quote.
+            while (end != line.npos && end + 1 < line.size() && line[end + 1] != ' ')
+                end = line.find(quote, end + 1);
+            if (end == line.npos) return ClipCode::Invalid;
+            path = line.substr(1, end - 1);
+            line.remove_prefix(end + 1);
+        } else {
+            path = line.substr(0, hasSeparator ? line.find(' ') : line.npos);
+            line.remove_prefix(path.size());
+        }
+        if (path.ends_with('/')) path.remove_suffix(1);
+        if (!validMacPath(path)) return ClipCode::Invalid;
+        selection.emplace_back(path);
+        if (line.empty()) return ClipCode::Path;
+        line.remove_prefix(1);
+    }
+}
+
 // Only an explicit path request accepts text as an address. Finder can return
-// separate pasteboard items or a single list with one selection per line.
+// separate pasteboard items or a single list across one or more lines.
 ClipCode appendLines(std::vector<std::string>& selection, std::string_view lines, bool labels) {
     if (lines.ends_with('\n')) lines.remove_suffix(1);
     for (;;) {
@@ -110,13 +140,11 @@ ClipCode appendLines(std::vector<std::string>& selection, std::string_view lines
         if (labels) {
             if (line.empty() || line.size() > 1024 || line == "." || line == ".." ||
                 line.find_first_of("/\\:\t") != line.npos) return ClipCode::InvalidFile;
+            selection.emplace_back(line);
         } else {
-            if (line.size() >= 2 && (line.front() == '\'' || line.front() == '"') &&
-                line.front() == line.back()) line = line.substr(1, line.size() - 2);
-            if (line.ends_with('/')) line.remove_suffix(1);
-            if (!validMacPath(line)) return ClipCode::Invalid;
+            auto code = appendPathLine(selection, line);
+            if (code != ClipCode::Path) return code;
         }
-        selection.emplace_back(line);
         if (split == lines.npos) break;
         lines.remove_prefix(split + 1);
     }

@@ -30,6 +30,11 @@ Layout layoutFor(Dialog::Kind kind) {
     case Dialog::Diagnostics: return {26, 598, 580, L'\uE9D9', IDOK};
     case Dialog::DeviceEditor: return {27, 600, 596, L'\uE7F4', 801};
     case Dialog::Sessions: return {26, 640, 480, L'\uE8A7', IDCANCEL};
+    case Dialog::Tasks: return {28, 758, 572, L'\uE9D5', 901};
+    case Dialog::Manager: return {29, 744, 520, L'\uE8B7', 955};
+    case Dialog::Conflict: return {26, 620, 420, L'\uE7BA', IDCANCEL};
+    case Dialog::Shortcuts: return {30, 792, 648, L'\uE765', 1010};
+    case Dialog::Compose: return {26, 624, 460, L'\uE8D2', 402};
     }
     throw std::invalid_argument("Unknown dialog");
 }
@@ -99,6 +104,51 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
     }
 
     switch (spec.kind) {
+    case Dialog::Shortcuts:
+        for (int i = 0; i < 3; ++i) place(1050 + i, 28 + 248 * i, 86, 240, 36, emphasis);
+        place(401, 28, 139, 320, 24, emphasis);
+        place(403, 350, 139, 238, 24, emphasis);
+        for (int i = 0; i < 8; ++i) {
+            int y = 166 + i * 43;
+            place(1000 + i, 28, y + 7, 318, 24, body);
+            place(1010 + i, 350, y, 238, 34, body);
+            place(1040 + i, 598, y, 76, 34, body);
+            place(1020 + i, 684, y, 80, 34, body);
+        }
+        place(405, 28, 518, w - 56, 50, body);
+        place(1030, 28, h - 55, 166, 38, body);
+        place(1031, 216, h - 52, 288, 32, body);
+        break;
+    case Dialog::Tasks:
+        place(401, 28, 84, 504, 48, emphasis);
+        place(902, 538, 90, 92, 32, body);
+        place(903, 638, 90, 92, 32, body);
+        place(901, 36, 148, w - 72, 142, body);
+        place(402, 36, 316, w - 72, 87, body);
+        place(405, 28, 419, w - 56, 42, body);
+        place(908, 28, 461, w - 56, 30, body);
+        place(904, 28, h - 55, 106, 38, body);
+        place(905, 142, h - 55, 106, 38, body);
+        place(906, 256, h - 55, 98, 38, body);
+        place(907, 362, h - 55, 112, 38, body);
+        place(IDCANCEL, w - 264, h - 55, 100, 38, body);
+        place(IDOK, w - 156, h - 55, 128, 38, emphasis);
+        break;
+    case Dialog::Manager:
+        for (int i = 0; i < 2; ++i) {
+            place(961 + i, 28 + i * 354, 87, 334, 25, emphasis);
+            place(951 + i, 38 + i * 354, 130, 314, 116, body);
+        }
+        for (int i = 0; i < 3; ++i) place(955 + i, 28 + i * 114, 266, 106, 34, body);
+        place(958, 382, 266, 334, 34, body);
+        place(963, 28, 313, 688, 24, emphasis);
+        place(953, 38, 349, 544, 24, body);
+        place(954, 602, 341, 114, 39, body);
+        place(405, 28, 391, 688, 46, body);
+        place(IDCANCEL, 28, h - 55, 112, 38, body);
+        place(959, 300, h - 55, 204, 38, body);
+        place(IDOK, 512, h - 55, 204, 38, emphasis);
+        break;
     case Dialog::DeviceEditor:
         for (int i = 0; i < 4; ++i) {
             int x = i == 1 ? 310 : 28, y = 88 + (i < 2 ? 0 : i - 1) * 78;
@@ -112,21 +162,31 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
         place(810, 28, 412, 544, 38, emphasis);
         place(405, 28, 466, 544, 50, body);
         break;
+    case Dialog::Compose:
+    case Dialog::Conflict:
     case Dialog::Sessions:
     case Dialog::Target:
     case Dialog::Diagnostics:
         place(401, 28, 86, w - 56, 44, emphasis);
         place(402, 42, 150, w - 84, h - 311, body);
         ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, FALSE);
-        if (SendDlgItemMessageW(dialog, 402, EM_GETLINECOUNT, 0, 0) * px(21) > px(h - 311))
+        if (spec.kind == Dialog::Compose || SendDlgItemMessageW(dialog, 402, EM_GETLINECOUNT, 0, 0) * px(21) > px(h - 311))
             ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, TRUE);
         place(405, 28, h - 136, w - 56, 50, body);
-        ShowWindow(GetDlgItem(dialog, spec.kind != Dialog::Diagnostics ? 701 : IDCANCEL), SW_HIDE);
-        if (spec.kind == Dialog::Sessions) {
+        if (spec.kind == Dialog::Conflict || spec.kind == Dialog::Compose) {
+            place(701, 28, h - 55, 132, 38, body);
+            place(IDCANCEL, w - 288, h - 55, 112, 38, body);
+            place(IDOK, w - 166, h - 55, 138, 38, emphasis);
+            SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
+        } else if (spec.kind == Dialog::Sessions) {
+            ShowWindow(GetDlgItem(dialog, 701), SW_HIDE);
             place(IDCANCEL, 28, h - 55, 276, 38, body);
             place(IDOK, 316, h - 55, 296, 38, emphasis);
             SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
-        } else place(spec.kind == Dialog::Target ? IDCANCEL : 701, w - 298, h - 55, 150, 38, body);
+        } else {
+            ShowWindow(GetDlgItem(dialog, spec.kind != Dialog::Diagnostics ? 701 : IDCANCEL), SW_HIDE);
+            place(spec.kind == Dialog::Target ? IDCANCEL : 701, w - 298, h - 55, 150, 38, body);
+        }
         break;
     case Dialog::Guide:
         place(601, 28, 91, w - 56, 68, body);
@@ -171,6 +231,8 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
             place(406, w - 182, 266, 154, 42, emphasis);
             for (int i = 0; i < 4; ++i)
                 place(407 + i, 28 + i * 138, 320, 130, 32, body);
+            place(411, 28, h - 55, 116, 38, body);
+            place(412, 154, h - 55, 152, 38, body);
         }
         place(405, 28, send ? 364 : 247, w - 56, 44, body);
         break;
@@ -214,7 +276,21 @@ void Frame::paint(HWND dialog, HDC dc) const {
                       active ? ui.accent : ui.border, 7, active ? 1.8f : 1.f);
         }
     }
-    if (spec.kind == Dialog::Diagnostics || spec.kind == Dialog::Target || spec.kind == Dialog::Sessions) {
+    auto field = [&](int id, Rect panel, bool fill = true) {
+        if (fill) c.fill(panel, ui.panel, 8);
+        c.outline(panel, GetFocus() == GetDlgItem(dialog, id) ? ui.accent : ui.border, 8);
+    };
+    if (spec.kind == Dialog::Tasks) {
+        field(901, box(28, 140, w - 56, 158));
+        field(402, box(28, 308, w - 56, 103));
+    }
+    if (spec.kind == Dialog::Manager) {
+        field(951, box(28, 120, 334, 136));
+        field(952, box(382, 120, 334, 136));
+        field(953, box(28, 341, 564, 39), false);
+    }
+    if (spec.kind == Dialog::Diagnostics || spec.kind == Dialog::Target || spec.kind == Dialog::Sessions ||
+        spec.kind == Dialog::Conflict || spec.kind == Dialog::Compose) {
         auto panel = box(28, 138, w - 56, h - 287);
         c.fill(panel, ui.panel, 8);
         c.outline(panel, GetFocus() == GetDlgItem(dialog, 402) ? ui.accent : ui.border, 8);
@@ -278,12 +354,12 @@ INT_PTR drawButton(HWND dialog, LPARAM lp, Frame& frame) {
         SetTextColor(dc, nativeColor(enabled ? ui.ink : ui.disabled));
         r.right -= w + 10;
     } else {
-        bool primary = id == IDOK || (id == IDYES && frame.spec.kind == Dialog::Legacy);
+        bool primary = IsWindowEnabled(control) && (id == IDOK || (id == IDYES && frame.spec.kind == Dialog::Legacy));
         bool danger = (id == IDYES && frame.spec.kind == Dialog::Clear) ||
                       (id == IDNO && frame.spec.kind == Dialog::Legacy);
         bool closeIcon = id == IDCLOSE;
         int corner = (r.bottom - r.top) * 2 / 5;
-        const bool selected = frame.spec.selectedFolder && id == UINT(frame.spec.selectedFolder);
+        const bool selected = frame.spec.selectedButton && id == UINT(frame.spec.selectedButton);
         auto fill = hot ? ui.hover : selected ? ui.selected : ui.raised;
         if (danger) fill = hot ? blend(ui.dangerFill, ui.dangerBorder, 0.5f) : ui.dangerFill;
         if (id == 406) fill = hot ? ui.selected : ui.wash;
@@ -316,8 +392,9 @@ INT_PTR drawButton(HWND dialog, LPARAM lp, Frame& frame) {
 void applyTheme(HWND dialog, Frame& frame) {
     BOOL dark = frame.window.colors().dark;
     DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    if (auto list = GetDlgItem(dialog, 402))
-        SetWindowTheme(list, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    for (int id : {402, 901, 951, 952})
+        if (auto list = GetDlgItem(dialog, id))
+            SetWindowTheme(list, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     if (frame.spec.applyTheme) frame.spec.applyTheme(dialog);
     RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -332,6 +409,7 @@ INT_PTR CALLBACK dialogProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowTextW(dialog, spec.title.c_str());
         SetDlgItemTextW(dialog, IDCLOSE, spec.chinese ? L"关闭" : L"Close");
         if (spec.initialize) spec.initialize(dialog);
+        if (spec.tick) SetTimer(dialog, 2, 500, nullptr);
         frame->arrange(dialog);
         applyTheme(dialog, *frame);
         if (frame->window.motionEnabled()) {
@@ -346,6 +424,10 @@ INT_PTR CALLBACK dialogProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
     auto& spec = frame->spec;
     switch (msg) {
     case WM_TIMER: {
+        if (wp == 2 && spec.tick) {
+            spec.tick(dialog);
+            return TRUE;
+        }
         if (wp != iconTimer) return FALSE;
         if (!frame->window.motionEnabled()) {
             frame->tile = {};
@@ -395,7 +477,7 @@ INT_PTR CALLBACK dialogProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
         EndDialog(dialog, id);
         return TRUE;
     }
-    case WM_CTLCOLORDLG: case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_NOTIFY: {
+    case WM_CTLCOLORDLG: case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: case WM_NOTIFY: {
         HIGHCONTRASTW contrast{sizeof(HIGHCONTRASTW), 0, nullptr};
         if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
             (contrast.dwFlags & HCF_HIGHCONTRASTON)) return FALSE;
@@ -406,7 +488,8 @@ INT_PTR CALLBACK dialogProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
         bool muted = id == 212 || id == 208 || id == 405 || id == 502 || id == 503;
         auto ink = id == 405 && spec.invalidPath ? ui.danger : muted ? ui.muted : ui.ink;
         SetTextColor(dc, nativeColor(ink));
-        return reinterpret_cast<INT_PTR>(background(dc, id == 402 ? ui.panel : ui.surface));
+        bool panel = id == 402 || id == 901 || id == 951 || id == 952;
+        return reinterpret_cast<INT_PTR>(background(dc, panel ? ui.panel : ui.surface));
     }
     }
     return FALSE;

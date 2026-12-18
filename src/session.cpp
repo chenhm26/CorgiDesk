@@ -6,6 +6,7 @@
 #include "apple_files.hpp"
 #include "apple_media.hpp"
 #include "link_watch.hpp"
+#include "keyboard.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -149,7 +150,7 @@ public:
         if ((readOnly || (media && !media->active())) &&
             (cmd.action == Action::Move || cmd.action == Action::Pointer ||
              cmd.action == Action::KeyDown || cmd.action == Action::KeyRepeat ||
-             cmd.action == Action::Character || cmd.action == Action::Scroll)) return;
+             cmd.action == Action::Character || cmd.action == Action::Shortcut || cmd.action == Action::Scroll)) return;
         if (!cmd.allowedDuringPause() && cmd.action != Action::Release) pendingInput = true;
         switch (cmd.action) {
         case Action::SelectScreen:
@@ -227,6 +228,28 @@ public:
         case Action::Character:
             sendCharacter(cmd.symbol);
             break;
+        case Action::Shortcut: {
+            // Keep every key-up in the same command even if the link pauses.
+            releaseInput();
+            const auto& keys = macShortcuts.at(cmd.symbol);
+            if (cmd.symbol == shortcut::ForceQuit) {
+                // Deliver the modifiers, Escape, and release as separate records.
+                sendKey(keys[0], true);
+                sendKey(keys[1], true);
+                flush();
+                sendKey(keys[2], true);
+                flush();
+            } else {
+                for (auto key : keys) if (key) sendKey(key, true);
+            }
+            for (auto it = keys.rbegin(); it != keys.rend(); ++it) if (*it) sendKey(*it, false);
+            if (cmd.symbol == shortcut::FocusMenuBar && cmd.code) {
+                // Expand the focused menu only. Never choose an item or confirm it.
+                sendKey(0xff54, true);
+                sendKey(0xff54, false);
+            }
+            break;
+        }
         case Action::KeyRepeat:
         case Action::KeyDown: {
             // On Apple's agent Meta is Option, while Alt maps to Command.
@@ -631,8 +654,9 @@ private:
         if (cmd.action == Action::Path) return mac.request(out, activeId, {}, PasteType::Path);
         try {
             if (cmd.action == Action::Download)
-                files.download(out, activeId, cmd.text, std::move(cmd.localPath), std::move(cmd.cache));
-            else files.upload(out, activeId, cmd.localPath, cmd.text, std::move(cmd.plan));
+                files.download(out, activeId, cmd.text, std::move(cmd.localPath), std::move(cmd.cache),
+                               std::move(cmd.receipt));
+            else files.upload(out, activeId, cmd.localPath, cmd.text, std::move(cmd.plan), std::move(cmd.receipt));
         } catch (ClipCode error) {
             report({error});
         }
@@ -812,6 +836,14 @@ void Session::key(int id, uint32_t symbol, bool down, bool repeat) {
     enqueue({!down ? Action::KeyUp : repeat ? Action::KeyRepeat : Action::KeyDown, id, symbol});
 }
 
+void Session::shortcut(size_t index) {
+    if (index < macShortcuts.size()) enqueue({Action::Shortcut, 0, uint32_t(index)});
+}
+
+void Session::openAppleMenu() {
+    enqueue({Action::Shortcut, 1, shortcut::FocusMenuBar});
+}
+
 void Session::character(uint32_t codepoint) {
     if (codepoint < 32 || (codepoint >= 0x7f && codepoint < 0xa0) ||
         (codepoint >= 0xd800 && codepoint <= 0xdfff) || codepoint > 0x10ffff) return;
@@ -853,11 +885,15 @@ void Session::pushClipboard(std::string text) {
 
 void Session::image(std::string png) { enqueue({Action::Image, 0, 0, {}, std::move(png)}); }
 void Session::macFilePath() { enqueue({Action::Path}); }
-void Session::downloadFile(std::string path, std::wstring destination, std::shared_ptr<ClipboardFiles> cache) {
-    enqueue({Action::Download, 0, 0, {}, std::move(path), 0, std::move(destination), std::move(cache)});
+void Session::downloadFile(std::string path, std::wstring destination, std::shared_ptr<ClipboardFiles> cache,
+                           std::shared_ptr<FileReceipt> receipt) {
+    enqueue({Action::Download, 0, 0, {}, std::move(path), 0, std::move(destination), std::move(cache), {},
+             std::move(receipt)});
 }
-void Session::uploadFile(std::wstring source, std::string directory, std::shared_ptr<const UploadPlan> plan) {
-    enqueue({Action::Upload, 0, 0, {}, std::move(directory), 0, std::move(source), {}, std::move(plan)});
+void Session::uploadFile(std::wstring source, std::string directory, std::shared_ptr<const UploadPlan> plan,
+                         std::shared_ptr<FileReceipt> receipt) {
+    enqueue({Action::Upload, 0, 0, {}, std::move(directory), 0, std::move(source), {}, std::move(plan),
+             std::move(receipt)});
 }
 
 FileProgress Session::fileProgress() {

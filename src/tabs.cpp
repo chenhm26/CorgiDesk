@@ -26,7 +26,8 @@ void Window::leaveDesktop() {
     resetInput();
     // Preserve only independent, confirmed file I/O and a pending local scan.
     // Clipboard replies and Finder shortcuts cannot follow focus to another Mac.
-    if (pendingFiles || choosingFolder || (fileQueue.empty() && (pendingCopy || transferDeadline)))
+    if (pendingFiles || choosingFolder || finderRequest != FinderRequest::None ||
+        (fileQueue.empty() && (pendingCopy || transferDeadline)))
         cancelTransfer();
 }
 

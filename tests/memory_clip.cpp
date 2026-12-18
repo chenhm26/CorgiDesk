@@ -42,6 +42,8 @@ std::vector<std::wstring> readWindowsFiles(HWND owner) {
         return {std::wstring(local) + L"\\Project.pdf", std::wstring(local) + L"\\Project (1).pdf",
                 std::wstring(local) + L"\\Notes.pdf"};
     std::vector<std::wstring> paths{std::wstring(local) + L"\\one file.bin", std::wstring(local) + L"\\文件.txt"};
+    if (GetPropW(owner, L"CorgiDeskTestDuplicate")) paths[1] = std::wstring(local) + L"\\sub\\one file.bin";
+    if (GetPropW(owner, L"CorgiDeskTestNumbered")) paths.push_back(std::wstring(local) + L"\\one file (2).bin");
     if (GetPropW(owner, L"CorgiDeskTestFolder")) paths[1] = std::wstring(local) + L"\\资料";
     if (!RemovePropW(owner, L"CorgiDeskTestDrop")) return paths;
 

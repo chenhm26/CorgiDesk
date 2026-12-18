@@ -9,8 +9,8 @@ import time
 from apple_desktop import pushing
 from apple_peer import FRAME
 from loopback import listener, read, secure_desktop
-from ui_smoke import (WM_KEYDOWN, WM_KEYUP, fill, find_viewer, key, menu_items, quiet_environment,
-                      send, user, wait_for, wait_for_desktop)
+from ui_smoke import (WM_KEYDOWN, WM_KEYUP, fill, find_viewer, key, menu_items, owned_dialog, quiet_environment,
+                      screen_point, send, user, wait_for, wait_for_desktop)
 from ui_viewer import launch_viewer
 
 
@@ -60,6 +60,27 @@ def exercise(proc, server):
         for choice in (0x20, 0x31, 0x0d):
             key(window, choice)
         commit("")  # Candidate canceled
+        # After using the toolbar, the pointer can stay there while the user
+        # starts typing. Showing the IME can repeat both notifications.
+        parked = (16 << 16) | 86
+        send(window, 0x200, 0, parked)
+        compose()
+        send(window, 0x84, 0, screen_point(window, 86, 16))
+        send(window, 0x200, 0, parked)
+        commit("你")
+        key(window, 0x25)
+        expect_key(0x01000000 | ord("你"))
+        expect_key(0xff51)
+        compose()
+        send(window, 0x207, 0x10, parked)  # actual middle click at the same spot
+        send(window, 0x208, 0, parked)
+        commit("n")
+        compose()
+        send(window, 0x200, 0, (16 << 16) | 70)  # moving to local controls before the click
+        commit("n")  # IME may send this before WM_LBUTTONDOWN
+        compose()
+        send(window, 0x84, 0, screen_point(window, 90, 16))  # direct hit, no preceding mouse move
+        commit("n")
         compose()
         send(window, 8, 0, 0)  # WM_KILLFOCUS
         commit("过期")
@@ -93,6 +114,23 @@ def exercise(proc, server):
         for code in [ord(char) for char in sample] + [0xff51]:
             symbol = code if code <= 255 or code == 0xff51 else 0x01000000 | code
             expect_key(symbol)
+        menu_items(window, "mac", select=80)
+        dialog = owned_dialog(window, 1010)
+        send(user.GetDlgItem(dialog, 1051), 0xf5, 0, 0)
+        box = user.GetDlgItem(dialog, 1012)
+        send(box, 0xf5, 0, 0)
+        key(box, 0x71)  # F2 replaces F10 even when the IME swallows key down.
+        send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
+        compose()
+        key(window, 0x79)
+        commit("好")
+        expect_key(0x01000000 | ord("好"))
+        compose()
+        processed_key(0x71, repeat=True)
+        assert read(peer, 4) == bytes.fromhex("0a000000")
+        commit("禁止")
+        key(window, 0x71)
+        assert read(peer, 4) == bytes.fromhex("0a000001")
         assert 8 in menu_items(window, "mac", checked=True)
         assert menu_items(window, "mac", select=8) == label
         assert 8 not in menu_items(window, "mac", checked=True)

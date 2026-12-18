@@ -6,6 +6,8 @@
 #include "discovery.hpp"
 #include "local_files.hpp"
 #include "motion.hpp"
+#include "transfer_tasks.hpp"
+#include "keyboard.hpp"
 
 #include <memory>
 #include <optional>
@@ -26,6 +28,8 @@ struct Workspace {
     HINSTANCE app{};
     NetworkWatch network;
     std::vector<std::unique_ptr<Window>> windows;
+    std::vector<std::shared_ptr<TransferBatch>> transfers;
+    ShortcutKeys shortcuts = defaultShortcuts;
     unsigned nextGroup = 1;
 };
 
@@ -44,7 +48,7 @@ private:
         Guide, Recent, CloseRecent, ClearRecent,
         RecentRow, RemoveRow = RecentRow + History::limit, RecentEnd = RemoveRow + History::limit,
         FilePanel, CancelFiles, BackToReview, UseFolder, Chimes, Motion, Theme, ReviewTarget, Details, Standard,
-        Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon,
+        Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, Tasks,
         Search = 200, DevicesHome, SaveDevice, Favorites, MyDevices, DeviceHistory, Nearby,
         NewConnection, CheckDevices, PreviousPage, NextPage, DeviceBack, ClearHistory,
         DeviceRow, StarRow = DeviceRow + 4, EditRow = StarRow + 4, MoreRow = EditRow + 4,
@@ -177,6 +181,16 @@ private:
     bool drawMenu(const DRAWITEMSTRUCT& item) const;
     int trackMenu(HMENU menu, Id anchor);
     void pictureMenu();
+    std::wstring shortcutName(ShortcutKey key) const;
+    std::wstring shortcutHint(const wchar_t* label, shortcut::Action id) const;
+    UINT shortcutModifiers{}, panKey{};
+    struct HeldModifier { int id; uint32_t symbol; bool forwarded{}, used{}; };
+    std::vector<HeldModifier> heldKeys;
+    void forwardModifiers();
+    bool runShortcut(shortcut::Action id, bool repeat, Point point);
+    void sendMacShortcut(size_t id, bool viaAppleMenu);
+    void showShortcuts();
+    void composeText();
     void transferMenu();
     const wchar_t* transferRestriction() const;
     void beginSession();
@@ -213,23 +227,25 @@ private:
     const wchar_t* phaseName(Phase phase) const;
     const wchar_t* explain(Failure reason, Phase phase) const;
     void statistics();
-    void pointer(UINT msg, Point p);
+    void pointer(UINT msg, Point p, WPARAM flags);
     void wheel(UINT msg, Point p, WPARAM flags);
     void resetInput();
     void cancelComposition();
+    void trackImePointer(Point p);
     void positionIme();
     void imeCharacter(wchar_t unit);
     std::optional<Point> inputClick;
+    std::optional<Point> toolbarPointer;
     bool windowsIme{}, composing{};
     wchar_t highSurrogate{};
     void changeCursor(const CursorImage* image);
     bool keyboard(MSG& msg);
     void startClipboard();
     void configureClipboard();
-    bool clipboardKey(UINT key, bool down, bool repeat);
+    bool clipboardShortcut(shortcut::Action id);
     void transferText(bool upload, bool paste = false);
     void finishTransfer(ClipResult result);
-    enum class FinderRequest { None, Match, Copy, Destination, Pick };
+    enum class FinderRequest { None, Match, Copy, Destination, Pick, Manager, Retry };
     FinderRequest finderRequest = FinderRequest::None;
     void requestFinderPath(FinderRequest request, std::vector<std::string> names = {});
     void finishFinderRequest(ClipResult result);
@@ -239,6 +255,20 @@ private:
     bool canTransferFiles() const;
     void nativeTransfer(int choice, HDROP drop = nullptr);
     void sendFiles(std::vector<std::wstring> paths, bool fromClipboard, std::string finderSelection = {});
+    void scanFiles();
+    void showTasks();
+    void cancelItems(const TransferItems& selectedItems);
+    void retryFiles(std::shared_ptr<TransferBatch> batch, TransferItems items);
+    void showFileManager(std::vector<std::string> paths = {});
+    struct FileSelection {
+        std::vector<std::wstring> windows;
+        std::wstring folder;
+    };
+    FileSelection selection;
+    void reviewDownloads(TransferItems items);
+    std::optional<std::wstring> resolveName(const std::wstring& source, const std::wstring& parent,
+                                            const std::wstring& name, std::set<std::wstring>& reserved);
+    void advanceQueue();
     void uploadScanned(WPARAM generation);
     void reviewUpload();
     void chooseFolder(bool useSelection);
@@ -253,18 +283,16 @@ private:
     std::wstring savedNames;
     void receiveFiles(std::vector<std::string> paths, bool toClipboard);
     std::shared_ptr<ClipboardFiles> pendingFiles, publishedFiles;
-    void clearFileQueue();
+    TransferTarget transferTarget() const;
+    void beginFileQueue();
+    void clearFileQueue(ClipCode reason = ClipCode::Changed);
     void nextFile();
     void updateFileMeter(uint64_t now);
     void drawFileMeter();
     FileMeter fileMeter;
     std::wstring fileTitle, fileDetails;
-    struct TransferFile {
-        std::wstring local;
-        std::string remote; // Empty for uploads.
-        std::shared_ptr<const UploadPlan> upload{};
-    };
-    std::vector<TransferFile> fileQueue;
+    std::shared_ptr<TransferBatch> activeBatch;
+    TransferItems fileQueue;
     size_t fileIndex{};
     void nativeResult(ClipResult result, bool toClipboard = false);
     bool richTransfer{};
@@ -288,7 +316,7 @@ private:
     float noticeWidth{};
     DWORD clipSequence{};
     uint64_t noticeUntil{}, transferDeadline{};
-    bool leftCtrlDown{}, pasteOnSuccess{}, copyAfterKey{}, pendingCopy{};
+    bool leftCtrlDown{}, pasteOnSuccess{}, pendingCopy{};
     bool allowFinderKey{};
     std::vector<std::string> finderNames;
     std::wstring host, error, stats, rate, codec;
@@ -301,6 +329,7 @@ private:
     bool highPerformance{};
     bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
     bool rememberAddress{}, rememberAccount{}, hasAccount{}, reveal{}, readOnly{}, macKeys = true, shareClipboard{};
+    bool forceQuitViaMenu{};
     bool viewing{}, fullscreen{}, panning{}, showTip{};
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     RECT previousHome{};

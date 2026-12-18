@@ -22,6 +22,44 @@ uint64_t number(std::string_view data, size_t offset, size_t width) {
     for (unsigned char c : data.substr(offset, width)) n = n * 256 + c;
     return n;
 }
+
+// Mac UTCDateTime counts seconds since 1904, with a 16-bit fraction.
+// FILETIME counts 100 ns intervals since 1601. Both clocks are UTC.
+constexpr uint64_t ticksPerSecond = 10'000'000;
+constexpr uint64_t macEpoch = 9'561'628'800 * ticksPerSecond;
+
+uint64_t macDate(FILETIME value) {
+    auto ticks = (uint64_t(value.dwHighDateTime) << 32) | value.dwLowDateTime;
+    if (ticks <= macEpoch || ticks > INT64_MAX) return 0;
+    ticks -= macEpoch;
+    auto fraction = ((ticks % ticksPerSecond) * 65536 + ticksPerSecond / 2) / ticksPerSecond;
+    return (ticks / ticksPerSecond << 16) + fraction;
+}
+
+FILETIME windowsDate(uint64_t date) {
+    auto seconds = date >> 16;
+    auto base = macEpoch + ((date & 0xffff) * ticksPerSecond + 32768) / 65536;
+    if (!date || seconds > (INT64_MAX - base) / ticksPerSecond) return {};
+    auto ticks = base + seconds * ticksPerSecond;
+    return {DWORD(ticks), DWORD(ticks >> 32)};
+}
+
+void writeDates(Buffer& out, const UploadItem& entry) {
+    auto created = macDate(entry.created);
+    auto modified = macDate(entry.modified);
+    if (!created && !modified) {
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        modified = macDate(now);
+    }
+    if (!created) created = modified;
+    if (!modified) modified = created;
+    // Creation, content modification, attribute modification, access, backup.
+    for (auto value : {created, modified, modified, modified, uint64_t{0}}) {
+        out.writeU32(uint32_t(value >> 32));
+        out.writeU32(uint32_t(value));
+    }
+}
 } // namespace
 
 Files::~Files() { reset(); }
@@ -37,9 +75,18 @@ void Files::reset() {
     file.reset();
     parents.clear();
     tree.reset();
+    if (receipt && !destination.empty() && !staging.empty() &&
+        GetFileAttributesW(staging.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        receipt->name = std::move(staging);
+        receipt->stage = FileReceipt::Residue;
+    }
+    staging.clear();
+    receipt.reset();
     rootName.clear();
+    currentName.clear();
     destination.clear();
     plan.reset();
+    verifiedBlock.clear();
     cache.reset();
     items = itemCount = filesLeft = foldersLeft = 0;
     offset = remaining = total = id = 0;
@@ -61,12 +108,13 @@ void Files::cancel(Buffer& out) {
 }
 
 void Files::upload(Buffer& out, uint32_t tx, const std::wstring& source, const std::string& directory,
-                   std::shared_ptr<const UploadPlan> prepared) {
+                   std::shared_ptr<const UploadPlan> prepared, std::shared_ptr<FileReceipt> result) {
     if (state != State::Idle) throw ClipCode::Busy;
     if (!validMacPath(directory)) throw ClipCode::Invalid;
     if (!prepared) prepared = scanUpload(source);
     if (prepared->items.empty() || prepared->items.front().path != source) throw ClipCode::Invalid;
     plan = std::move(prepared);
+    receipt = std::move(result);
     total = plan->bytes;
     itemCount = plan->items.size();
     id = tx;
@@ -98,13 +146,18 @@ void Files::sendChunk(Buffer& out) {
     if (!remaining && items < itemCount) {
         const auto& entry = plan->items[items];
         auto opened = entry.reopen();
-        auto name = fromWindows(entry.path.substr(entry.path.rfind(L'\\') + 1)).text;
+        currentName = !entry.depth && !plan->alternateName.empty() ?
+            plan->alternateName : entry.path.substr(entry.path.rfind(L'\\') + 1);
+        auto name = fromWindows(currentName).text;
         if (!validName(name)) throw ClipCode::Invalid;
+        // macOS creates the file on receipt of its name, even if we cancel
+        // before sending data. Check the first block before that can happen.
+        if (entry.size) entry.readVerifiedBlock(opened.get(), 0, verifiedBlock);
         header(out, 101, 105 + name.size());
         out.writeU8(entry.directory ? 2 : 1);
         out.pad(45);
         out.writeU32(uint32_t(entry.size));
-        out.pad(40);
+        writeDates(out, entry);
         out.writeU16(entry.directory ? 0x10 : 0);
         out.writeU16(entry.depth);
         out.writeU16(entry.directory ? 0040755 : 0100644);
@@ -117,13 +170,16 @@ void Files::sendChunk(Buffer& out) {
         remaining = entry.size;
         if (remaining) file = std::move(opened);
     } else if (remaining) {
-        std::array<uint8_t, 32768> bytes;
-        auto n = DWORD(std::min<uint64_t>(bytes.size(), remaining));
-        DWORD read{};
-        if (!ReadFile(file.get(), bytes.data(), n, &read, nullptr) || read != n) throw ClipCode::Failed;
+        // A queued file may change after review. Send only the bytes verified
+        // against the scan and keep yielding after each 32 KiB wire packet.
+        const auto& entry = plan->items[items - 1];
+        auto position = entry.size - remaining;
+        auto within = position % UploadItem::blockSize;
+        if (position && !within) entry.readVerifiedBlock(file.get(), position, verifiedBlock);
+        auto n = DWORD(std::min<size_t>(32768, verifiedBlock.size() - within));
         header(out, 102, 4 + n);
         out.writeU32(n);
-        out.writeBytes(bytes.data(), n);
+        out.writeBytes(verifiedBlock.data() + within, n);
         offset += n;
         remaining -= n;
         if (!remaining) file.reset();
@@ -132,11 +188,12 @@ void Files::sendChunk(Buffer& out) {
         header(out, 104, 4);
         out.writeU32(0);
         state = State::Ack;
+        if (receipt) receipt->stage = FileReceipt::Sent;
     }
 }
 
 void Files::download(Buffer& out, uint32_t tx, const std::string& path, std::wstring target,
-                     std::shared_ptr<ClipboardFiles> keepAlive) {
+                     std::shared_ptr<ClipboardFiles> keepAlive, std::shared_ptr<FileReceipt> result) {
     if (state != State::Idle) throw ClipCode::Busy;
     if (!localTransferPath(target) || !validMacPath(path) ||
         !validName(path.substr(path.rfind('/') + 1))) throw ClipCode::Invalid;
@@ -144,6 +201,7 @@ void Files::download(Buffer& out, uint32_t tx, const std::string& path, std::wst
     rootName = toWindows(path.substr(path.rfind('/') + 1));
     destination = std::move(target);
     cache = std::move(keepAlive);
+    receipt = std::move(result);
     state = State::Summary;
     id = tx;
     header(out, 1, 11 + path.size());
@@ -182,10 +240,12 @@ void Files::item(std::string_view data) {
     if (depth > parents.size() || (!depth && items) || items >= itemCount) throw ClipCode::Invalid;
 
     auto name = toWindows(data.substr(104, length));
+    currentName = name;
     auto size = number(data, 42, 8);
     if (size > fileLimit) throw ClipCode::TooLarge;
     if (size > total - offset || (kind == 2 && size)) throw ClipCode::Invalid;
-    parents.resize(depth);
+    finishFolders(depth);
+    Dates dates{windowsDate(number(data, 50, 8)), windowsDate(number(data, 58, 8))};
     std::wstring path;
     if (depth) {
         auto& parent = parents.back();
@@ -199,16 +259,19 @@ void Files::item(std::string_view data) {
     if (kind == 2) {
         if (!foldersLeft) throw ClipCode::Invalid;
         --foldersLeft;
-        if (depth) tree->directory(path);
+        DiskHandle child;
+        if (depth) child = tree->directory(path);
         else {
             tree = std::make_unique<StagedTree>(destination);
             path = tree->path();
+            staging = path;
         }
-        parents.push_back({std::move(path), {}});
+        parents.push_back({std::move(path), {}, std::move(child), dates});
     } else {
         if (!filesLeft) throw ClipCode::Invalid;
         --filesLeft;
         remaining = size;
+        fileDates = dates;
         beginWrite(std::move(path));
         if (remaining) state = State::Data;
         else finishItem();
@@ -226,12 +289,33 @@ void Files::beginWrite(std::wstring path) {
     if (raw == INVALID_HANDLE_VALUE)
         throw GetLastError() == ERROR_FILE_EXISTS ? ClipCode::Exists : ClipCode::Failed;
     file.reset(raw);
+    if (!tree) staging = path;
     if (GetFileType(raw) != FILE_TYPE_DISK) throw ClipCode::Failed;
     if (tree) tree->record(path, raw);
 }
 
+void Files::Dates::apply(HANDLE target) const {
+    auto present = [](const FILETIME& date) {
+        return date.dwLowDateTime || date.dwHighDateTime ? &date : nullptr;
+    };
+    auto birth = present(created), write = present(modified);
+    if ((birth || write) && !SetFileTime(target, birth, nullptr, write))
+        throw ClipCode::Failed;
+}
+
+void Files::finishFolders(size_t depth) {
+    // Adding children changes a directory's write time. Stamp it only when
+    // leaving that subtree, while we still own the original directory handle.
+    while (parents.size() > depth) {
+        auto& folder = parents.back();
+        folder.dates.apply(folder.handle ? folder.handle.get() : tree->rootHandle());
+        parents.pop_back();
+    }
+}
+
 void Files::finishItem() {
     if (!FlushFileBuffers(file.get())) throw ClipCode::Failed;
+    fileDates.apply(file.get());
     if (tree) file.reset();
     state = State::Item;
 }
@@ -263,6 +347,7 @@ void Files::writeChunk(bool compressed, std::string_view data) {
 void Files::publish() {
     if (filesLeft || foldersLeft || offset != total || !items) throw ClipCode::Invalid;
     if (tree) {
+        finishFolders(0);
         tree->publish(destination, bool(cache));
         if (cache) cache->retain(std::move(tree));
     } else renameNew(file.get(), destination);
@@ -272,7 +357,10 @@ void Files::publish() {
 void Files::consume(uint16_t command, std::string_view data, std::optional<ClipResult>& reply) {
     if (command == 300) return;
     if (command == 200 && (state == State::Ack || sending())) {
-        if (number(data, 0, 2) || sending()) throw ClipCode::Failed;
+        if (number(data, 0, 2) || sending()) {
+            if (receipt) receipt->stage = FileReceipt::Pending;
+            throw ClipCode::Failed;
+        }
         reply = ClipResult{ClipCode::FileSent};
         if (data.size() >= 4) {
             auto n = number(data, 2, 2);
@@ -286,7 +374,13 @@ void Files::consume(uint16_t command, std::string_view data, std::optional<ClipR
         publish();
         reply = ClipResult{ClipCode::File};
     } else throw ClipCode::Failed;
-    if (reply) reset();
+    if (reply) {
+        if (receipt) {
+            receipt->name = toWindows(reply->text);
+            receipt->stage = FileReceipt::Complete;
+        }
+        reset();
+    }
 }
 
 bool Files::read(Buffer& in, Buffer& out, std::optional<ClipResult>& reply) {
