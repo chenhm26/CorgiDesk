@@ -31,3 +31,5 @@
 | [使用 Mac 快捷键](USER_GUIDE.md#远程桌面与快捷操作) | **左 Ctrl** 默认对应 **Command**。在「会话设置 → 快捷键」中可更改按键。 |
 
 [隐私说明](PRIVACY.md) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues) · [安全反馈](SECURITY.md) · [从源码构建](USER_GUIDE.md#从源码构建) · [GPL-2.0-or-later](LICENSE)
+
+友情链接：[LINUX DO](https://linux.do/)

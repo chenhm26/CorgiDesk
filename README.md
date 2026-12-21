@@ -31,3 +31,5 @@ Use a trusted LAN or VPN. Check the Mac’s address before signing in. CorgiDesk
 | [Use Mac shortcuts](USER_GUIDE.en.md#connect-to-a-mac) | **Left Ctrl** acts as **Command** by default. Change bindings under **Session settings → Shortcuts**. |
 
 [Privacy](PRIVACY.en.md) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues) · [Security](SECURITY.md) · [Build from source](USER_GUIDE.en.md#build-from-source) · [GPL-2.0-or-later](LICENSE)
+
+Friends: [LINUX DO](https://linux.do/)
