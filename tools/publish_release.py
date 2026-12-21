@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -32,16 +33,17 @@ def gh(*args):
 
 def check_links(name, text):
     header = text.partition("<details")[0].partition("\n## ")[0]
-    links = [f"{URL}/releases/tag/{TAG}"]
-    for kind in ("windows-x64", "source"):
-        links.append(f"{URL}/releases/download/{TAG}/{package.TAG}-{kind}.zip")
+    links = [f"{URL}/releases/tag/{TAG}",
+             f"{URL}/releases/download/{TAG}/{package.TAG}-windows-x64.zip"]
     if any(f"]({link})" not in header for link in links):
-        raise ValueError(f"{name} must link directly to the {TAG} downloads and release notes")
+        raise ValueError(f"{name} must link directly to the {TAG} Windows ZIP and release notes")
+    if package.BINARY_RELEASE and ("-source.zip" in text or "-repository.zip" in text):
+        raise ValueError(f"{name} must not link to source archives")
 
 
 def signed_hashes(folder, fingerprint):
-    names = verify_release.verify(folder, fingerprint)
-    if f"{package.TAG}-repository.zip" not in names:
+    names = verify_release.verify(folder, fingerprint, public_only=package.BINARY_RELEASE)
+    if f"{package.TAG}-windows-x64.zip" not in names:
         raise ValueError(f"Signed package does not match {TAG}")
     names += [verify_release.MANIFEST, verify_release.SIGNATURE, verify_release.PUBLIC_KEY]
     return {name: "sha256:" + package.digest(folder / name) for name in names}
@@ -50,21 +52,34 @@ def signed_hashes(folder, fingerprint):
 def check_bundle(folder, fingerprint, commit):
     hashes = signed_hashes(folder, fingerprint)
     snapshot = f"{package.TAG}-repository.zip"
-    # Compare the entire proposed public tree with the signed, allowlisted snapshot.
+    # Bind the entire public tree to the signed snapshot, including when that ZIP stays local.
     archive = subprocess.check_output(["git", "archive", "--format=zip", commit])
     files = set(package.source_files())
-    with ZipFile(folder / snapshot) as signed, ZipFile(io.BytesIO(archive)) as public:
+    with ZipFile(io.BytesIO(archive)) as public:
         if {name for name in public.namelist() if not name.endswith("/")} != files:
             raise ValueError("Public commit does not match the release file list")
-        if set(signed.namelist()) != {f"{package.TAG}/{name}" for name in files}:
-            raise ValueError("Unexpected files in signed snapshot")
-        for name in files:
-            if public.read(name) != signed.read(f"{package.TAG}/{name}"):
-                raise ValueError(f"Public commit differs from signed snapshot at {name}")
+        if package.BINARY_RELEASE:
+            with TemporaryDirectory() as temporary:
+                rebuilt = Path(temporary)
+                (rebuilt / snapshot).write_bytes(package.repository_bytes((name, public.read(name)) for name in files))
+                for name in (verify_release.MANIFEST, verify_release.SIGNATURE, verify_release.PUBLIC_KEY):
+                    shutil.copyfile(folder / name, rebuilt / name)
+                verify_release.verify(rebuilt, fingerprint, snapshot)
+        else:
+            with ZipFile(folder / snapshot) as signed:
+                if set(signed.namelist()) != {f"{package.TAG}/{name}" for name in files}:
+                    raise ValueError("Unexpected files in signed snapshot")
+                for name in files:
+                    if public.read(name) != signed.read(f"{package.TAG}/{name}"):
+                        raise ValueError(f"Public commit differs from signed snapshot at {name}")
         if public.read("VERSION").decode("ascii").strip() != package.VERSION:
             raise ValueError("Public commit version mismatch")
-        for name in ("README.md", "README.en.md"):
+        for name in package.READMES:
             check_links(name, public.read(name).decode("utf-8"))
+    with ZipFile(folder / f"{package.TAG}-windows-x64.zip") as portable:
+        if (portable.read("CorgiDesk.exe") != (folder / "CorgiDesk.exe").read_bytes()
+                or portable.read("VERSION").decode("ascii").strip() != package.VERSION):
+            raise ValueError("The portable package does not match the standalone EXE and version")
     return hashes
 
 
@@ -103,7 +118,7 @@ def check_online(fingerprint):
     release = view()
     if release["isDraft"]:
         raise ValueError(f"{TAG} is still a draft")
-    for name in ("README.md", "README.en.md"):
+    for name in package.READMES:
         check_links(name, (package.ROOT / name).read_text(encoding="utf-8"))
     with TemporaryDirectory() as tmp:
         gh("release", "download", TAG, "--dir", tmp)

@@ -2,12 +2,13 @@
 import argparse
 import ctypes
 import hashlib
+import io
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 if __package__:
     from . import verify_release
@@ -19,6 +20,7 @@ VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?", VERSION):
     raise ValueError("Invalid VERSION")
 TAG = f"CorgiDesk-v{VERSION}"
+BINARY_RELEASE = tuple(map(int, VERSION.split("-")[0].split("."))) >= (0, 14, 0)
 SOURCES = {
     "webview2-loader-1.0.3912.50-1": "8e6cb67b0c82e8ede14f722873ca659da8a149499ed9988699a26c106bca79f4",
     "gmp-6.3.0-3": "b6c3b65a1d7139fd143b1bc5dd210e59cf5ec8b846692a044732bddfcfe24770",
@@ -81,8 +83,10 @@ def dependencies(build):
         yield binary
 
 
+READMES = ("README.md", "README.zh-CN.md") if BINARY_RELEASE else ("README.md", "README.en.md")
+GUIDES = ("USER_GUIDE.md", "USER_GUIDE.en.md") if BINARY_RELEASE else ()
 COMMON = ["VERSION", "LICENSE", "SECURITY.md", "SIGNING.md", "CHANGELOG.md", "BRANDING.md",
-          "THIRD_PARTY.md", "README.md", "README.en.md",
+          "THIRD_PARTY.md", *READMES, *GUIDES,
           "PRIVACY.md", "PRIVACY.en.md",
           "MAC_SETUP.md", "MAC_SETUP.en.md",
           "docs/setup-zh-1.png", "docs/setup-zh-2.png", "docs/setup-zh-3.png", "docs/setup-zh-4.png",
@@ -170,18 +174,31 @@ def sign_manifest(folder, fingerprint):
     verify_release.verify(folder, fingerprint)
 
 
+def repository_bytes(entries):
+    """Canonical source snapshot, reproducible from a Git tag on any release machine."""
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        for name, data in sorted(entries):
+            info = ZipInfo(f"{TAG}/{name}", (1980, 1, 1, 0, 0, 0))
+            info.create_system = 0
+            info.external_attr = 0x20
+            archive.writestr(info, data)  # ZIP_STORED avoids compressor-version differences.
+    return output.getvalue()
+
+
 def write_sources(folder, files, archives):
     source = folder / f"{TAG}-source.zip"
     repository = folder / f"{TAG}-repository.zip"
-    with ZipFile(source, "w", compression=ZIP_DEFLATED) as src, \
-            ZipFile(repository, "w", compression=ZIP_DEFLATED) as repo:
+    entries = []
+    with ZipFile(source, "w", compression=ZIP_DEFLATED) as src:
         for path in files:
             entry = f"{TAG}/{path}"
             data = (ROOT / path).read_bytes()
             src.writestr(entry, data)
-            repo.writestr(entry, data)
+            entries.append((path, data))
         for path in archives:
             src.write(path, f"{TAG}/vendor-cache/{path.name}")
+    repository.write_bytes(repository_bytes(entries))
     return source, repository
 
 
@@ -207,7 +224,8 @@ def write_portable(build, executable, source, signed):
     portable = executable.parent / f"{TAG}-windows-x64.zip"
     info = (f"CorgiDesk v{VERSION}  Windows x64\n"
             f"Authenticode: {'signed and verified' if signed else 'unsigned'}\n"
-            f"Corresponding source: {source.name}\nLicense: GPL-2.0-or-later\n")
+            f"Corresponding source: https://github.com/chenhm26/CorgiDesk/tree/v{VERSION}\n"
+            f"License: GPL-2.0-or-later\n")
     with ZipFile(source) as src, ZipFile(portable, "w", compression=ZIP_DEFLATED) as binary:
         binary.write(executable, "CorgiDesk.exe")
         binary.writestr("BUILD.txt", info)

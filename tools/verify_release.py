@@ -33,7 +33,9 @@ def fingerprint(value):
     return compact
 
 
-def check_files(folder, manifest, only=None):
+def check_files(folder, manifest, only=None, *, public_only=False):
+    if only is not None and public_only:
+        raise ValueError("Choose a single download or the public files")
     lines = manifest.decode("ascii").splitlines()
     hashes = {}
     for line in lines:
@@ -49,6 +51,8 @@ def check_files(folder, manifest, only=None):
     if only is not None and only not in hashes:
         raise ValueError("Requested download is not listed in the signed manifest")
     names = [only] if only is not None else list(hashes)
+    if public_only:
+        names = ["CorgiDesk.exe", f"{tag}-windows-x64.zip"]
     for name in names:
         path = folder / name
         if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != hashes[name]:
@@ -56,7 +60,7 @@ def check_files(folder, manifest, only=None):
     return names
 
 
-def verify(folder, trusted_fingerprint, only=None):
+def verify(folder, trusted_fingerprint, only=None, *, public_only=False):
     trusted = fingerprint(trusted_fingerprint)
     manifest = (folder / MANIFEST).read_bytes()
     signature = folder / SIGNATURE
@@ -79,17 +83,19 @@ def verify(folder, trusted_fingerprint, only=None):
         statuses = [line.split()[1] for line in result.stdout.splitlines() if line.startswith(b"[GNUPG:] ")]
         if statuses.count(b"GOODSIG") != 1 or statuses.count(b"VALIDSIG") != 1:
             raise ValueError("Expected a single valid, unexpired release signature")
-    return check_files(folder, manifest, only)
+    return check_files(folder, manifest, only, public_only=public_only)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Directory containing the checksums, signature and public key")
     parser.add_argument("--fingerprint", required=True, help="Independently confirmed primary key fingerprint")
-    parser.add_argument("--only", help="Check a single download by filename instead of all four")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--only", help="Check a single download by filename instead of all four")
+    selection.add_argument("--public-only", action="store_true", help="Check the standalone EXE and Windows ZIP")
     args = parser.parse_args()
     try:
-        checked = verify(args.folder, args.fingerprint, args.only)
+        checked = verify(args.folder, args.fingerprint, args.only, public_only=args.public_only)
     except subprocess.CalledProcessError:
         parser.error("GPG verification failed. Check the key, fingerprint, signature and GnuPG --assert-signer support.")
     except (ValueError, OSError) as exc:
