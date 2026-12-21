@@ -7,12 +7,13 @@ import tempfile
 import time
 
 from ui_viewer import launch_viewer
-from apple_desktop import setup
+from apple_desktop import display_layout, setup
 from apple_records import Records
 from apple_peer import reply
 from loopback import handshake, listener, read, rect, update
-from ui_smoke import (fill, find_viewer, home_click, key, menu_items, mouse, quiet_environment, send, size, snapshot,
-                      system_dark, transfer_dialog, user, wait_for, wait_for_desktop, WM_KEYDOWN, WM_KEYUP, value_of)
+from ui_smoke import (confirm_retry_exit, fill, find_viewer, home_click, key, menu_items, mouse, open_settings, owned_dialog, restore_sharing,
+                      quiet_environment, screen_point, send, size, snapshot, system_dark, toolbar_point,
+                      transfer_dialog, user, wait_for, wait_for_desktop, wait_for_keyboard, WM_KEYDOWN, WM_KEYUP, value_of)
 
 
 def exercise(proc, server, folder):
@@ -26,7 +27,7 @@ def exercise(proc, server, folder):
     send(window, 0x111, 1, 0)
     with closing(server.accept()[0]) as peer:
         conn = Records(peer)
-        assert handshake(peer, "mac", 16, 8, commands={18, 31, 33, 34}, channel=conn)
+        assert handshake(peer, "mac", 16, 8, commands={8, 18, 31, 33, 34}, channel=conn)
         assert setup(conn, "transfer")
 
         def packet(size):
@@ -37,24 +38,47 @@ def exercise(proc, server, folder):
                 first = read(conn, 1)
             return first + read(conn, size - 1)
 
-        def picture():
-            conn.send_record(update(rect(0, 0, 16, 8, 0, bytes(512))))
+        def picture(*extra):
+            conn.send_record(update(*extra, rect(0, 0, 16, 8, 0, bytes(512))))
             assert packet(10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
 
-        picture()
+        picture(display_layout(14, 16, 8))
         wait_for_desktop(window)
         assert user.SetPropW(window, "CorgiDeskTestFiles", 1)
 
         def accepts_drop():
             return bool(user.GetWindowLongW(window, -20) & 0x10)
 
+        # Drops are enabled before the resize and first toolbar paint. A point
+        # from the old form can land on the desktop, which also returns HTCLIENT.
+        def transfer_ready():
+            point = screen_point(window, *toolbar_point(window, "transfer"))
+            return (send(window, 0x84, 0, point) == 1 and  # WM_NCHITTEST, HTCLIENT
+                    point == screen_point(window, *toolbar_point(window, "transfer")))
+
         wait_for(accepts_drop)
-        commands = menu_items(window, "transfer", dark=system_dark())
-        assert {60, 61, 62, 63, 65, 66, 67, 68}.issubset(commands) and 64 not in commands
+        wait_for(transfer_ready)
+        commands = menu_items(window, "transfer", dark=system_dark(), layout=True)
+        assert commands == [(69, True), (70, True), (None, True), (None, True),
+                            (None, True), (71, True)], commands
+        assert {63, 67, 65, 68} == menu_items(window, "transfer", branch=2)
+        assert {66, 62} == menu_items(window, "transfer", branch=3)
+        assert {61, 60} == menu_items(window, "transfer", branch=4)
+        wait_for_keyboard(window)
         key(window, 0x79)
         assert not accepts_drop()
         key(window, 0x79)
+        assert not accepts_drop()
+        # Granting from Transfer returns to the menu without reading or sending anything.
+        menu_items(window, "transfer", select=71)
+        panel = owned_dialog(window, 211)
+        assert not user.IsWindowVisible(user.GetDlgItem(panel, 213))
+        send(user.GetDlgItem(panel, 211), 0xf5, 0, 0)
+        assert user.PostMessageW(user.GetDlgItem(panel, 1), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(panel))
+        assert menu_items(window, "transfer", layout=True, already_open=True) == commands
         assert accepts_drop()
+        picture()
 
         width, height = size(window)
         scale = user.GetDpiForWindow(window) / 96
@@ -87,6 +111,7 @@ def exercise(proc, server, folder):
             if not accept:
                 summary = value_of(user.GetDlgItem(dialog, 401))
                 assert ("3 个文件" in summary or "3 files" in summary) and "119.6 KiB" in summary
+                assert "最高约 4 Mb/s" in summary or "up to ~4 Mb/s" in summary, summary
                 assert "文件夹" not in summary and "folders" not in summary
                 assert "修改时间" not in original and "modification" not in original
                 assert not user.GetWindowLongW(user.GetDlgItem(dialog, 402), -16) & 0x200000
@@ -233,21 +258,32 @@ def exercise(proc, server, folder):
         picture()
         menu_items(window, "transfer", select=65)
         browse(transfer_dialog(window))
+        wait_for_keyboard(window)
         key(window, 0x79)
         assert not accepts_drop()
         key(window, 0x79)
+        assert not accepts_drop()
+        restore_sharing(window)
         assert accepts_drop()
         picture()
 
         for name in ("Project.pdf", "Project (1).pdf", "Notes.pdf"):
             (folder / name).write_bytes(bytes(40824))
         assert user.SetPropW(window, "CorgiDeskTestDocuments", 1)
+        # A resolution override must not hide an active upload limit.
+        menu_items(window, "quality", select=6)
+        menu_items(window, "resolution", select=11)
+        assert 6 in menu_items(window, "quality", checked=True)
+        assert 11 in menu_items(window, "resolution", checked=True)
         paste(False)
+        menu_items(window, "quality", select=7)
+        assert 6 not in menu_items(window, "quality", checked=True)
         assert user.RemovePropW(window, "CorgiDeskTestDocuments")
         picture()
         # Neither an unverified default nor a clipboard replaced during review may start an upload.
         menu_items(window, "transfer", select=65)
         dialog = transfer_dialog(window)
+        assert "4 Mb/s" not in value_of(user.GetDlgItem(dialog, 401))
         assert user.SetPropW(window, "CorgiDeskTestSequence", 1)
         send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
         wait_for(lambda: not user.IsWindow(dialog))
@@ -255,10 +291,64 @@ def exercise(proc, server, folder):
         assert user.RemovePropW(window, "CorgiDeskTestSequence")
         paste(True)
         tx = receive("one file.bin")
+        # Going to the task list discards draft edits and keeps the pending receipt valid.
+        panel = open_settings(window)
+        tasks = user.GetDlgItem(panel, 213)
+        assert tasks and user.IsWindowVisible(tasks)
+        send(user.GetDlgItem(panel, 211), 0xf5, 0, 0)
+        assert user.PostMessageW(tasks, 0xf5, 0, 0)
+        dialog = owned_dialog(window, 901)
+        assert not user.IsWindow(panel)
+        send(user.GetDlgItem(dialog, 2), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
+        assert accepts_drop()
+        picture()
+        # Inspecting or cancelling settings must not invalidate an outstanding receipt.
+        for close in (2, 1):
+            panel = open_settings(window)
+            assert send(user.GetDlgItem(panel, 211), 0xf0, 0, 0)
+            send(user.GetDlgItem(panel, close), 0xf5, 0, 0)
+            wait_for(lambda: not user.IsWindow(panel))
+            picture()
+        panel = open_settings(window)
+        send(user.GetDlgItem(panel, 211), 0xf5, 0, 0)
+        user.PostMessageW(user.GetDlgItem(panel, 1), 0xf5, 0, 0)
+        confirm = owned_dialog(window, 402)
+        assert send(confirm, 0x400, 0, 0) & 0xffff == 2
+        send(user.GetDlgItem(confirm, 2), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(confirm))
+        assert accepts_drop()
+        picture()
+        # An update must not cut off the upload or discard the next queued file.
+        menu_items(window, "app", select=87)
+        panel = owned_dialog(window, 1103)
+        send(user.GetDlgItem(panel, 1), 0xf5, 0, 0)
+        wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(panel, 1103)))
+        assert not user.IsWindowEnabled(user.GetDlgItem(panel, 1))
+        send(user.GetDlgItem(panel, 1103), 0xf5, 0, 0)
+        wait_for(lambda: value_of(user.GetDlgItem(panel, 1104)) in ("取消更新", "Cancel update"))
+        send(user.GetDlgItem(panel, 2), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(panel))
+        assert not (folder / "CorgiDesk" / "installed").exists()
         picture()  # The second file must wait for the Mac acknowledgement.
+        wait_for_keyboard(window)
         key(window, 0x79)
         assert message(5) == (tx, b"")
         key(window, 0x79)
+        restore_sharing(window)
+        acknowledge(tx)
+        picture()
+        # Explicit confirmation revokes sharing and stops the active batch.
+        paste(True)
+        tx = receive("one file.bin")
+        panel = open_settings(window)
+        send(user.GetDlgItem(panel, 211), 0xf5, 0, 0)
+        user.PostMessageW(user.GetDlgItem(panel, 1), 0xf5, 0, 0)
+        confirm = owned_dialog(window, 402)
+        send(user.GetDlgItem(confirm, 1), 0xf5, 0, 0)
+        wait_for(lambda: not accepts_drop())
+        assert message(5) == (tx, b"")
+        restore_sharing(window)
         acknowledge(tx)
         picture()
         # Stall the receiver mid-file. Sending must not buffer the entire file
@@ -276,7 +366,9 @@ def exercise(proc, server, folder):
         x = width // 2 + round(219 * scale)
         y = height - round(64 * scale)
         assert pixel(x - round(22 * scale), y - round(10 * scale)) != bytes(3)
-        assert menu_items(window, "transfer") == {64, 70}, "Busy transfers allow cancellation and task review only"
+        busy = menu_items(window, "transfer", layout=True)
+        assert busy[:6] == [(69, False), (70, True), (64, True), (None, False),
+                            (None, False), (71, True)], busy
         mouse(window, x, y)
         while True:
             cmd, current, data = file_packet()
@@ -367,8 +459,9 @@ def exercise(proc, server, folder):
         menu_items(window, "transfer", select=65)
         browse(transfer_dialog(window))
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
-    send(window, 0x10, 0, 0)
+    confirm_retry_exit(window)
     assert proc.wait(timeout=5) == 0
+    assert (folder / "CorgiDesk" / "installed").read_text() == "verified"
 
 
 if __name__ == "__main__":

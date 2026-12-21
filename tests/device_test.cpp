@@ -83,6 +83,9 @@ static void permissions() {
     auto request = live;
     request.endpoint.host = L"Mac.local";
     CHECK(differences(live, request, true).empty());
+    request.copyKeys = false;
+    CHECK(differences(live, request, true) == std::vector{Difference::Sharing});
+    request.copyKeys = true;
     CHECK(!differences(live, request, false).empty());
     request.endpoint.port++;
     request.username = L"Alice";

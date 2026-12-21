@@ -22,6 +22,20 @@ Transport::~Transport() {
     WSACleanup();
 }
 
+std::unique_ptr<SocketAddresses> Transport::addresses() const {
+    auto result = std::make_unique<SocketAddresses>();
+    int size = sizeof(result->local);
+    if (getsockname(socketHandle, reinterpret_cast<sockaddr*>(&result->local), &size)) return {};
+    size = sizeof(result->peer);
+    if (getpeername(socketHandle, reinterpret_cast<sockaddr*>(&result->peer), &size)) return {};
+    for (auto address : {&result->local, &result->peer}) {
+        if (address->si_family == AF_INET) address->Ipv4.sin_port = 0;
+        else if (address->si_family == AF_INET6) address->Ipv6.sin6_port = 0;
+        else return {};
+    }
+    return result;
+}
+
 using Addresses = std::unique_ptr<ADDRINFOEXW, decltype(&FreeAddrInfoExW)>;
 
 static Addresses resolve(const Endpoint& endpoint, HANDLE cancel) {

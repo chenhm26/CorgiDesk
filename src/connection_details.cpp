@@ -46,13 +46,12 @@ Window::Report Window::report(Failure failure) {
     snapshot.profile = profile;
     snapshot.highPerformance = highPerformance;
     snapshot.interrupted = session->interrupted;
-    snapshot.soundError = session->soundError;
+    snapshot.codec = currentCodec();
     if (viewing) {
         if (!highPerformance) snapshot.profile = session->picture().profile;
         snapshot.dimensions = canvas.desktopSize();
         snapshot.zoom = int(std::lround(view.scale() * 100));
         snapshot.rate = rate;
-        snapshot.codec = codec;
     }
     return snapshot;
 }
@@ -113,9 +112,9 @@ void Window::showDiagnostics() {
             text += L"    " + std::to_wstring(data.dimensions.x) + L" × " + std::to_wstring(data.dimensions.y);
             text += tr(L"    本机缩放 ", L"    Local zoom ") + std::to_wstring(data.zoom) + L"%";
         }
-        if (!data.rate.empty()) text += L"\r\n" + data.rate + L"    " + data.codec;
+        if (!data.rate.empty()) text += L"\r\n" + data.rate + L"    " + data.codec.label();
         text += tr(L"\r\n延迟和丢包    暂无数据", L"\r\nLatency and packet loss    No data");
-        if (data.soundError) text += L"    AUDIO_UNAVAILABLE";
+        if (data.codec.soundError) text += L"    AUDIO_UNAVAILABLE";
     }
     Dialog panel{Dialog::Diagnostics, chinese, tr(L"连接详情", L"Connection details")};
     panel.initialize = [&](HWND dialog) {

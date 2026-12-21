@@ -5,7 +5,7 @@
 
 namespace fit {
 namespace {
-constexpr int share = 211, shortcuts = 205;
+constexpr int share = 211, shortcuts = 205, viewTasks = 213;
 } // namespace
 
 void Window::applyClipboard() {
@@ -16,7 +16,8 @@ void Window::applyClipboard() {
 void Window::startClipboard() {
     clip = {};
     clip.available = session->encrypted && session->appleClipboard;
-    clip.enabled = clip.available && shareClipboard;
+    clip.shortcuts = copyKeys;
+    clip.enabled = !readOnly && clip.available && shareClipboard;
     applyClipboard();
     if (shareClipboard && !clip.available)
         clipNotice(tr(L"此 Mac 未提供原生剪贴板，共享已关闭", L"Mac clipboard unavailable. Sharing is off."));
@@ -24,25 +25,33 @@ void Window::startClipboard() {
 
 void Window::configureClipboard() {
     resetInput();
-    cancelTransfer();
+    // Opening a dialog must leave confirmed file transfers and their receipts intact.
     auto settings = clip;
+    settings.available = clip.available && !readOnly;
     settings.macKeys = macKeys;
-    Dialog options{Dialog::Clipboard, chinese, tr(L"共享剪贴板", L"Share clipboard")};
+    Dialog options{Dialog::Clipboard, chinese, tr(L"剪贴板与文件", L"Clipboard and files")};
     options.initialize = [&](HWND dialog) {
         auto label = [&](int id, const wchar_t* zh, const wchar_t* en) {
             SetDlgItemTextW(dialog, id, chinese ? zh : en);
         };
-        label(share, L"共享 Mac 原生剪贴板", L"Share the Mac clipboard");
-        if (!settings.available)
-            label(212, L"此 Mac 未提供原生剪贴板，当前连接无法共享。",
-                       L"This Mac does not offer native clipboard sharing for this session.");
-        else
-            label(212, L"当前会话已加密。点顶栏「传输」收发图片和文件。",
-                       L"This session is encrypted. Use Transfer for images and files.");
-        label(shortcuts, L"启用跨设备复制粘贴快捷键（需开启 Command 映射）",
-                         L"Copy and paste shortcuts (requires Command mapping)");
-        label(208, L"在「Mac → 快捷键」中查看和更改按键。\r\n每次最多传 64 KiB。只读时暂停共享。",
-                   L"View or edit bindings under Mac → Shortcuts.\r\nUp to 64 KiB at a time. Sharing pauses in view-only mode.");
+        label(share, L"本次共享剪贴板与文件", L"Share clipboard and files for this session");
+        std::wstring info = displayName;
+        if (session->encrypted) info += tr(L" · 已加密", L" is encrypted");
+        info += L"\r\n";
+        const bool busy = pendingCopy || transferDeadline || !fileQueue.empty();
+        if (readOnly) info += tr(L"只读时无法共享。", L"Sharing is unavailable in view only.");
+        else if (!clip.available) info += tr(L"此 Mac 不支持原生剪贴板。", L"This Mac does not support clipboard sharing.");
+        else if (busy)
+            info += tr(L"正在传输。关闭共享会停止本批任务。", L"Transfer in progress. Turning off sharing stops this batch.");
+        else if (!session->appleFiles)
+            info += tr(L"「传输」仅可收发图片。文字可用剪贴板。", L"Transfer supports images only. Use the clipboard for text.");
+        else info += tr(L"请在「传输」中收发图片和文件。", L"Use Transfer for images and files.");
+        SetDlgItemTextW(dialog, 212, info.c_str());
+        label(shortcuts, L"使用左 Ctrl+C / V 跨设备复制粘贴", L"Use Left Ctrl+C / V across devices");
+        label(208, L"需开启共享并将左 Ctrl 映射为 Command。\r\n文字每次最多 64 KiB。切换只读会关闭共享。",
+                   L"Requires sharing and Left Ctrl mapped to Command.\r\nText up to 64 KiB. View only turns sharing off.");
+        label(viewTasks, L"查看任务…", L"View tasks…");
+        ShowWindow(GetDlgItem(dialog, viewTasks), busy && activeBatch ? SW_SHOWNA : SW_HIDE);
         label(IDOK, L"应用", L"Apply");
         label(IDCANCEL, L"取消", L"Cancel");
         CheckDlgButton(dialog, share, settings.enabled ? BST_CHECKED : BST_UNCHECKED);
@@ -51,6 +60,10 @@ void Window::configureClipboard() {
         EnableWindow(GetDlgItem(dialog, shortcuts), settings.enabled && settings.macKeys);
     };
     options.command = [&](HWND dialog, int id, int) {
+        if (id == viewTasks) {
+            EndDialog(dialog, viewTasks);
+            return true;
+        }
         if (id == share) {
             EnableWindow(GetDlgItem(dialog, shortcuts), settings.macKeys && IsDlgButtonChecked(dialog, share));
             return true;
@@ -65,13 +78,28 @@ void Window::configureClipboard() {
     auto status = options.show(hwnd);
     if (!viewing || !session || inputPaused() || before != interruptions) return;
     if (status == -1) return clipNotice(tr(L"无法打开剪贴板设置", L"Cannot open clipboard settings"));
-    if (status != IDOK || !clip.available) return;
+    if (status == viewTasks) return showTasks();
+    if (status != IDOK || !settings.available || readOnly) return;
+    if (clip.enabled && !settings.enabled) {
+        if (transferDeadline || pendingCopy || !fileQueue.empty()) {
+            Dialog stop{Dialog::Sessions, chinese, tr(L"关闭共享并停止传输？", L"Turn off sharing and stop transfers?")};
+            stop.initialize = [&](HWND d) {
+                SetDlgItemTextW(d, 401, tr(L"本次连接正在传输，关闭共享将停止本批任务。",
+                    L"Turning off sharing will stop transfers in this session."));
+                SetDlgItemTextW(d, 402, (tabTitle() + L"\r\n" + fileTitle).c_str());
+                SetDlgItemTextW(d, 405, tr(L"已完成项保留。未完成的文件需要从头重试。",
+                    L"Finished items stay saved. Retry unfinished files from the beginning."));
+                SetDlgItemTextW(d, IDOK, tr(L"停止并关闭共享", L"Stop and turn off"));
+                SetDlgItemTextW(d, IDCANCEL, tr(L"继续传输", L"Keep transferring"));
+            };
+            if (stop.show(hwnd) != IDOK || !viewing || !session || inputPaused() || before != interruptions) return;
+        }
+        cancelTransfer();
+    }
     clip = settings;
     applyClipboard();
-    if (!clip.enabled) clipNotice(tr(L"共享已关闭", L"Clipboard sharing is off"));
-    else if (readOnly) clipNotice(tr(L"只读模式已暂停共享", L"View only pauses clipboard sharing"));
-    else clipNotice(tr(L"共享已开启，可在「Mac → 快捷键」查看按键",
-                       L"Sharing enabled. See Mac → Shortcuts for bindings."));
+    clipNotice(clip.enabled ? tr(L"本次共享已开启", L"Sharing on for this session")
+                            : tr(L"共享已关闭", L"Sharing off"));
 }
 
 void Window::clipNotice(const wchar_t* text) {
@@ -202,7 +230,7 @@ void Window::finishTransfer(ClipResult result) {
 bool Window::clipboardShortcut(shortcut::Action id) {
     if (!clip.enabled) return false;
     if (id == shortcut::FetchText || id == shortcut::SendText) {
-        if (readOnly) clipNotice(tr(L"只读模式已暂停共享", L"View only pauses clipboard sharing"));
+        if (readOnly) clipNotice(tr(L"只读模式已关闭共享", L"View only turns off sharing"));
         else transferText(id == shortcut::SendText);
         return true;
     }

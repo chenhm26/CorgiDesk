@@ -10,7 +10,7 @@ import time
 from ui_viewer import launch_viewer
 from apple_peer import COMMANDS, STATUS, archive, field, message, reply, request
 from loopback import listener, secure_desktop
-from ui_smoke import (desktop, fill, find_viewer, key, open_settings, quiet_environment, send, user, wait_for,
+from ui_smoke import (desktop, fill, find_viewer, key, quiet_environment, restore_sharing, send, user, wait_for,
                       wait_for_desktop, WM_KEYDOWN, WM_KEYUP)
 
 
@@ -40,15 +40,11 @@ def exercise(proc, server):
         assert [message(peer), message(peer)] == [("key", 1, 0xffc4), ("key", 0, 0xffc4)]
         assert not user.GetPropW(window, "CorgiDeskTestCopied")
         assert not user.GetPropW(window, "CorgiDeskTestFocusChecked")
-        dialog = open_settings(window)
-        share = user.GetDlgItem(dialog, 211)
-        assert user.IsWindowEnabled(share) and not send(share, 0xf0, 0, 0)
-        send(share, 0xf5, 0, 0)
-        send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
-        wait_for(lambda: not user.IsWindow(dialog))
-
-        # Seed the test clipboard through the viewer's F6 path on the same connection.
-        key(window, 0x75)
+        restore_sharing(window)
+        # Focus can return before DialogBox hands the new permissions back to the viewer.
+        # Queue F6 like a real keystroke instead of re-entering the closing dialog via SendMessage.
+        for event in (WM_KEYDOWN, WM_KEYUP):
+            assert user.PostMessageW(window, event, 0x75, 1)
         sample = "CorgiDesk 中文🙂\nsecond line"
         peer.sendall(reply(request(peer), sample))
         wait_for(lambda: user.GetPropW(window, "CorgiDeskTestCopied"))

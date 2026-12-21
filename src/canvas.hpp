@@ -33,7 +33,7 @@ class Canvas {
 public:
     Canvas();
     void prepare(HWND window, unsigned width, unsigned height);
-    void preparePrint(HDC dc, int width, int height);
+    void preparePrint(HDC dc, const RECT& area);
     bool upload(Frames& frames, Viewport& view);
     void reset();
     void forgetDesktop();
@@ -41,6 +41,8 @@ public:
     void drawDesktop(const Viewport& view, int top);
     void drawAppIcon(Rect bounds);
     void ui(float scale, int offset = 0);
+    void pushClip(Rect r) { target->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); }
+    void popClip() { target->PopAxisAlignedClip(); }
     HRESULT finish();
 
     void fill(Rect r, Color color, float radius = 0);
@@ -66,6 +68,8 @@ public:
     float textWidth(std::wstring_view text, int size, bool bold = false);
     void label(std::wstring_view text, Rect r, int size, Color color,
                bool bold = false, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+    void paragraph(std::wstring_view text, Rect r, int size, Color color, bool bold = false,
+                   DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
     void center(std::wstring_view text, Rect r, int size, Color color, bool bold = false) {
         label(text, r, size, color, bold, DWRITE_TEXT_ALIGNMENT_CENTER);
     }

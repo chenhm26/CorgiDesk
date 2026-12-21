@@ -99,6 +99,7 @@ struct TransferReview {
     std::wstring hint{}, details{};
     bool locked{};
     std::vector<std::wstring> morePaths{};
+    std::optional<bool> stopOnInput{}; // Only reviewed saves can be retried from Tasks.
 
     void addUploadLine(std::wstring line) {
         // Keep long manifests out of a single multiline Win32 edit control.
@@ -138,9 +139,10 @@ struct TransferReview {
 
 enum class ReviewChoice { Cancel, Confirm, Finder };
 
-ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
+ReviewChoice confirmFiles(HWND hwnd, TransferReview& review, bool pacedUpload = false) {
     const bool send = review.directory.has_value(), zh = review.chinese;
-    Dialog box{send ? Dialog::Send : Dialog::Receive, zh, review.title};
+    auto kind = send ? Dialog::Send : review.stopOnInput.has_value() ? Dialog::SaveFiles : Dialog::Receive;
+    Dialog box{kind, zh, review.title};
     struct Folder { const wchar_t *zh, *en, *path; };
     static constexpr Folder folders[] = {
         {L"下载", L"Downloads", L"~/Downloads"},
@@ -166,10 +168,9 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
     auto showPaths = [&](HWND dialog) {
         const auto& paths = page ? review.morePaths[page - 1] : review.paths;
         SetDlgItemTextW(dialog, 402, paths.c_str());
-        if (!send) return;
         for (int id : {411, 412})
-            ShowWindow(GetDlgItem(dialog, id), review.morePaths.empty() ? SW_HIDE : SW_SHOW);
-        if (review.morePaths.empty()) return;
+            ShowWindow(GetDlgItem(dialog, id), send && !review.morePaths.empty() ? SW_SHOW : SW_HIDE);
+        if (!send || review.morePaths.empty()) return;
         auto status = std::to_wstring(page + 1) + L"/" + std::to_wstring(review.morePaths.size() + 1);
         SetDlgItemTextW(dialog, 411, zh ? L"上一页" : L"Previous");
         SetDlgItemTextW(dialog, 412, ((zh ? L"下一页  " : L"Next  ") + status).c_str());
@@ -178,10 +179,21 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
         ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, TRUE);
     };
     box.initialize = [&](HWND dialog) {
-        SetDlgItemTextW(dialog, 401, review.summary.c_str());
+        auto summary = review.summary;
+        if (pacedUpload) summary += zh ? L"  ·  上传最高约 4 Mb/s" : L"  ·  Upload up to ~4 Mb/s";
+        SetDlgItemTextW(dialog, 401, summary.c_str());
         if (review.paths.ends_with(L"\r\n")) review.paths.resize(review.paths.size() - 2);
         showPaths(dialog);
         SetDlgItemTextW(dialog, IDCANCEL, zh ? L"取消" : L"Cancel");
+        if (kind == Dialog::SaveFiles) {
+            SetDlgItemTextW(dialog, 413, zh ? L"在 Mac 画面中点击、按键或滚动时停止本批接收"
+                                           : L"Stop on input to the Mac (click, keypress or scroll)");
+            SetDlgItemTextW(dialog, 414, zh ? L"保留已完成项。未完成项可在「传输 → 查看任务」从头重试。"
+                                           : L"Finished items stay saved. Retry the rest from scratch in View tasks.");
+        } else {
+            ShowWindow(GetDlgItem(dialog, 413), SW_HIDE);
+            ShowWindow(GetDlgItem(dialog, 414), SW_HIDE);
+        }
         if (send) {
             SetDlgItemTextW(dialog, IDOK, zh ? L"发送" : L"Send");
             SetDlgItemTextW(dialog, 404, zh ? L"Mac 目标文件夹" : L"Destination folder on Mac");
@@ -202,12 +214,16 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review) {
             ShowWindow(GetDlgItem(dialog, 406), SW_HIDE);
             for (int i = 0; i < int(std::size(folders)); ++i)
                 ShowWindow(GetDlgItem(dialog, 407 + i), SW_HIDE);
-            SetDlgItemTextW(dialog, 405, zh ? L"大小和类型未知。文件夹含隐藏项。每个文件须小于 4 GiB，请核对路径。"
-                : L"Size and type unknown. Includes hidden items. Check paths. Each file must be under 4 GiB.");
+            SetDlgItemTextW(dialog, 405, zh ?
+                L"大小和类型未知，文件夹含隐藏项。请核对路径。\r\n每个文件须小于 4 GiB。接收大文件可能拖慢画面。" :
+                L"Size and type unknown. Includes hidden items. Check paths.\r\n"
+                L"Each file must be under 4 GiB. Large files may delay updates.");
             SetDlgItemTextW(dialog, IDOK, zh ? L"接收" : L"Receive");
         }
     };
     box.command = [&](HWND dialog, int id, int event) {
+        if (kind == Dialog::SaveFiles && id == IDOK && event == BN_CLICKED)
+            review.stopOnInput = IsDlgButtonChecked(dialog, 413) == BST_CHECKED;
         if (send && (id == 411 || id == 412) && event == BN_CLICKED) {
             if (id == 411 && page) --page;
             if (id == 412 && page < review.morePaths.size()) ++page;
@@ -410,7 +426,8 @@ void Window::reviewUpload() {
     resetInput();
     redraw();
     try {
-        auto choice = confirmFiles(hwnd, batch->review);
+        bool pacedUpload = !highPerformance && session->picture().profile == Profile::Bandwidth;
+        auto choice = confirmFiles(hwnd, batch->review, pacedUpload);
         if (batch != scan) return;
         if (choice == ReviewChoice::Cancel || !canTransferFiles() || !current()) return clearFileQueue();
         if (clipboardUpload && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
@@ -714,6 +731,7 @@ void Window::reviewDownloads(TransferItems items) {
     auto ready = [&] { return canTransferFiles() && current() && before == interruptions; };
     TransferReview review{chinese, tr(L"另存到 Windows · ", L"Save to Windows · ") + displayName,
         std::to_wstring(items.size()) + tr(L" 个项目 · 不覆盖已有文件", L" items · No overwrites"), {}, {}};
+    review.stopOnInput = false;
     std::set<std::wstring> reserved;
     std::vector<std::wstring> destinations;
     transferDeadline = UINT64_MAX;
@@ -734,6 +752,7 @@ void Window::reviewDownloads(TransferItems items) {
             else items[i]->local = std::move(destinations[i]);
         }
         fileQueue = std::move(items);
+        if (*review.stopOnInput) stopDownloadOnInput = std::stop_source{};
         transferDeadline = 0;
         beginFileQueue();
     } catch (ClipCode code) {
@@ -779,6 +798,7 @@ void Window::clearFileQueue(ClipCode reason) {
     uploadDirectory.clear();
     savedNames.clear();
     clipboardUpload = false;
+    stopDownloadOnInput = std::stop_source{std::nostopstate};
     pendingFiles.reset();
     fileQueue.clear();
     fileIndex = 0;
@@ -799,7 +819,7 @@ void Window::nextFile() {
     fileTitle += std::to_wstring(fileIndex + 1) + L"/" + std::to_wstring(fileQueue.size()) +
                  L"   ·   " + item.local.substr(item.local.rfind(L'\\') + 1);
     if (item.remote.empty()) session->uploadFile(item.local, uploadDirectory, item.upload, item.receipt);
-    else session->downloadFile(item.remote, item.local, pendingFiles, item.receipt);
+    else session->downloadFile(item.remote, item.local, pendingFiles, item.receipt, stopDownloadOnInput);
     updateFileMeter(now);
 }
 
@@ -867,38 +887,44 @@ void Window::updateFileMeter(uint64_t now) {
 }
 
 void Window::drawFolderPicker() {
-    float w = std::min(616.f, width / scale - 20.f);
-    float x = (width / scale - w) / 2, y = height / scale - 98;
-    auto panel = box(x, y, w, 76);
+    float w = std::min(616.f, visibleWidth() / scale - 20.f);
+    const bool compact = w < 580;
+    const float h = compact ? 128.f : 76.f;
+    float x = (visibleWidth() / scale - w) / 2, y = height / scale - 22 - h;
+    auto panel = box(x, y, w, h);
     canvas.fill(panel, ui.surface, 10);
     canvas.outline(panel, ui.border, 10);
     buttons.push_back({FilePanel, panel});
     bool reading = finderRequest == FinderRequest::Pick;
     auto title = reading ? tr(L"正在读取访达选中项…", L"Reading the Finder selection…") : fileTitle.c_str();
-    canvas.label(title, box(x + 16, y + 12, w - 268, 24), 14, ui.ink, true);
-    canvas.label(tr(L"使用所选项会将路径复制到 Mac 剪贴板", L"This replaces the Mac clipboard with the path."),
-                 box(x + 16, y + 39, w - 268, 22), 13, ui.muted);
-    auto back = box(x + w - 238, y + 20, 76, 36);
-    auto use = box(x + w - 152, y + 20, 136, 36);
+    float textWidth = w - (compact ? 32 : 268);
+    canvas.label(title, box(x + 16, y + 12, textWidth, 24), 14, ui.ink, true);
+    canvas.paragraph(tr(L"使用所选项会将路径复制到 Mac 剪贴板", L"This replaces the Mac clipboard with the path."),
+                     box(x + 16, y + 37, textWidth, compact ? 40 : 24), 13, ui.muted);
+    float buttonY = y + (compact ? 80 : 20);
+    auto back = box(x + w - 238, buttonY, 76, 36);
+    auto use = box(x + w - 152, buttonY, 136, 36);
     canvas.fill(back, pressed == BackToReview || hover == BackToReview ? ui.hover : ui.raised, 7);
     canvas.center(tr(L"返回", L"Back"), back, 13, ui.ink, true);
     buttons.push_back({BackToReview, back});
     bool hot = pressed == UseFolder || hover == UseFolder;
     canvas.fill(use, reading ? ui.raised : hot ? ui.primaryHot : ui.primary, 7);
-    canvas.center(tr(L"使用所选文件夹", L"Use selection"), use, 13, reading ? ui.disabled : white, true);
+    canvas.center(tr(L"使用所选文件夹", L"Use selection"), use, 13, reading ? ui.disabled : ui.primaryInk, true);
     if (!reading) buttons.push_back({UseFolder, use});
 }
 
 void Window::drawFileMeter() {
     if (choosingFolder) return drawFolderPicker();
     if (transferDeadline == UINT64_MAX) return; // The review dialog owns cancellation now.
-    float w = std::min(560.f, width / scale - 20.f);
-    float x = (width / scale - w) / 2, y = height / scale - 106;
+    float w = std::min(560.f, visibleWidth() / scale - 20.f);
+    float x = (visibleWidth() / scale - w) / 2, y = height / scale - 106;
     auto panel = box(x, y, w, 84);
     canvas.fill(panel, ui.surface, 10);
     canvas.outline(panel, ui.border, 10);
     buttons.push_back({FilePanel, panel});
-    canvas.label(fileTitle, box(x + 16, y + 8, w - 120, 24), 14, ui.ink, true);
+    auto title = stopDownloadOnInput.stop_possible()
+        ? tr(L"操作即停 · ", L"Stop on input · ") + fileTitle : fileTitle;
+    canvas.label(title, box(x + 16, y + 8, w - 120, 24), 14, ui.ink, true);
     canvas.label(fileDetails, box(x + 16, y + 33, w - 120, 22), 13, ui.muted);
     auto button = box(x + w - 96, y + 20, 80, 32);
     canvas.fill(button, pressed == CancelFiles || hover == CancelFiles ? ui.dangerBorder : ui.dangerFill, 7);
@@ -975,6 +1001,9 @@ void Window::nativeResult(ClipResult result, bool toClipboard) {
     } catch (ClipCode error) {
         bool file = !fileQueue.empty();
         clearFileQueue(error);
+        if (error == ClipCode::StoppedForInput)
+            return clipNotice(tr(L"已停止接收，可在「传输 → 查看任务」从头重试",
+                                 L"Stopped on input. Retry from Transfer → View tasks."));
         if (toClipboard && error == ClipCode::Exists)
             return clipNotice(tr(L"有同名文件，请分批复制", L"Copy files with matching names separately."));
         if (error == ClipCode::TooMany)

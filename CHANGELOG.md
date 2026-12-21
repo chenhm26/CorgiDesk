@@ -1,5 +1,71 @@
 # 更新记录 / Changelog
 
+## 0.14.0-beta.6 · 预发布 / Prerelease
+
+- 连接页顶栏直接切换界面语言；模式卡片区分共享屏幕与虚拟显示器。菜单勾选更清晰，界面动效始终遵循 Windows 设置。
+- GitHub 首页默认英文，提供简洁中文首页与完整双语使用手册，保留最新 Windows 下载入口。
+- Release 提供运行包与签名校验文件，源码通过 Git 标签获取。发布前仍检查离线重建、程序与源码对应关系及自动更新兼容性。
+
+- Switch languages directly from the connection header. Mode cards distinguish the shared screen from a virtual display, menu checks are clearer, and animations follow Windows settings.
+- A short English homepage and Chinese translation link to full bilingual user guides and the current Windows download.
+- Releases provide binaries and signature files; source is available at the matching Git tag. Offline rebuilding, signed source correspondence and updater compatibility remain checked before publication.
+
+## 0.14.0-beta.5 · 开发预览 / Development preview
+
+- 连接页集中展示模式和权限。工具栏保留传输、全屏、会话设置与断开。侧栏随当前标签切换。按 Alt + 空格可从窗口菜单聚焦工具栏。
+- 进入设备列表或翻页时检查一次本页端口。同网直连后，可靠的网卡地址会自动填入唤醒窗口，仅留在当前网络的本次运行中。核对后手动确认广播。
+- 新配置默认关闭连接提示音。高性能会话初始静音。切换只读会关闭共享，恢复控制后请重新授权。
+- 打开共享设置不再取消传输。首次从传输菜单开启共享后，返回菜单等待选择。可在传输中查看任务。
+- 改善窄窗、中英文、高对比度和键盘焦点。用快捷键切换标签、打开窗口菜单或本地缩放时，不再向 Mac 发送多余的修饰键。切换程序不再关闭唤醒确认窗口。
+
+- The connection form groups modes and permissions. A session panel follows the active tab. Use Alt + Space to reach the toolbar from the window menu.
+- Opening or paging a device list checks the visible ports once. A direct LAN connection can prefill a reliable wake address for this run and network. Broadcasting still requires confirmation.
+- New profiles start with chimes off. High performance starts muted. View only turns off sharing. Grant it again after returning to control.
+- Opening sharing settings preserves transfers. Enabling sharing from Transfer returns to the menu for a new selection. View tasks during a transfer.
+- Improved narrow windows, both interface languages, high contrast and keyboard focus. Local tab switching, the window menu and zoom no longer forward stray modifiers to the Mac. The wake dialog stays open when switching apps.
+
+## 0.14.0-beta.4 · 开发预览 / Development preview
+
+- 标准模式下选择「省流量」后，上传会根据画面响应调整发送节奏，减少慢速线路和突然降速时的按键排队。上传上限约为 4 Mb/s。
+- 另存到 Windows 时，可选择在操作 Mac 时停止本批接收，默认关闭。已完成项保留，未完成项需在「传输 → 查看任务」重新确认后从头接收。已排队的数据仍可能拖慢第一次操作。
+- 隐藏接收确认框中空白的翻页按钮。远程窗口不在前台时，下载重试会提示先切回窗口。
+- 修复反复抓取窗口画面并重绘时内存持续上涨的问题。截图后仍会正常显示待刷新的画面。
+
+- Standard mode now adjusts Low bandwidth uploads to screen response times. It caps uploads at about 4 Mb/s and limits how much file data can queue ahead of input when a connection slows down.
+- When saving to Windows, you can stop the batch on input to the Mac. This is off by default. Finished items stay saved. Confirm a retry in **Transfer → View tasks** to restart unfinished items from the beginning. Data already in transit can still delay the first action.
+- Receive dialogs hide unused page buttons. Download retries now prompt you to bring the remote window to the front when needed.
+- Fixed rising memory use when window captures alternate with screen redraws. Captures also leave pending frame updates available for display.
+
+## 0.14.0-beta.3 · 开发预览 / Development preview
+
+- 标准模式选「省流量」后，发往 Mac 的文件按约 4 Mb/s 分批发送，给键鼠留出带宽。确认发送时可见提示。支持远端缩放时，可在 Mac 菜单中途取消限速，无需重新传文件。
+- 修复高性能模式刚切换静音或声音输出失败时，连接详情可能仍显示 `+ AAC` 的问题。
+- 唤醒前提示切换应用会取消广播，端口响应后提醒 Mac 可能再次睡眠。重启前提醒依赖这台 Mac 的 VPN 或中转可能需要登录才能恢复。
+
+- In Standard mode, Low bandwidth paces file uploads to about 4 Mb/s to keep input responsive. The upload preview shows the limit. On Macs that support remote scaling, use the Mac menu to remove it without restarting the transfer.
+- High Performance connection details no longer show a stale `+ AAC` indicator after you mute the session or audio output fails.
+- Wake prompts explain that switching apps cancels the broadcast and that a reachable Mac can sleep again. Restart warns that a VPN or relay on the Mac may require sign-in to reconnect.
+
+## 0.14.0-beta.2 · 开发预览 / Development preview
+
+- 修正部分 Mac 只高亮苹果标志、没有展开菜单的问题。使用「重新启动」或通过苹果菜单打开「强制退出」时，客户端先聚焦菜单栏，稍后再发一次方向键。仍需手动选择并确认操作。
+- 等待期间按 Esc、切回仅查看、切换标签或离开窗口会取消待发送的方向键。连接暂停后不会补发。
+
+- On some Macs the Apple logo was highlighted without opening the menu. The client now gives the menu bar time to receive focus before sending Down for Restart or the Apple menu option for Force Quit. You still choose and confirm the action.
+- Pressing Esc, turning on View only, switching tabs or leaving the window cancels the pending arrow. It will not be replayed after a connection pause.
+
+## 0.14.0-beta.1 · 开发预览 / Development preview
+
+- 更换目标或网络时重新核对地址、端口和账号。连接页提供 TCP 中转、低带宽和 VPN 提示。加密状态与设备身份分开显示。
+- 控制模式可请求锁屏、先锁屏再断开，或打开苹果菜单后手动确认重启。设备中心可尝试局域网唤醒，随后检查共享端口。
+- 「关于」提供离线更新记录和下载验证说明。默认手动检查，可选启动时检查、退出后安装。更新核验签名、文件和版本，保留上版备份。关闭前提醒处理待重试任务和剪贴板文件。
+- 开发版已在 Windows 11 x64 进行模拟连接和更新测试。真实 Mac 锁屏、唤醒、重启和本版签名包升级待验收。
+
+- Review the destination again when it or the network changes. New TCP, bandwidth and VPN guidance distinguishes desktop encryption from identity verification.
+- Request a lock, lock before disconnecting or open the Apple menu to confirm a restart yourself. Devices can send a LAN wake request and check the sharing port.
+- About includes offline release notes and verification instructions. Checks are manual by default. Opt into startup checks and installation on exit. The app verifies the signature, file and version, keeps a backup and warns before clearing pending retries or clipboard files.
+- Windows 11 x64 tests used simulated peers and update scenarios. Real Mac lock, wake and restart behavior and upgrades to a signed build of this preview await testing.
+
 ## 0.13.0-beta.1 · 2026-12-18
 
 **Windows x64 公开预览版** · [下载免安装包](https://github.com/chenhm26/CorgiDesk/releases/download/v0.13.0-beta.1/CorgiDesk-v0.13.0-beta.1-windows-x64.zip) · [下载验证](SIGNING.md)

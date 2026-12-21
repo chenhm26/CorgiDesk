@@ -1,6 +1,8 @@
 """Release checks run on synthetic files. Never write to the user's dist folder."""
 from contextlib import contextmanager
 import hashlib
+import io
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -66,6 +68,28 @@ class VerifyReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_release.fingerprint(value)
 
+    def test_public_files_still_require_a_complete_unambiguous_manifest(self):
+        for name in self.names[2:]:
+            (self.root / name).unlink()
+        self.assertEqual(verify_release.check_files(self.root, self.sums, public_only=True), self.names[:2])
+        with self.assertRaises(ValueError):
+            verify_release.check_files(self.root, self.sums + self.sums, public_only=True)
+        with self.assertRaises(ValueError):
+            verify_release.check_files(self.root, self.sums, self.names[0], public_only=True)
+
+    def test_tools_can_check_the_existing_public_release_before_v014_is_published(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir()
+            (root / "VERSION").write_text("0.13.0-beta.1\n", encoding="ascii")
+            script = root / "tools/package.py"
+            script.write_bytes((ROOT / "tools/package.py").read_bytes())
+            spec = importlib.util.spec_from_file_location("legacy_package", script)
+            legacy = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(legacy)
+            self.assertEqual(legacy.READMES, ("README.md", "README.en.md"))
+            self.assertNotIn("USER_GUIDE.md", legacy.COMMON)
+
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
@@ -124,13 +148,25 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "README"):
             publish_release.check_links("README.md", "no download yet")
 
+    def test_portable_download_and_notes_are_enough_and_must_be_visible(self):
+        base = publish_release.URL + "/releases"
+        tag = publish_release.TAG
+        download = f"[Download]({base}/download/{tag}/{package.TAG}-windows-x64.zip)"
+        notes = f"[Release]({base}/tag/{tag})"
+        header = f"{download} · {notes}"
+        publish_release.check_links("README.md", header)
+        for text in (notes, download, "<details>" + header, notes + "\n## More\n" + download,
+                     header + "\n## More\n" + download.replace("-windows-x64.zip", "-source.zip")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "README"):
+                publish_release.check_links("README.md", text)
+
     def test_online_check_downloads_exact_version_and_verifies_the_signed_files(self):
         with patch.object(publish_release, "view", return_value=self.release(False)), \
                 patch.object(publish_release, "gh") as gh, \
                 patch.object(publish_release, "check_links") as links, \
                 patch.object(publish_release, "signed_hashes", return_value=self.hashes) as verify:
             publish_release.check_online("A" * 40)
-            self.assertEqual([c.args[0] for c in links.call_args_list], ["README.md", "README.en.md"])
+            self.assertEqual([c.args[0] for c in links.call_args_list], ["README.md", "README.zh-CN.md"])
             folder, trusted = verify.call_args.args
             self.assertEqual(trusted, "A" * 40)
             gh.assert_called_once_with("release", "download", "v" + package.VERSION, "--dir", str(folder))
@@ -250,6 +286,101 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(run.call_args.kwargs["check"])
 
 
+class BinaryPublicationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        base = publish_release.URL + "/releases"
+        header = (f"[Download]({base}/download/{publish_release.TAG}/{package.TAG}-windows-x64.zip) "
+                  f"[Release]({base}/tag/{publish_release.TAG})")
+        self.files = {"VERSION": (package.VERSION + "\n").encode(),
+                      "README.md": header.encode(), "README.zh-CN.md": header.encode(),
+                      "src/main.cpp": b"int main() { return 0; }\n"}
+        self.names = ["CorgiDesk.exe"] + [f"{package.TAG}-{kind}.zip"
+                                         for kind in ("windows-x64", "source", "repository")]
+        (self.root / self.names[0]).write_bytes(b"release executable")
+        self.portable()
+        (self.root / self.names[2]).write_bytes(b"private offline sources")
+        (self.root / self.names[3]).write_bytes(package.repository_bytes(self.files.items()))
+        self.manifest()
+        for name in (verify_release.SIGNATURE, verify_release.PUBLIC_KEY):
+            (self.root / name).write_bytes(b"fixture")
+
+    def portable(self, image=b"release executable"):
+        with ZipFile(self.root / self.names[1], "w") as archive:
+            archive.writestr("CorgiDesk.exe", image)
+            archive.writestr("VERSION", package.VERSION + "\n")
+
+    def manifest(self):
+        (self.root / verify_release.MANIFEST).write_text(
+            "".join(f"{package.digest(self.root / name)}  {name}\n" for name in self.names), encoding="ascii")
+
+    @contextmanager
+    def checked(self, files=None):
+        source = io.BytesIO()
+        with ZipFile(source, "w") as archive:
+            for name, data in (self.files if files is None else files).items():
+                archive.writestr(name, data)
+
+        def verify(folder, fingerprint, only=None, *, public_only=False):
+            return verify_release.check_files(folder, (folder / verify_release.MANIFEST).read_bytes(), only,
+                                              public_only=public_only)
+
+        with patch.object(verify_release, "verify", side_effect=verify), \
+                patch.object(package, "source_files", return_value=list(self.files)), \
+                patch.object(publish_release.subprocess, "check_output", return_value=source.getvalue()):
+            yield
+
+    def test_public_downloads_omit_private_source_archives(self):
+        with self.checked():
+            hashes = publish_release.signed_hashes(self.root, "A" * 40)
+        self.assertEqual(set(hashes), {self.names[0], self.names[1], verify_release.MANIFEST,
+                                      verify_release.SIGNATURE, verify_release.PUBLIC_KEY})
+
+    def test_legacy_release_keeps_all_seven_published_files(self):
+        with self.checked(), patch.object(package, "BINARY_RELEASE", False):
+            self.assertEqual(len(publish_release.signed_hashes(self.root, "A" * 40)), 7)
+
+    def test_public_bundle_verifies_git_sources_without_downloading_source_archives(self):
+        for name in self.names[2:]:
+            (self.root / name).unlink()
+        with self.checked():
+            self.assertEqual(len(publish_release.check_bundle(self.root, "A" * 40, "a" * 40)), 5)
+
+    def test_changed_commit_is_rejected_even_with_unchanged_signed_binaries(self):
+        changed = dict(self.files, **{"src/main.cpp": b"different source"})
+        with self.checked(changed), self.assertRaisesRegex(ValueError, "SHA-256"):
+            publish_release.check_bundle(self.root, "A" * 40, "a" * 40)
+
+    def test_unreviewed_extra_file_is_rejected(self):
+        changed = dict(self.files, **{"private.txt": b"not allowlisted"})
+        with self.checked(changed), self.assertRaisesRegex(ValueError, "file list"):
+            publish_release.check_bundle(self.root, "A" * 40, "a" * 40)
+
+    def test_portable_executable_must_match_the_standalone(self):
+        self.portable(b"different executable")
+        self.manifest()
+        with self.checked(), self.assertRaisesRegex(ValueError, "portable"):
+            publish_release.check_bundle(self.root, "A" * 40, "a" * 40)
+
+    def test_repository_snapshot_is_independent_of_order_and_machine(self):
+        one = package.repository_bytes(self.files.items())
+        self.assertEqual(one, package.repository_bytes(reversed(list(self.files.items()))))
+        with ZipFile(io.BytesIO(one)) as archive:
+            self.assertTrue(all(item.date_time == (1980, 1, 1, 0, 0, 0) and item.compress_type == 0
+                                and item.create_system == 0 for item in archive.infolist()))
+
+    def test_extra_source_attachment_prevents_publication(self):
+        with self.checked():
+            hashes = publish_release.signed_hashes(self.root, "A" * 40)
+        assets = [dict(name=name, state="uploaded", digest=value) for name, value in hashes.items()]
+        assets.append(dict(name=self.names[2], state="uploaded", digest="sha256:" + "0" * 64))
+        release = dict(tagName=publish_release.TAG, isPrerelease=True, assets=assets)
+        with self.assertRaisesRegex(ValueError, "assets"):
+            publish_release.check_release(release, hashes)
+
+
 class ReleaseTests(unittest.TestCase):
     def test_public_guides_start_with_the_first_public_preview(self):
         for name in package.COMMON + ["CONTRIBUTING.md"]:
@@ -265,11 +396,26 @@ class ReleaseTests(unittest.TestCase):
         notices = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
         self.assertIn("Copyright 2026 CorgiDesk contributors", notices)
 
+    def test_english_homepage_and_chinese_translation_link_to_matching_guides(self):
+        for name, other, suffix in (("README.md", "README.zh-CN.md", ".en"),
+                                    ("README.zh-CN.md", "README.md", "")):
+            with self.subTest(name=name):
+                self.assertIn(name, package.COMMON)
+                readme = (ROOT / name).read_text(encoding="utf-8")
+                self.assertIn(f"({other})", readme.partition("\n## ")[0])
+                for theme, attribute in (("", "src"), (".dark", "srcset")):
+                    image = f"docs/connect{theme}{suffix}.png"
+                    self.assertIn(image, package.COMMON)
+                    self.assertIn(f'{attribute}="{image}"', readme)
+                self.assertIn(f"(PRIVACY{suffix}.md)", readme)
+                for guide in (f"MAC_SETUP{suffix}.md", f"USER_GUIDE{suffix}.md"):
+                    self.assertIn(guide, package.COMMON)
+                    self.assertIn(f"({guide})", readme)
+                    self.assertIn(f"({name})", (ROOT / guide).read_text(encoding="utf-8"))
+
     def test_illustrated_mac_setup_is_available_offline_in_both_languages(self):
         for language, suffix in (("zh", ""), ("en", ".en")):
             guide = f"MAC_SETUP{suffix}.md"
-            self.assertIn(guide, package.COMMON)
-            self.assertIn(f"({guide})", (ROOT / f"README{suffix}.md").read_text(encoding="utf-8"))
             text = (ROOT / guide).read_text(encoding="utf-8")
             for step in range(1, 5):
                 art = f"docs/setup-{language}-{step}.png"
@@ -283,10 +429,28 @@ class ReleaseTests(unittest.TestCase):
                 image = f"docs/devices{suffix}.png"
                 self.assertIn(image, package.COMMON)
                 self.assertTrue((ROOT / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
-                readme = (ROOT / f"README{suffix}.md").read_text(encoding="utf-8")
-                self.assertIn(f"({image})", readme)
+                guide = (ROOT / f"USER_GUIDE{suffix}.md").read_text(encoding="utf-8")
+                self.assertIn(f"({image})", guide)
                 privacy = (ROOT / f"PRIVACY{suffix}.md").read_text(encoding="utf-8")
                 self.assertIn("devices.dat", privacy)
+
+    def test_embedded_notices_explain_device_checks_and_temporary_wake_addresses(self):
+        for suffix, topics in (
+            ("", ("端口", "不定时轮询", "邻居记录", "切网", "重新授权", "确认唤醒")),
+            (".en", ("port", "timer", "neighbor records", "network change", "new grant", "Confirm wake")),
+        ):
+            with self.subTest(language=suffix):
+                notice = (ROOT / f"PRIVACY{suffix}.md").read_text(encoding="utf-8")
+                for topic in topics:
+                    self.assertIn(topic, notice)
+
+    def test_both_guides_cover_the_session_sidebar_and_the_keyboard_path(self):
+        for suffix, topics in (("", ("聚焦工具栏", "会话设置", "共享已关")),
+                               (".en", ("Focus Toolbar", "Session settings", "Sharing off"))):
+            with self.subTest(language=suffix):
+                guide = (ROOT / f"USER_GUIDE{suffix}.md").read_text(encoding="utf-8")
+                for topic in topics:
+                    self.assertIn(topic, guide)
 
     def test_readme_downloads_are_visible_and_match_the_published_release(self):
         project = "https://github.com/chenhm26/CorgiDesk"
@@ -295,12 +459,13 @@ class ReleaseTests(unittest.TestCase):
         release = re.search(rf"{re.escape(project)}/releases/tag/(v[\w.-]+)\)", signing)
         self.assertIsNotNone(release)
         tag = release.group(1)
-        for name in ("README.md", "README.en.md"):
+        for name in ("README.md", "README.zh-CN.md"):
             with self.subTest(name=name):
                 readme = (ROOT / name).read_text(encoding="utf-8")
                 header = readme.partition("<details")[0].partition("\n## ")[0]
-                for kind in ("windows-x64", "source"):
-                    self.assertIn(f"]({project}/releases/download/{tag}/CorgiDesk-{tag}-{kind}.zip)", header)
+                self.assertIn(f"]({project}/releases/download/{tag}/CorgiDesk-{tag}-windows-x64.zip)", header)
+                self.assertNotIn("-source.zip", readme)
+                self.assertNotIn("-repository.zip", readme)
                 self.assertIn(f"]({project}/releases/tag/{tag})", header)
                 self.assertIn(f"{project}/issues", readme)
 
@@ -352,7 +517,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(any(p.startswith((".git/", "build", "vendor-cache/", "dist/")) for p in files))
         self.assertTrue({"tools/verify_release.py", "tools/publish_release.py", "tests/gpg_release.py"} <= files)
         self.assertIn("SIGNING.md", package.COMMON)
-        for readme in ("README.md", "README.en.md"):
+        for readme in ("README.md", "README.zh-CN.md"):
             self.assertIn("(SIGNING.md)", (ROOT / readme).read_text(encoding="utf-8"))
         self.assertNotIn("IMPLEMENTATION_PLAN.md", files)
         self.assertNotIn("cmake/build-media.sh", files)

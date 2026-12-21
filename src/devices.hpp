@@ -46,6 +46,7 @@ struct SessionTarget {
     std::wstring username;
     bool highPerformance{}, viewOnly{}, sharing{};
     uint64_t network{};
+    bool copyKeys = true;
 };
 
 enum class Difference { Address, Port, Account, Mode, Control, Sharing, Network, Unavailable };

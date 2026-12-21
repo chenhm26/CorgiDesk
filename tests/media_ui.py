@@ -1,14 +1,104 @@
-"""Opt into high performance, verify the real Windows renderer and return home."""
+"""High performance, explicit fallback and display selection with synthetic Mac peers."""
 from contextlib import closing
+from struct import pack
+import select
 import socket
 import sys
 import tempfile
 import time
 
 from ui_viewer import launch_viewer
+from apple_desktop import display_layout
 from apple_media import exercise
-from ui_smoke import (fill, find_viewer, home_click, menu_items, quiet_environment, send, size,
-                      snapshot, user, wait_for, wait_for_desktop)
+from loopback import read, secure_desktop, update
+from ui_smoke import (check_disabled, fill, find_viewer, home_click, lossless, menu_items, mouse, owned_dialog,
+                      quiet_environment, send, size, snapshot, user, value_of, wait_for, wait_for_desktop)
+
+
+def check_audio_details(window, muted):
+    # Inspect immediately, before the next one-second toolbar refresh.
+    scale = user.GetDpiForWindow(window) / 96
+    point = (round(38 * scale) << 16) | round(110 * scale)
+    for message in (0x201, 0x202):
+        assert user.PostMessageW(window, message, int(message == 0x201), point)
+    dialog = owned_dialog(window, 701)
+    try:
+        summary = value_of(user.GetDlgItem(dialog, 402))
+        assert "Apple H.264" in summary or "Apple HEVC" in summary, summary
+        if muted or "AUDIO_UNAVAILABLE" in summary:
+            assert "+ AAC" not in summary, summary
+    finally:
+        send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
+
+
+def check_displays(window, peer):
+    # The third entry mirrors a display. Only the two independent screens are selectable.
+    colors = [bytes.fromhex("c8602000"), bytes.fromhex("16894000")]
+
+    def show(selected, screens):
+        tiles = [lossless(i * 1920, 0, 1920, 1080, colors[screen] * (1920 * 1080))
+                 for i, screen in enumerate(screens)]
+        peer.sendall(update(display_layout(selected, len(tiles) * 1920, 1080), *tiles))
+        wait_for_desktop(window)
+
+        def rendered():
+            width, height = size(window)
+            pixel = snapshot(window, "display-" + str(selected))
+            return all(pixel(width * x // 8, height // 2) == colors[screen][:3]
+                       for x, screen in ((3, screens[0]), (5, screens[-1])))
+
+        wait_for(rendered)
+
+    def choose(item, command):
+        menu_items(window, "displays", select=item)
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            kind = read(peer, 1)[0]
+            if kind == 3:
+                read(peer, 9)  # Frame request
+            elif kind == 5:
+                assert not read(peer, 5)[0]  # Pointer movement, no click
+            else:
+                assert kind == 13, f"Expected a display selection, got command {kind}"
+                assert read(peer, 7) == pack(">BxxI", command == 0, command)
+                return
+        raise TimeoutError("Missing display selection")
+
+    show(0xffffffff, [0, 1])
+    items = menu_items(window, "displays")
+    assert {20, 21, 22} <= items and 23 not in items
+    assert {4, 5}.isdisjoint(items)
+    check_disabled(window, "text")  # No inherited clipboard grant.
+    assert not user.GetWindowLongW(window, -20) & 0x10, "File drops require a fresh grant"
+    assert 20 in menu_items(window, "displays", checked=True)
+    for choice, screen, visible in ((22, 42, [1]), (21, 14, [0]), (20, 0, [0, 1])):
+        choose(choice, screen)
+        show(screen or 0xffffffff, visible)
+        assert menu_items(window, "displays", checked=True) & {20, 21, 22} == {choice}
+
+
+def check_fallback(window, server):
+    password = user.GetDlgItem(window, 103)
+    home_click(window, "clipboard")
+    fill(password, "test")
+    send(window, 0x111, 1, 0)
+    with closing(server.accept()[0]) as peer:
+        exercise(peer, "media_refused")
+    wait_for(lambda: user.IsWindowVisible(password) and user.IsWindowEnabled(password))
+    assert not send(password, 0x0e, 0, 0)
+    user.UpdateWindow(window)
+    scale = size(window)[0] / 840
+    mouse(window, round(272 * scale), round(527 * scale))  # Use standard mode
+    assert not select.select([server], [], [], 0.3)[0], "Switching mode must not log in"
+    fill(password, "test")
+    send(window, 0x111, 1, 0)
+    with closing(server.accept()[0]) as sock:
+        # Capability negotiation is independent of the user's sharing permission.
+        peer = secure_desktop(sock, "mac", 3840, 1080, commands={13, 31, 33, 34},
+                              username=b"fixture", clipboard=True)
+        check_displays(window, peer)
+    wait_for(lambda: user.IsWindowVisible(password))
 
 
 def check(proc, server):
@@ -27,23 +117,36 @@ def check(proc, server):
         wait_for_desktop(window)
         time.sleep(1.2)
         w, h = size(window)
-        b, g, r = snapshot(window, "media-viewer")(w // 2, h // 2)
+        frame = snapshot(window, "media-viewer")
+        b, g, r = frame(w // 2, h // 2)
+        dpi = user.GetDpiForWindow(window) / 96
+        hint = {frame(w // 2 + i, h - round(j * dpi)) for j in range(40, 52) for i in range(-55, 55)}
+        assert len(hint) > 6, "The initial mute notice should identify where to turn on audio"
         assert r > 200 and b < 40 and g < 40, (b, g, r)
-        assert {8, 9}.isdisjoint(menu_items(window, "mac"))
+        assert {4, 5} <= menu_items(window, "audio") and not {1, 2, 8, 9} & menu_items(window, "audio")
+        assert 4 in menu_items(window, "audio", checked=True), "New sessions start muted"
+        check_audio_details(window, True)
+        for muted in (False, True):
+            menu_items(window, "audio", select=4 if muted else 5)
+            check_audio_details(window, muted)
+            assert (4 in menu_items(window, "audio", checked=True)) == muted
 
     with closing(server.accept()[0]) as peer:
         exercise(peer, "media", displayed)
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
+    check_fallback(window, server)
     send(window, 0x10, 0, 0)
     assert proc.wait(timeout=4) == 0
 
 
 def release_profile(profile):
-    # The browser subprocess may still own EBWebView/lockfile after the host exits.
+    # WebView2 may still hold its lockfile or recreate files while exiting.
     try:
         profile.cleanup()
-    except PermissionError:
-        return False
+    except OSError as error:
+        if isinstance(error, PermissionError) or getattr(error, "winerror", None) == 145:
+            return False  # ERROR_DIR_NOT_EMPTY. The caller bounds the wait.
+        raise
     return True
 
 

@@ -75,7 +75,13 @@ public:
         checkFirstPicture();
         channel.encryptPending();
         network.sendPending(channel.wireOut);
-        if (!channel.wireOut.size()) pendingInput = false;
+        if (!channel.wireOut.size()) {
+            pendingInput = false;
+            if (lockPending) {
+                ++session.locksSent;
+                lockPending = false;
+            }
+        }
     }
 
     void checkLink() {
@@ -86,6 +92,7 @@ public:
             requestPicture(false, {1, 1});
             return;
         case LinkWatch::Event::Pause:
+            expandMenuAt = 0;
             // Already encrypted records cannot be taken out of the stream.
             // If a user command is still stuck locally, close instead of replaying it.
             if (pendingInput) throw Failure::Closed;
@@ -120,19 +127,31 @@ public:
         };
         if (firstPicture) shorten(firstPicture->deadline);
         shorten(link.deadline());
+        shorten(expandMenuAt);
+        if (filePending()) shorten(uploadPacer.deadline());
         if (media && ready())
             network.wait(session.wake, 40, media->event(false), media->event(true));
         else network.wait(session.wake, timeout);
     }
 
-    bool fileReady() const { return !session.interrupted && files.sending() && !channel.wireOut.size(); }
+    bool filePending() const { return !session.interrupted && files.sending() && !channel.wireOut.size(); }
+
+    bool fileReady() const {
+        return filePending() && (readOnly || activeId != session.clipId || GetTickCount64() >= uploadPacer.deadline());
+    }
 
     void sendNext() {
         if (!fileReady()) return;
         if (readOnly || activeId != session.clipId) files.cancel(channel.output());
         else {
             try {
-                files.sendChunk(channel.output());
+                auto& out = channel.output();
+                auto before = out.size();
+                files.sendChunk(out);
+                if (!media && desktop.picture.profile == Profile::Bandwidth) {
+                    if (uploadPacer.sent(out.size() - before, GetTickCount64(), files.sending()))
+                        requestPicture(false, {1, 1});
+                }
                 publishProgress();
             } catch (ClipCode error) {
                 files.cancel(channel.output());
@@ -146,11 +165,16 @@ public:
     }
 
     void input(Command& cmd) {
+        // A later action, including releasing focus, supersedes a pending menu.
+        // Ignore key-up from the shortcut itself and passive pointer motion.
+        if (cmd.action != Action::KeyUp && (cmd.action != Action::Move || cmd.code))
+            expandMenuAt = 0;
         if (cmd.action == Action::KeyRepeat && !pressed.contains(cmd.code)) return;
         if ((readOnly || (media && !media->active())) &&
             (cmd.action == Action::Move || cmd.action == Action::Pointer ||
              cmd.action == Action::KeyDown || cmd.action == Action::KeyRepeat ||
-             cmd.action == Action::Character || cmd.action == Action::Shortcut || cmd.action == Action::Scroll)) return;
+             cmd.action == Action::Character || cmd.action == Action::Shortcut ||
+             cmd.action == Action::LockScreen || cmd.action == Action::Scroll)) return;
         if (!cmd.allowedDuringPause() && cmd.action != Action::Release) pendingInput = true;
         switch (cmd.action) {
         case Action::SelectScreen:
@@ -180,6 +204,7 @@ public:
             if (desktop.picture.canScale) {
                 auto& p = desktop.picture;
                 policy = {};
+                if (!cmd.code) uploadPacer = {};
                 p.profile = cmd.code ? Profile::Bandwidth :
                     session.config.profile == Profile::Local ? Profile::Local : Profile::Balanced;
                 p.limit = cmd.code ? -1 : 0;
@@ -196,6 +221,7 @@ public:
             break;
         case Action::Move:
         case Action::Pointer:
+            if (cmd.action == Action::Pointer && cmd.code) stopDownloadForInput();
             pointer = coordinates(cmd.position);
             buttons = cmd.code;
             // Apple swaps middle and secondary buttons.
@@ -204,6 +230,7 @@ public:
             break;
         case Action::Scroll:
             if (mac.supports(23)) {
+                stopDownloadForInput();
                 pointer = coordinates(cmd.position);
                 mac.scroll(channel.output(), pointer.x, pointer.y, cmd.code, int32_t(cmd.symbol));
             }
@@ -226,12 +253,17 @@ public:
             }
             break;
         case Action::Character:
+            stopDownloadForInput();
             sendCharacter(cmd.symbol);
             break;
+        case Action::LockScreen:
         case Action::Shortcut: {
+            stopDownloadForInput();
             // Keep every key-up in the same command even if the link pauses.
             releaseInput();
-            const auto& keys = macShortcuts.at(cmd.symbol);
+            constexpr std::array<uint32_t, 3> lockKeys{0xffe4, commandKey, 'q'};
+            lockPending |= cmd.action == Action::LockScreen;
+            const auto& keys = cmd.action == Action::LockScreen ? lockKeys : macShortcuts.at(cmd.symbol);
             if (cmd.symbol == shortcut::ForceQuit) {
                 // Deliver the modifiers, Escape, and release as separate records.
                 sendKey(keys[0], true);
@@ -244,14 +276,16 @@ public:
             }
             for (auto it = keys.rbegin(); it != keys.rend(); ++it) if (*it) sendKey(*it, false);
             if (cmd.symbol == shortcut::FocusMenuBar && cmd.code) {
-                // Expand the focused menu only. Never choose an item or confirm it.
-                sendKey(0xff54, true);
-                sendKey(0xff54, false);
+                // macOS can ignore Down while Control+F2 is still moving focus.
+                // Start the delay only after the chord has left the local queue.
+                flush();
+                if (!channel.wireOut.size()) expandMenuAt = GetTickCount64() + 180;
             }
             break;
         }
         case Action::KeyRepeat:
         case Action::KeyDown: {
+            stopDownloadForInput();
             // On Apple's agent Meta is Option, while Alt maps to Command.
             auto symbol = cmd.symbol;
             if (symbol == 0xffe9 || symbol == 0xffea) symbol -= 2;
@@ -287,6 +321,20 @@ public:
             releaseInput();
             break;
         }
+    }
+
+    void expandMenuIfDue() {
+        if (!expandMenuAt) return;
+        auto now = GetTickCount64();
+        if (now < expandMenuAt) return;
+        auto late = now - expandMenuAt;
+        expandMenuAt = 0;
+        // Never replay a late arrow after a pause or a switch to another desktop.
+        std::lock_guard lock(session.queueMutex);
+        if (late > 250 || readOnly || paused || session.background || session.interrupted ||
+            session.stopping || !session.commands.empty() || channel.wireOut.size()) return;
+        pendingInput = true;
+        tapKey(0xff54); // Expand only. Never select an item or send Return.
     }
 
 private:
@@ -634,6 +682,14 @@ private:
         return true;
     }
 
+    void stopDownloadForInput() {
+        // The same stop state spans all items confirmed together. Remember
+        // input even between a completed item and the next queued request.
+        if (!stopOnInput.request_stop() || !files.receiving() || activeId != session.clipId) return;
+        files.cancel(channel.output());
+        report({ClipCode::StoppedForInput});
+    }
+
     void transfer(Command& cmd) {
         activeId = cmd.clipId;
         if (!session.encrypted || !session.clipboardEnabled || !mac.clipboard || readOnly)
@@ -653,10 +709,15 @@ private:
         if (!session.appleFiles) return report({ClipCode::Unsupported});
         if (cmd.action == Action::Path) return mac.request(out, activeId, {}, PasteType::Path);
         try {
-            if (cmd.action == Action::Download)
+            if (cmd.action == Action::Download) {
+                stopOnInput = std::move(cmd.stopOnInput);
+                if (stopOnInput.stop_requested()) return report({ClipCode::StoppedForInput});
                 files.download(out, activeId, cmd.text, std::move(cmd.localPath), std::move(cmd.cache),
                                std::move(cmd.receipt));
-            else files.upload(out, activeId, cmd.localPath, cmd.text, std::move(cmd.plan), std::move(cmd.receipt));
+            } else {
+                files.upload(out, activeId, cmd.localPath, cmd.text, std::move(cmd.plan), std::move(cmd.receipt));
+                uploadPacer.beginFile();
+            }
         } catch (ClipCode error) {
             report({error});
         }
@@ -691,6 +752,10 @@ private:
     bool dataRect(const Box& rectangle, int type) {
         if (media && type == 1010) return mediaReply();
         if (media && (type == 0 || type == 6 || type == 16)) return skipPixels(rectangle, type);
+        // The last block can leave the socket before its preceding probe returns.
+        bool corner = uploadPacer.awaitingReply() && !rectangle.x && !rectangle.y &&
+                      rectangle.width == 1 && rectangle.height == 1 && !firstPicture && !desktop.pixels.empty();
+        auto previous = corner ? desktop.pixels.front() : 0;
         using Result = apple::Desktop::Result;
         switch (desktop.read(channel.input(), type, rectangle)) {
         case Result::Wait: return false;
@@ -715,10 +780,14 @@ private:
             break;
         }
         case Result::Image:
+            if (corner && uploadPacer.feedback(GetTickCount64())) {
+                // A timing reply must not change the displayed codec or inflate idle FPS.
+                // A real change to the same pixel still needs to be painted.
+                if (previous == desktop.pixels.front()) break;
+            } else session.encoding = type;
             if (firstPicture && firstPicture->include(rectangle, desktop.size.x))
                 firstPicture.reset();
             pictured = updated = true;
-            session.encoding = type;
             addPatch(dirty, rectangle);
             break;
         }
@@ -752,8 +821,10 @@ private:
     apple::Desktop desktop;
     std::optional<FirstPicture> firstPicture;
     LinkWatch link;
-    bool refreshPending{}, refreshing{}, pendingInput{};
+    uint64_t expandMenuAt{};
+    bool refreshPending{}, refreshing{}, pendingInput{}, lockPending{};
     apple::Policy policy;
+    apple::UploadPacer uploadPacer;
     bool armed{}, paused{}, layoutChanged{}, resized{}, updated{};
     double requestedScale{};
     uint64_t updateStarted{}, updatePosition{};
@@ -762,6 +833,7 @@ private:
     bool readingRect{}, pictured{};
     bool insideFrame{};
     uint32_t activeId{};
+    std::stop_source stopOnInput{std::nostopstate};
     Patches dirty;
     std::map<int, uint32_t> pressed;
     Point pointer;
@@ -770,6 +842,7 @@ private:
 
 Session::Session(Options options, std::function<void()> callback)
     : config(std::move(options)), notify(std::move(callback)) {
+    muted = config.highPerformance; // No playback until this viewer explicitly enables it.
     timing.started[0] = GetTickCount64();
     wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!wake) throw std::runtime_error("Cannot create input event");
@@ -844,6 +917,10 @@ void Session::openAppleMenu() {
     enqueue({Action::Shortcut, 1, shortcut::FocusMenuBar});
 }
 
+void Session::lockScreen() {
+    enqueue({Action::LockScreen});
+}
+
 void Session::character(uint32_t codepoint) {
     if (codepoint < 32 || (codepoint >= 0x7f && codepoint < 0xa0) ||
         (codepoint >= 0xd800 && codepoint <= 0xdfff) || codepoint > 0x10ffff) return;
@@ -886,9 +963,10 @@ void Session::pushClipboard(std::string text) {
 void Session::image(std::string png) { enqueue({Action::Image, 0, 0, {}, std::move(png)}); }
 void Session::macFilePath() { enqueue({Action::Path}); }
 void Session::downloadFile(std::string path, std::wstring destination, std::shared_ptr<ClipboardFiles> cache,
-                           std::shared_ptr<FileReceipt> receipt) {
+                           std::shared_ptr<FileReceipt> receipt, std::stop_source stopOnInput) {
+    if (cache) stopOnInput = std::stop_source{std::nostopstate};
     enqueue({Action::Download, 0, 0, {}, std::move(path), 0, std::move(destination), std::move(cache), {},
-             std::move(receipt)});
+             std::move(receipt), std::move(stopOnInput)});
 }
 void Session::uploadFile(std::wstring source, std::string directory, std::shared_ptr<const UploadPlan> plan,
                          std::shared_ptr<FileReceipt> receipt) {
@@ -951,6 +1029,7 @@ void Session::run() {
 void Session::communicate() {
     Transport network;
     network.open(config.endpoint, wake, [&] { enter(Phase::Connecting); });
+    connected = network.addresses();
     Connection connection(*this, network);
 
     auto deadline = GetTickCount64() + 20000;
@@ -965,6 +1044,7 @@ void Session::communicate() {
             }
             for (auto& command : batch) connection.input(command);
             batch.clear();
+            connection.expandMenuIfDue();
         }
         connection.sendNext();
         // A burst of already-buffered pictures must not hold a click until

@@ -4,224 +4,227 @@
 
 namespace fit {
 
+void Window::updateSystemMenu() {
+    if (fullscreen) return;
+    if (auto menu = GetSystemMenu(hwnd, FALSE)) {
+        const auto label = tr(L"聚焦工具栏(&T)", L"Focus &Toolbar");
+        if (GetMenuState(menu, focusTools, MF_BYCOMMAND) == UINT(-1))
+            AppendMenuW(menu, MF_STRING, focusTools, label);
+        else ModifyMenuW(menu, focusTools, MF_BYCOMMAND | MF_STRING, focusTools, label);
+    }
+}
+
+void Window::focusToolbar() {
+    if (!viewing || !current()) return;
+    resetInput();
+    if (fullscreen) revealBar = true;
+    sideFocus = Empty;
+    focus = Details;
+    SetFocus(hwnd);
+    redraw();
+}
+
+bool Window::toolbarKey(UINT key, bool down, bool repeat) {
+    if (!down) return true;
+    if (key == VK_ESCAPE) {
+        if (!repeat) {
+            resetInput();
+            focus = Empty;
+            if (fullscreen && !sideOpen && !choosingFolder) revealBar = false;
+        }
+    } else if (key == VK_SPACE || key == VK_RETURN) {
+        if (!repeat) {
+            if (focus == Sidebar && sideOpen) sideFocus = SideClose;
+            else action(focus);
+        }
+    } else if (key == VK_LEFT || key == VK_RIGHT || key == VK_TAB || key == VK_HOME || key == VK_END ||
+               key == VK_UP || key == VK_DOWN) {
+        std::vector<Id> order{Details, Clipboard, TransferMenu, Full, Sidebar, Disconnect};
+        if (!readOnly && !inputPaused() && session->encrypted) order.push_back(DisconnectOptions);
+        order.push_back(Brand);
+        for (const auto& button : buttons)
+            if (button.id >= AddTab && button.id < TabEnd) order.push_back(button.id);
+        const auto index = std::ranges::find(order, focus) - order.begin();
+        const bool back = key == VK_LEFT || key == VK_UP || (key == VK_TAB && (shortcutModifiers & MOD_SHIFT));
+        focus = key == VK_HOME ? order.front() : key == VK_END ? order.back() :
+                order[(index + (back ? order.size() - 1 : 1)) % order.size()];
+    }
+    redraw();
+    return true;
+}
+
+void Window::drawToolbarFocus() {
+    auto hit = std::ranges::find(buttons, focus, &Hit::id);
+    if (hit == buttons.end()) {
+        focus = Details;
+        hit = std::ranges::find(buttons, focus, &Hit::id);
+    }
+    if (hit == buttons.end() || GetFocus() != hwnd) return;
+    canvas.outline(hit->rect, ui.accent, 6, 2);
+    drawTip(focus);
+}
+
+void Window::drawDeviceButton(float h) {
+    auto bounds = box(6, (h - 36) / 2, 38, 36);
+    if (hover == Brand || pressed == Brand) canvas.fill(bounds, ui.hover, 7);
+    drawBrand(box(10, (h - 30) / 2, 30, 30));
+    buttons.push_back({Brand, bounds});
+}
+
+void Window::drawSingleTitle(float end, bool separate) {
+    float left = separate ? 58.f : 86.f;
+    float y = separate ? 6.f : 1.f;
+    auto add = box(separate ? 278.f : 46.f, separate ? 6.f : 11.f, 32, 32);
+    if (hover == AddTab || pressed == AddTab) canvas.fill(add, ui.hover, 7);
+    canvas.symbol(L'\uE710', add, 16, ui.accent, iconAmount(AddTab));
+    buttons.push_back({AddTab, add});
+    float edge = separate ? add.left - 8 : end;
+    auto permission = readOnly ? tr(L"只读", L"View only") : tr(L"控制中", L"Control");
+    float tag = canvas.textWidth(permission, 13, true) + 12;
+    float space = edge - left - tag - 10;
+    auto& name = sessionAlias.empty() ? displayName : sessionAlias;
+    float text = std::min(space, sessionAlias.empty() ? hostWidth : canvas.textWidth(name, 14, true));
+    if (sessionAlias.empty() && hostWidth > space && space > suffixWidth + 24) {
+        canvas.label(name, box(left, y, space - suffixWidth, separate ? 32 : 25), 14, ui.ink, true);
+        canvas.label(hostSuffix, box(left + space - suffixWidth, y, suffixWidth + 1, separate ? 32 : 25), 14, ui.ink, true);
+    } else canvas.label(name, box(left, y, space, separate ? 32 : 25), 14, ui.ink, true);
+    auto status = box(left + text + 8, y + (separate ? 5 : 2), tag, 22);
+    if (readOnly) canvas.fill(status, ui.warningFill, 6);
+    canvas.center(permission, status, 13, readOnly ? ui.warning : ui.secure, true);
+    titleEnd = end;
+}
+
 void Window::drawBar() {
     auto& c = canvas;
     const float w = width / scale;
-    const bool compact = w < mediumBar, wide = w >= wideBar;
-    const float highlight = easeOut(GetTickCount64(), hoverEnd, 120);
+    const bool compact = w < mediumBar, separate = strip() != 0;
+    const bool paused = inputPaused();
     c.fill(box(0, 0, w, barHeight), ui.surface);
-    float right = w - (tabbed ? 14.f : 3.f * captionWidth());
-    auto divider = [&](float gap) {
-        float x = right - gap / 2;
-        c.line(x, 15, x, 39, ui.separator);
-        right -= gap;
-    };
-    auto button = [&](Id id, float span, wchar_t glyph, const wchar_t* label, float labelWidth) {
-        right -= span;
-        auto bounds = box(right, 10, span, 34);
-        bool hot = hover == id || pressed == id;
-        bool menu = id == PictureMenu || id == TransferMenu;
-        bool iconOnly = id == Theme || (!wide && id != PictureMenu &&
-                                        (compact || (id != Disconnect && id != TransferMenu)));
-        bool unavailable = id == TransferMenu && transferRestriction();
-        Color color = unavailable ? ui.disabled : ui.ink;
-        if (id == Disconnect) {
-            c.fill(bounds, hot ? blend(ui.dangerFill, ui.dangerBorder, highlight) : ui.dangerFill, 7);
-            c.outline(bounds, hot ? ui.danger : ui.dangerBorder, 7);
-            color = ui.danger;
-        } else if (id == ViewOnly && readOnly) {
-            c.fill(bounds, blend(ui.warningFill, ui.warning, hot ? 0.15f * highlight : 0), 7);
-            color = ui.warning;
-        } else if (id == Clipboard && clip.enabled && !readOnly) {
-            c.fill(bounds, hot ? blend(ui.wash, ui.pressed, highlight) : ui.wash, 7);
-            color = ui.accent;
-        } else if (hot) c.fill(bounds, pressed == id ? ui.pressed : blend(ui.surface, ui.raised, highlight), 7);
-
-        float amount = iconAmount(id);
-        if (iconOnly) {
-            c.symbol(glyph, bounds, 16, color, amount, id == Theme ? 26 : 0);
-        } else {
-            const bool withIcon = wide || (menu && !compact);
-            const int iconSpan = withIcon ? (chinese ? 24 : 20) : 0;
-            float total = labelWidth + iconSpan + (menu ? 16 : 0);
-            float x = right + (span - total) / 2;
-            if (withIcon) {
-                c.symbol(glyph, box(x, 10, 18, 34), 16, color, amount);
-                x += iconSpan;
-            }
-            c.center(label, box(x - 4, 10, labelWidth + 8, 34), 13, color);
-            if (menu) c.symbol(L'\uE70D', box(x + labelWidth + 4, 10 + 2 * amount, 12, 34), 10, color);
+    c.line(0, barHeight - 1, w, barHeight - 1, ui.separator);
+    float right = w - (separate || fullscreen ? compact ? 10.f : 14.f : 3.f * captionWidth() + 12);
+    if (!separate && !fullscreen) c.line(right + 6, 15, right + 6, 39, ui.separator);
+    auto hot = [&](Id id) { return hover == id || pressed == id; };
+    const bool options = !readOnly && !paused && session->encrypted;
+    const float span = lockOnLeave ? 142.f : compact ? 112.f : 118.f;
+    right -= span;
+    auto main = box(right, 9, span - (options ? 34 : 0), 36);
+    if (hot(Disconnect)) c.fill(main, ui.dangerFill, 7);
+    c.center(lockOnLeave ? tr(L"锁屏并断开…", L"Lock & leave…") : tr(L"断开", L"Disconnect"), main, 14, ui.danger, true);
+    buttons.push_back({Disconnect, main});
+    if (options) {
+        auto arrow = box(main.right, 9, 34, 36);
+        if (hot(DisconnectOptions)) c.fill(arrow, ui.dangerFill, 7);
+        c.line(main.right, 18, main.right, 36, ui.dangerBorder);
+        c.symbol(L'\uE70D', arrow, 12, ui.danger);
+        buttons.push_back({DisconnectOptions, arrow});
+    }
+    c.line(right - 8, 15, right - 8, 39, ui.border);
+    right -= 16;
+    auto command = [&](Id id, float space, wchar_t glyph, const wchar_t* text) {
+        right -= space;
+        auto r = box(right, 9, space, 36);
+        bool active = id == Sidebar && sideOpen;
+        if (active || hot(id)) c.fill(r, active ? ui.selected : pressed == id ? ui.pressed : ui.hover, 7);
+        Color ink = active ? (ui.dark ? ui.ink : ui.accent) : ui.ink;
+        float label = c.textWidth(text, 14, active);
+        bool icon = space >= label + 34;
+        float x = right + (space - label - (icon ? 24 : 0)) / 2;
+        if (icon) {
+            c.symbol(glyph, box(x, 9, 16, 36), 16, ink, iconAmount(id));
+            x += 24;
         }
-        buttons.push_back({id, bounds});
+        c.center(text, box(x - 2, 9, label + 4, 36), 14, ink, active);
+        if (id == Sidebar && workspace.updates.attention()) c.fill(box(r.right - 8, 11, 6, 6), ui.accent, 3);
+        buttons.push_back({id, r});
+        right -= compact ? 4 : 6;
     };
+    command(Sidebar, compact ? 104 : 136, L'\uE9E9', tr(L"会话设置", compact ? L"Session" : L"Session settings"));
+    command(Full, compact ? 86 : 112, fullscreen ? L'\uE73F' : L'\uE740',
+            fullscreen ? tr(L"退出全屏", L"Exit full") : tr(L"全屏", L"Full screen"));
+    command(TransferMenu, compact ? 86 : 106, L'\uE8AB', tr(L"传输", L"Transfer"));
+    if (!separate) {
+        drawDeviceButton(barHeight);
+        drawSingleTitle(right - 2, false);
+    } else if (tabbed) titleEnd = 0;
 
-    if (!tabbed) divider(compact ? 10 : wide ? 20 : 14);
-    button(Disconnect, compact ? 34 : wide ? 96 : 88, L'\uE7E8',
-           tr(L"断开", L"Disconnect"), chinese ? 26 : 66);
-    right -= compact ? 6 : wide ? 12 : 10;
-    button(Theme, compact ? 34 : 40, ui.dark ? L'\uE708' : L'\uE706', nullptr, 0);
-    right -= compact ? 2 : 4;
-    button(Full, compact ? 34 : wide ? 84 : 40, L'\uE740',
-           tr(L"全屏", L"Full screen"), chinese ? 26 : 64);
-    const float gap = tabbed ? (compact ? 5 : 10) : compact ? 2 : 4;
-    right -= gap;
-    button(ViewOnly, compact ? 34 : wide ? 86 : 40, L'\uE890',
-           tr(L"只读", L"View only"), chinese ? 26 : 56);
-    right -= gap;
-    button(Clipboard, compact ? 34 : wide ? 90 : 42, L'\uE77F',
-           tr(L"剪贴板", L"Clipboard"), chinese ? 39 : 58);
-    right -= gap;
-    button(TransferMenu, compact ? 34 : wide ? 90 : 84, L'\uE8AB',
-           tr(L"传输", L"Transfer"), chinese ? 26 : 48);
-    right -= gap;
-    const float macWidth = compact ? 44 : wide ? 78 : 72;
-    if (session->mediaActive || session->picture().available)
-        button(PictureMenu, macWidth, L'\uE7F4', L"Mac", 26);
-    else button(Refresh, macWidth, L'\uE72C', tr(L"刷新", L"Refresh"), chinese ? 26 : 46);
-    divider(tabbed ? (compact ? 18 : 28) : compact ? 10 : wide ? 18 : 14);
-
-    // Manual zoom and fit are local. Keep their controls together at every width.
-    const bool tight = w < 720;
-    const float zoomWidth = tight ? 136 : compact ? 178 : wide ? 222 : 214;
-    float x = right - zoomWidth;
-    const float statusWidth = x - 12;
-    c.fill(box(x, 10, zoomWidth, 34), ui.raised, 8);
-    auto zoom = [&](Id id, float span, wchar_t glyph, const wchar_t* label, bool active = false) {
-        auto bounds = box(x, 10, span, 34);
-        if (active || hover == id || pressed == id)
-            c.fill(box(x + 2, 12, span - 4, 30), active ? ui.primary : ui.pressed, 6);
-        auto color = active ? white : ui.ink;
-        c.icon(bounds, iconAmount(id), 0, [&] {
-            if (glyph) c.symbol(glyph, bounds, 13, color);
-            else c.center(label, bounds, 13, color, active);
-        });
-        buttons.push_back({id, bounds});
-        x += span;
-    };
-    const float step = compact ? 28 : 30, value = compact ? 42 : wide ? 48 : 46;
-    zoom(Smaller, step, L'\uE738', nullptr);
-    if (!tight) {
-        c.center(std::to_wstring(std::lround(view.scale() * 100)) + L"%", box(x, 10, value, 34), 13, ui.ink, true);
-        x += value;
-    }
-    zoom(Bigger, step, L'\uE710', nullptr);
-    x += compact ? 2 : 4;
-    zoom(Fit, compact ? 46 : wide ? 64 : 60, 0, tr(L"自适应", L"Fit"), view.fit());
-    zoom(Original, compact ? 32 : wide ? 46 : 44, 0, L"1:1", !view.fit() && view.scale() == 1.0);
-
-    // A nameless device already shows its address on the tab.
-    auto d = canvas.desktopSize();
-    auto resolution = std::to_wstring(d.x) + L" × " + std::to_wstring(d.y);
-    const bool addressInTab = tabbed && sessionAlias.empty();
-    const float left = tabbed ? 18 : statusWidth < 168 ? 46 : 54;
-    if (!tabbed) {
-        auto add = box(8, 11, 32, 32);
-        c.fill(add, hover == AddTab ? ui.hover : ui.wash, 8);
-        c.symbol(L'\uE710', add, 15, ui.accent);
-        buttons.push_back({AddTab, add});
-    }
-    const float available = statusWidth - left;
-    const bool addressOnly = tabbed || hostWidth > available;
-    const auto& title = addressInTab ? resolution : addressOnly ? endpointLabel : displayName;
-    const float titleWidth = addressInTab ? 96 : addressOnly ? endpointWidth : hostWidth;
-    if (!addressInTab && titleWidth > available && available > suffixWidth + 24) {
-        c.label(title, box(left, 4, available - suffixWidth, 24), 14, ui.ink, true);
-        c.label(hostSuffix, box(statusWidth - suffixWidth, 4, suffixWidth + 1, 24), 14, ui.ink, true);
-    } else c.label(title, box(left, 4, available, 24), 14, ui.ink, true);
-    titleEnd = statusWidth;
-    float next = left + titleWidth + 10;
-    if (!tabbed && available >= titleWidth + 86) {
-        c.label(readOnly ? tr(L"·  仅查看", L"·  View only") : tr(L"·  控制中", L"·  Control"),
-                box(next, 5, 76, 23), 12, readOnly ? ui.warning : ui.muted);
-        next += 76;
-    }
-    if (!codec.empty() && next + codecWidth + 28 <= statusWidth)
-        c.label(codec, box(next, 5, codecWidth, 23), 12, ui.muted);
     const bool secure = session->encrypted;
-    const Color security = inputPaused() ? ui.warning : secure ? ui.secure : ui.warning;
-    auto details = box(left - 4, 29, chinese ? 74 : secure ? 94 : 110, 20);
-    if (hover == Details) c.fill(details, ui.wash, 5);
+    const Color security = paused || !secure ? ui.warning : ui.secure;
+    const float left = separate ? 10.f : 80.f;
+    const float center = separate ? 27.f : 38.f;
+    const float h = separate ? 36.f : 24.f;
+    const float size = separate ? 14.f : 12.f;
+    auto details = box(left, center - h / 2, chinese ? 84 : 102, h);
+    if (hot(Details)) c.fill(details, ui.wash, 6);
+    c.symbol(secure ? L'\uE72E' : L'\uE785', box(left + 6, details.top, 16, h), size + 1, security, iconAmount(Status));
+    c.label(paused ? tr(L"已暂停", L"Paused") : secure ? tr(L"已加密", L"Encrypted") : tr(L"未加密", L"Unencrypted"),
+            box(left + 28, details.top, details.right - left - 28, h), size, security, true);
     buttons.push_back({Details, details});
-    c.symbol(secure ? L'\uE72E' : L'\uE785', box(left, 27, 14, 21), 12, security, iconAmount(Status));
-    c.label(inputPaused() ? tr(L"已暂停", L"Paused") :
-            secure ? tr(L"已加密", L"Encrypted") : tr(L"未加密", L"Unencrypted"),
-            box(left + 18, 27, 82, 21), 12, security, true);
-    c.symbol(L'\uE76C', box(details.right - 12, 28, 12, 20), 9, security);
-    const float start = details.right + 17;
-    if (start + 84 <= statusWidth) {
-        if (!addressInTab || !rate.empty()) c.line(start - 10, 32, start - 10, 43, ui.border);
-        if (!addressInTab) c.label(resolution, box(start, 27, 84, 21), 12, ui.muted);
-        const float rateX = addressInTab ? start : start + 86;
-        const float rest = statusWidth - rateX;
-        if (rest >= rateWidth)
-            c.label(rate, box(rateX, 27, rest, 21), 12, ui.muted);
-        else if (rest >= 44)
-            c.label(std::wstring_view(rate).substr(0, rate.find(L"   ")), box(rateX, 27, rest, 21), 12, ui.muted);
+    c.line(details.right + 6, center - 9, details.right + 6, center + 9, ui.border);
+    bool shared = clip.enabled && !readOnly;
+    const float shareLeft = details.right + 12;
+    auto share = box(shareLeft, details.top, std::min(chinese ? 86.f : 98.f, right - shareLeft), h);
+    if (hot(Clipboard)) c.fill(share, ui.wash, 6);
+    c.center(shared ? tr(L"共享已开", L"Sharing on") : tr(L"共享已关", L"Sharing off"), share, size,
+             shared ? ui.accent : ui.ink, shared);
+    buttons.push_back({Clipboard, share});
+    if (secure && !paused && share.right + (chinese ? 108 : 138) < right) {
+        c.label(tr(L"设备身份未核验", L"Identity unverified"),
+                box(share.right + 14, share.top, right - share.right - 14, h), 12, ui.warning);
+    }
+    if (ui.highContrast) {
+        for (const auto& button : buttons)
+            if (hot(button.id) || (button.id == Sidebar && sideOpen)) c.outline(button.rect, ui.ink, 6, 2);
     }
     if (showDetails) {
-        const auto info = resolution + L"    " + stats;
-        float span = std::min(w - 24, std::max(hostWidth, c.textWidth(info, 12)) + 28);
-        auto r = box(12, barHeight + 5, span, 60);
+        auto d = canvas.desktopSize();
+        auto info = std::to_wstring(d.x) + L" × " + std::to_wstring(d.y) + L"    " + stats;
+        float space = std::min(visibleWidth() / scale - 24, std::max(hostWidth, c.textWidth(info, 12)) + 28);
+        auto r = box(12, barHeight + 5, space, 60);
         c.fill(r, ui.surface, 8);
         c.outline(r, ui.border, 8);
-        c.label(displayName, box(26, r.top + 6, span - 28, 24), 14, ui.ink, true);
-        c.label(info, box(26, r.top + 30, span - 28, 22), 12, ui.muted);
+        c.label(displayName, box(26, r.top + 6, space - 28, 24), 14, ui.ink, true);
+        c.label(info, box(26, r.top + 30, space - 28, 22), 12, ui.muted);
     }
-    if (showTip) drawTip(hover);
 }
 
-void Window::drawTip(Id id) {
-    if (!viewing && id != Theme && id != Chimes && id != Motion && id != About && id != Privacy &&
-        id != Language && id < AddTab) return;
+std::wstring Window::toolName(Id id) const {
     std::wstring text;
     switch (id) {
     case AddTab: text = shortcutHint(tr(L"新建连接", L"New connection"), shortcut::NewTab); break;
     case CloseTab: text = shortcutHint(tr(L"关闭当前标签", L"Close tab"), shortcut::CloseTab); break;
     case TabList: text = tr(L"其他标签", L"Other tabs"); break;
-    case MoveTab: text = drawnTabs.size() > 1 ? tr(L"移到新窗口", L"Move to new window")
+    case MoveTab: text = tabs().size() > 1 ? tr(L"移到新窗口", L"Move to new window")
                                              : tr(L"合并到另一窗口", L"Merge into another window"); break;
-    case Details: text = tr(L"查看连接详情与诊断摘要", L"Connection details and diagnostics"); break;
-    case Motion: text = motion ? tr(L"动效已开", L"Motion on") : tr(L"动效已关", L"Motion off"); break;
-    case Chimes: text = chimes ? tr(L"提示音已开", L"Chimes on") : tr(L"提示音已关", L"Chimes off"); break;
-    case About: text = tr(L"关于 CorgiDesk", L"About CorgiDesk"); break;
-    case Privacy: text = tr(L"隐私说明", L"Privacy notice"); break;
-    case Language: text = tr(L"切换到英语（English）", L"Switch to Chinese · 简体中文"); break;
-    case Theme: text = ui.dark ? tr(L"深色主题", L"Dark theme") : tr(L"浅色主题", L"Light theme"); break;
-    case Fit: text = shortcutHint(tr(L"自适应窗口", L"Fit to window"), shortcut::Fit); break;
-    case Original: text = shortcutHint(tr(L"原始尺寸", L"Actual size"), shortcut::Original); break;
-    case Smaller: text = shortcutHint(tr(L"缩小", L"Zoom out"), shortcut::ZoomOut); break;
-    case Bigger: text = shortcutHint(tr(L"放大", L"Zoom in"), shortcut::ZoomIn); break;
-    case PictureMenu:
-        text = session->mediaActive ? tr(L"音频与刷新", L"Audio and refresh")
-                                    : tr(L"画质与显示器", L"Quality and displays");
-        break;
-    case Refresh: text = tr(L"刷新画面", L"Refresh"); break;
-    case ViewOnly: text = shortcutHint(readOnly ? tr(L"恢复控制", L"Resume control")
-                                               : tr(L"只读模式", L"View only"), shortcut::ViewOnly); break;
+    case Brand: text = tr(L"设备中心", L"Devices"); break;
+    case Details: text = tr(L"连接详情 · 设备身份未核验", L"Connection details · Identity unverified"); break;
+    case Sidebar: text = tr(L"会话设置", L"Session settings"); break;
     case Full: text = shortcutHint(tr(L"全屏", L"Full screen"), shortcut::Full); break;
-    case Disconnect: text = tr(L"断开连接", L"Disconnect"); break;
-    case Clipboard: text = tr(L"剪贴板设置", L"Clipboard settings"); break;
+    case DisconnectOptions: text = tr(L"断开选项", L"Disconnect options"); break;
+    case Disconnect: text = lockOnLeave ? tr(L"先锁屏再断开", L"Lock before disconnecting") :
+        readOnly ? tr(L"仅断开", L"Disconnect only") : tr(L"断开连接 · 右键查看锁屏选项", L"Disconnect · Right-click for lock options"); break;
+    case Clipboard: text = tr(L"剪贴板与文件", L"Clipboard and files"); break;
     case TransferMenu:
         if (auto restriction = transferRestriction()) text = restriction;
         else text = tr(L"传输文件和图片", L"Files and images");
         break;
     default: {
-        if (id < TabRow || size_t(id - TabRow) >= drawnTabs.size()) return;
+        if (id < TabRow || size_t(id - TabRow) >= drawnTabs.size()) return {};
         text = drawnTabs[id - TabRow]->tabDescription();
         break;
     }
     }
-    if (id == Theme || id == Motion) {
-        bool automatic = (id == Theme ? themeMode : motionMode) == 0;
-        text += automatic ? tr(L" · 跟随系统", L" · System") : tr(L" · 右键可选跟随系统", L" · Right-click for system settings");
-    }
-    if ((id == Smaller || id == Bigger) && width / scale < 720)
-        text += L" · " + std::to_wstring(std::lround(view.scale() * 100)) + L"%";
+    return text;
+}
+
+void Window::drawTip(Id id) {
+    if (!viewing && id < AddTab && id != Brand) return;
+    auto text = toolName(id);
+    if (text.empty()) return;
     for (const auto& button : buttons) {
         if (button.id != id) continue;
         float span = std::min(width / scale - 12, canvas.textWidth(text, 12) + 24);
         float x = (button.rect.left + button.rect.right - span) / 2;
-        float y = tabbed && id >= AddTab ? strip() + 4 : viewing ? barHeight + 5 : 58;
+        float y = viewing ? toolsBottom() / scale + 5 : strip() + 4.f;
         auto bounds = box(std::clamp(x, 6.f, width / scale - span - 6), y, span, 30);
         canvas.fill(bounds, ui.surface, 6);
         canvas.outline(bounds, ui.border, 6);
@@ -230,21 +233,21 @@ void Window::drawTip(Id id) {
     }
 }
 
+CodecStatus Window::currentCodec() const {
+    return {.encoding = session->encoding.load(), .hardware = canvas.hardware(),
+            .mediaActive = session->mediaActive.load(), .muted = session->muted.load(),
+            .soundError = session->soundError.load(), .audioFrames = session->audioFrames.load()};
+}
+
 void Window::statistics() {
     auto now = GetTickCount64();
     auto bytes = session->bytes.load();
     auto elapsed = double(std::max<uint64_t>(1, now - lastTime));
-    int code = session->encoding.load();
-    std::string encoding = code == 100 ? "Apple HEVC" : code == 123 ? "Apple H.264" :
-                           code == 1011 ? "Apple DCT" : code == 6 ? "Apple Zlib" :
-                           code == 0 ? "Raw" : "";
-    if (session->mediaActive && !session->muted && !session->soundError && session->audioFrames)
-        encoding += " + AAC";
     wchar_t buffer[96]{};
     std::swprintf(buffer, 96, L"%.0f fps   %.1f Mb/s", presented * 1000 / elapsed,
                   (bytes - lastBytes) * 0.008 / elapsed);
     rate = buffer;
-    codec = std::wstring(encoding.begin(), encoding.end()) + (canvas.hardware() ? L"   GPU" : L"   CPU");
+    codec = currentCodec().label();
     stats = rate + L"    " + codec;
     rateWidth = canvas.textWidth(rate, 12);
     codecWidth = canvas.textWidth(codec, 12);

@@ -39,7 +39,7 @@ void Window::changeCursor(const CursorImage* image) {
     remoteCursor = image ? makeCursor(*image) : nullptr;
     POINT p{};
     bool inside = GetCursorPos(&p) && WindowFromPoint(p) == hwnd && ScreenToClient(hwnd, &p) &&
-                  viewing && !panning && !readOnly && view.remote(p.x, p.y - top());
+                  viewing && !panning && !readOnly && !inSidebar({int(p.x), int(p.y)}) && view.remote(p.x, p.y - top());
     if (inside || (old && GetCursor() == old))
         SetCursor(inside && remoteCursor ? remoteCursor : LoadCursorW(nullptr, IDC_ARROW));
     if (old) DestroyIcon(old);
@@ -49,6 +49,7 @@ Window::Id Window::hit(Point p) const {
     float x = p.x / scale, y = p.y / scale;
     for (auto it = buttons.rbegin(); it != buttons.rend(); ++it) {
         auto& r = it->rect;
+        if (it->inBody && (y < strip() + headerHeight || y >= strip() + 474 - homeOverflow)) continue;
         if (r.left <= x && x < r.right && r.top <= y && y < r.bottom) return it->id;
     }
     return Empty;
@@ -79,27 +80,50 @@ void Window::setHover(Point p) {
 
 void Window::toggleReadOnly() {
     resetInput();
+    if (viewing && motion) {
+        readOnlySwitch.start(readOnly, GetTickCount64());
+        animateUntil(readOnlySwitch.end);
+    }
     readOnly = !readOnly;
+    if (readOnly) {
+        lockOnLeave = false;
+        shareClipboard = false;
+    }
     if (viewing) {
         session->viewOnly(readOnly);
-        cancelTransfer();
-        applyClipboard();
-        if (clip.enabled)
-            clipNotice(readOnly ? tr(L"只读模式已暂停剪贴板共享", L"View only pauses clipboard sharing")
-                                : tr(L"剪贴板共享已恢复", L"Clipboard sharing resumed"));
+        if (readOnly) {
+            // Revoke before resuming control can accept another file or paste.
+            cancelTransfer();
+            clip.enabled = false;
+            applyClipboard();
+            clipNotice(tr(L"只读模式已开启，键鼠和共享已关闭", L"View only. Input and sharing are off."));
+        } else {
+            clipNotice(tr(L"已恢复控制，共享仍关闭", L"Control restored. Sharing remains off."));
+        }
     }
     redraw();
 }
 
 // Keep native menu text, state and keyboard navigation. Only replace the paint
 // and spacing, and leave high-contrast menus entirely under Windows control.
-static HBRUSH styleMenu(HMENU menu, Color surface) {
-    HIGHCONTRASTW contrast{sizeof(contrast), 0, nullptr};
-    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);
-    if (contrast.dwFlags & HCF_HIGHCONTRASTON) return nullptr;
+static void prepareMenu(HMENU menu, std::vector<std::pair<HMENU, UINT>>& rows) {
+    for (int i = 0, n = GetMenuItemCount(menu); i < n; ++i) {
+        MENUITEMINFOW item{};
+        item.cbSize = sizeof(item);
+        item.fMask = MIIM_FTYPE | MIIM_DATA;
+        if (!GetMenuItemInfoW(menu, i, TRUE, &item)) continue;
+        item.fType |= MFT_OWNERDRAW;
+        item.dwItemData = rows.size();
+        rows.emplace_back(menu, UINT(i));
+        SetMenuItemInfoW(menu, i, TRUE, &item);
+        if (auto sub = GetSubMenu(menu, i)) prepareMenu(sub, rows);
+    }
+}
+
+static HBRUSH styleMenu(HMENU menu, Color surface, std::vector<std::pair<HMENU, UINT>>& rows) {
     MENUINFO info{};
     info.cbSize = sizeof(info);
-    info.fMask = MIM_BACKGROUND | MIM_STYLE;
+    info.fMask = MIM_BACKGROUND | MIM_STYLE | MIM_APPLYTOSUBMENUS;
     info.dwStyle = MNS_NOCHECK;
     info.hbrBack = CreateSolidBrush(nativeColor(surface));
     if (!info.hbrBack) return nullptr;
@@ -107,164 +131,143 @@ static HBRUSH styleMenu(HMENU menu, Color surface) {
         DeleteObject(info.hbrBack);
         return nullptr;
     }
-    for (int i = 0, n = GetMenuItemCount(menu); i < n; ++i) {
-        MENUITEMINFOW item{};
-        item.cbSize = sizeof(item);
-        item.fMask = MIIM_FTYPE | MIIM_DATA;
-        if (!GetMenuItemInfoW(menu, i, TRUE, &item)) continue;
-        item.fType |= MFT_OWNERDRAW;
-        item.dwItemData = i;
-        SetMenuItemInfoW(menu, i, TRUE, &item);
-    }
+    prepareMenu(menu, rows);
     return info.hbrBack;
 }
 
-bool Window::measureMenu(MEASUREITEMSTRUCT& item) const {
-    if (item.CtlType != ODT_MENU) return false;
-    wchar_t label[128]{};
-    int n = GetMenuStringW(activeMenu, UINT(item.itemData), label, std::size(label), MF_BYPOSITION);
-    auto dc = GetDC(hwnd);
-    auto old = SelectObject(dc, font);
-    SIZE text{};
-    GetTextExtentPoint32W(dc, label, n, &text);
-    SelectObject(dc, old);
-    ReleaseDC(hwnd, dc);
-    item.itemWidth = std::max(px(162), int(text.cx) + px(46));
-    item.itemHeight = px(n ? 34 : 9);
+namespace {
+wchar_t menuGlyph(UINT command) {
+    switch (command) {
+    case 501: return L'\uE7F4'; // System theme
+    case 502: return L'\uE706';
+    case 503: return L'\uE708';
+    case 507: return L'\uE767';
+    case 87:  return L'\uE72C';
+    case 511: return L'\uE736';
+    case 512: return L'\uEA18';
+    case 513: return L'\uE946';
+    default:  return 0;
+    }
+}
+
+struct MenuRow {
+    wchar_t label[256]{};
+    UINT command;
+    wchar_t glyph;
+    int top, bottom;
+
+    MenuRow(HMENU menu, UINT index) : command(GetMenuItemID(menu, index)), glyph(menuGlyph(command)),
+        top(index == 0 ? 5 : 0), bottom(int(index) + 1 == GetMenuItemCount(menu) ? 5 : 0) {
+        GetMenuStringW(menu, index, label, std::size(label), MF_BYPOSITION);
+    }
+
+    bool heading() const { return command == 0 && *label; }
+    int size() const { return heading() ? 12 : 14; }
+    int left() const { return glyph ? 42 : 16; }
+    int right() const { return command == 507 ? 60 : heading() ? 16 : 36; }
+};
+} // namespace
+
+bool Window::measureMenu(MEASUREITEMSTRUCT& item) {
+    if (item.CtlType != ODT_MENU || item.itemData >= menuRows.size()) return false;
+    auto [menu, index] = menuRows[item.itemData];
+    MenuRow row(menu, index);
+    float text = canvas.textWidth(row.label, row.size(), true);
+    item.itemWidth = px(std::max(174, row.left() + int(text) + row.right()));
+    item.itemHeight = px(row.top + (!*row.label ? 11 : row.heading() ? 28 : 38) + row.bottom);
     return true;
 }
 
 bool Window::drawMenu(const DRAWITEMSTRUCT& item) const {
-    if (item.CtlType != ODT_MENU || reinterpret_cast<HMENU>(item.hwndItem) != activeMenu) return false;
-    auto dc = item.hDC;
-    auto saved = SaveDC(dc);
-    RECT r = item.rcItem;
-    int mid = (r.top + r.bottom) / 2;
-    FillRect(dc, &r, background(dc, ui.surface));
-    wchar_t label[128]{};
-    if (!GetMenuStringW(activeMenu, UINT(item.itemData), label, std::size(label), MF_BYPOSITION)) {
-        RECT line{r.left + px(12), mid, r.right - px(12), mid + px(1)};
-        FillRect(dc, &line, background(dc, ui.separator));
-    } else {
-        bool disabled = item.itemState & (ODS_DISABLED | ODS_GRAYED);
-        if (!disabled && (item.itemState & ODS_SELECTED)) {
-            RECT hover = r;
-            InflateRect(&hover, -px(4), -px(1));
-            SelectObject(dc, GetStockObject(NULL_PEN));
-            SelectObject(dc, background(dc, ui.hover));
-            RoundRect(dc, hover.left, hover.top, hover.right, hover.bottom, px(12), px(12));
+    if (item.CtlType != ODT_MENU || item.itemData >= menuRows.size()) return false;
+    auto [menu, index] = menuRows[item.itemData];
+    if (reinterpret_cast<HMENU>(item.hwndItem) != menu) return false;
+    MenuRow row(menu, index);
+    auto r = item.rcItem;
+    const float w = (r.right - r.left) / scale;
+    const float y = float(row.top), h = (r.bottom - r.top) / scale - y - row.bottom;
+    const bool disabled = item.itemState & (ODS_DISABLED | ODS_GRAYED);
+    const bool hot = !disabled && (item.itemState & ODS_SELECTED);
+    const bool checked = item.itemState & ODS_CHECKED;
+    const bool toggle = row.command == 507;
+    const bool selected = checked && !toggle;
+    try {
+        // A popup can repaint during a session. Keep its DC separate from the desktop surface.
+        auto c = canvas;
+        c.preparePrint(item.hDC, r);
+        c.begin(ui.surface);
+        c.ui(scale);
+        if (!*row.label) {
+            c.line(16, h / 2, w - 16, h / 2, ui.separator);
+        } else {
+            if (hot || selected)
+                c.fill(box(5, y + 1, w - 10, h - 2), hot ? ui.hover : ui.wash, 7);
+            if (row.glyph)
+                c.symbol(row.glyph, box(15, y, 18, h), 16, selected ? ui.accent : ui.muted);
+            const auto ink = row.heading() ? ui.muted : disabled ? ui.disabled : selected ? ui.accent : ui.ink;
+            c.label(row.label, box(row.left(), y, w - row.left() - row.right(), h),
+                    row.size(), ink, selected || row.heading());
+            if (toggle) {
+                auto track = box(w - 50, y + h / 2 - 9, 34, 18);
+                c.fill(track, checked ? ui.primary : ui.track, 9);
+                c.dot(track.left + (checked ? 25 : 9), y + h / 2, 6.5f, ui.primaryInk);
+            } else if (selected) {
+                c.symbol(L'\uE73E', box(w - 32, y, 18, h), 14, ui.accent);
+            }
         }
-        if (item.itemState & ODS_CHECKED) {
-            auto pen = CreatePen(PS_SOLID, px(2), nativeColor(ui.accent));
-            auto old = SelectObject(dc, pen);
-            MoveToEx(dc, r.left + px(11), mid, nullptr);
-            LineTo(dc, r.left + px(15), mid + px(4));
-            LineTo(dc, r.left + px(23), mid - px(4));
-            SelectObject(dc, old);
-            DeleteObject(pen);
-        }
-        SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, nativeColor(disabled ? ui.disabled : ui.ink));
-        r.left += px(32);
-        DrawTextW(dc, label, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (SUCCEEDED(c.finish())) return true;
+    } catch (HRESULT) {
+        OutputDebugStringW(L"CorgiDesk: Direct2D could not draw a menu row.\n");
     }
-    RestoreDC(dc, saved);
+    // Keep the menu usable if the display driver cannot bind the popup DC.
+    OutputDebugStringW(L"CorgiDesk: using basic menu rendering.\n");
+    auto saved = SaveDC(item.hDC);
+    FillRect(item.hDC, &r, background(item.hDC, hot ? ui.hover : ui.surface));
+    SelectObject(item.hDC, font);
+    SetBkMode(item.hDC, TRANSPARENT);
+    SetTextColor(item.hDC, nativeColor(disabled ? ui.disabled : ui.ink));
+    r.left += px(16);
+    if (checked) {
+        RECT check{r.right - px(32), r.top, r.right - px(12), r.bottom};
+        DrawFrameControl(item.hDC, &check, DFC_MENU, DFCS_MENUCHECK);
+        r.right = check.left;
+    }
+    DrawTextW(item.hDC, row.label, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RestoreDC(item.hDC, saved);
     return true;
 }
 
 int Window::trackMenu(HMENU menu, Id anchor) {
     auto before = interruptions;
+    // Keep the login dropdowns over the mode panel, clear of the address and Recent.
+    const UINT alignment = anchor == Settings ? TPM_LEFTALIGN : anchor == Help ? TPM_CENTERALIGN : TPM_RIGHTALIGN;
     POINT at{};
     for (const auto& button : buttons) {
         if (button.id == anchor) {
-            at = {std::lround(button.rect.right * scale),
-                  viewing && anchor != TabList ? toolsBottom() : std::lround((button.rect.bottom + 3) * scale)};
+            const auto& r = button.rect;
+            float x = r.right;
+            if (alignment == TPM_LEFTALIGN) x = r.left;
+            if (alignment == TPM_CENTERALIGN) x = (r.left + r.right) / 2;
+            at = {std::lround(x * scale), viewing && anchor != TabList && anchor < SideClose
+                ? toolsBottom() : std::lround((r.bottom + 5) * scale)};
             break;
         }
     }
     ClientToScreen(hwnd, &at);
     resetInput();
-    auto brush = styleMenu(menu, ui.surface);
-    activeMenu = menu;
-    int choice = TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, 0, hwnd, nullptr);
-    activeMenu = nullptr;
+    auto brush = ui.highContrast ? nullptr : styleMenu(menu, ui.surface, menuRows);
+    activeMenu = anchor;
+    if (!viewing) redraw();
+    int choice = TrackPopupMenu(menu, alignment | TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, 0, hwnd, nullptr);
+    activeMenu = Empty;
+    if (!viewing) redraw();
+    menuRows.clear();
     DestroyMenu(menu);
     if (brush) DeleteObject(brush);
-    if (anchor == Motion || anchor == Theme || anchor == TabList || devicePage) return IsWindow(hwnd) ? choice : 0;
+    if (!viewing || anchor == TransferMenu || anchor == Settings || anchor == Help || anchor == SideHelp ||
+        anchor == SideApp || anchor == SideZoom || anchor == TabList)
+        return IsWindow(hwnd) ? choice : 0;
     return session && viewing && !inputPaused() && interruptions == before ? choice : 0;
-}
-
-void Window::pictureMenu() {
-    auto menu = CreatePopupMenu();
-    if (!menu) return;
-    auto p = session->picture();
-    auto item = [&](int id, const wchar_t* label, bool checked = false) {
-        AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), id, label);
-    };
-    auto separator = [&] { AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); };
-    if (session->mediaActive) {
-        item(4, tr(L"静音 Mac 声音", L"Mute Mac audio"), session->muted);
-        if (session->soundError)
-            AppendMenuW(menu, MF_DISABLED, 0, tr(L"无声音，请检查 WebView2 和播放设备", L"No audio. Check WebView2 and sound output"));
-    } else {
-        item(1, tr(L"自适应画质 · Apple DCT", L"Adaptive · Apple DCT"), !p.lossless);
-        item(2, tr(L"无损画质 · Apple Zlib", L"Full · Apple Zlib"), p.lossless);
-    }
-    constexpr int edges[]{-1, 0, 1280, 960, 800};
-    if (p.canScale) {
-        separator();
-        item(6, tr(L"省流量 · 仅本次连接", L"Low bandwidth for this session"),
-             p.profile == Profile::Bandwidth && p.limit < 0 && !p.lossless);
-        item(7, tr(L"恢复原始清晰度", L"Restore native clarity"));
-        separator();
-        item(10, tr(L"按连接模式自动调整", L"Automatic (profile)"), p.limit < 0);
-        item(11, tr(L"原始分辨率", L"Native resolution"), !p.limit);
-        for (int i = 2; i < 5; ++i) {
-            auto label = tr(L"传输长边上限   ", L"Longest edge   ") + std::to_wstring(edges[i]) + L" px";
-            item(10 + i, label.c_str(), p.limit == edges[i]);
-        }
-    }
-    if (p.canSelect) {
-        separator();
-        item(20, tr(L"所有显示器", L"All displays"), !p.selected);
-        for (size_t i = 0; i < p.screens.size(); ++i) {
-            auto& s = p.screens[i];
-            auto label = tr(L"显示器 ", L"Display ") + std::to_wstring(i + 1) + L"   " +
-                         std::to_wstring(s.pixels.x) + L" × " + std::to_wstring(s.pixels.y);
-            if (s.main) label += tr(L"  (主屏)", L"  (main)");
-            item(21 + int(i), label.c_str(), s.id == p.selected);
-        }
-    }
-    separator();
-    if (!highPerformance) item(8, tr(L"Windows 输入法", L"Windows IME"), windowsIme);
-    item(80, tr(L"快捷键…", L"Shortcuts…"));
-    if (!readOnly && clip.enabled && session->encrypted) item(81, tr(L"发送一段文字…", L"Send text…"));
-    item(3, tr(L"刷新画面", L"Refresh"));
-    item(5, tr(L"连接提示音", L"Connection chimes"), chimes);
-    int choice = trackMenu(menu, PictureMenu);
-    if (choice == 80) return showShortcuts();
-    if (choice == 81) return composeText();
-    if (choice == 1 || choice == 2) session->fullQuality(choice == 2);
-    if (choice == 3) session->refresh();
-    if (choice == 4) session->muted = !session->muted;
-    if (choice == 5) toggleChimes();
-    if (choice == 8) {
-        windowsIme = !windowsIme;
-        SetFocus(hwnd);
-        clipNotice(windowsIme ? tr(L"已切换到 Windows 输入法。若文字未显示，请切回 Mac 输入法",
-                                    L"Windows IME on. If text is missing, switch back to Mac input.")
-                              : tr(L"已切回 Mac 输入法", L"Using the Mac input method"));
-    }
-    if (choice == 6 || choice == 7) {
-        session->lowBandwidth(choice == 6);
-        clipNotice(choice == 6 ? tr(L"已请求省流量模式，小字可能变模糊", L"Low bandwidth requested. Text may look softer.") :
-                                 tr(L"已请求原始分辨率", L"Native resolution requested."));
-    }
-    if (choice >= 10 && choice < 15) session->limitPicture(edges[choice - 10]);
-    if (choice == 20) session->selectScreen(0);
-    if (choice >= 21 && size_t(choice - 21) < p.screens.size())
-        session->selectScreen(p.screens[choice - 21].id);
 }
 
 const wchar_t* Window::transferRestriction() const {
@@ -272,51 +275,82 @@ const wchar_t* Window::transferRestriction() const {
     if (!session->encrypted) return tr(L"传图片和文件需要加密连接", L"Images and files require encryption");
     if (readOnly) return tr(L"关闭只读模式后可传输", L"Turn off view only to transfer");
     if (!clip.available) return tr(L"此 Mac 未提供原生剪贴板", L"Mac clipboard unavailable");
-    if (!clip.enabled) return tr(L"请在顶栏「剪贴板」中开启共享", L"Enable sharing in Clipboard on the toolbar");
+    if (!clip.enabled) return tr(L"本次连接未开启共享", L"Sharing is off for this session");
     return nullptr;
 }
 
-void Window::transferMenu() {
-    if (auto reason = transferRestriction()) {
-        if (!workspace.transfers.empty()) return showTasks();
-        return clipNotice(reason);
-    }
+int Window::chooseTransfer(bool busy) {
     auto menu = CreatePopupMenu();
-    if (!menu) return;
-    if (transferDeadline || pendingCopy) {
-        if (activeBatch) AppendMenuW(menu, MF_STRING, 70, tr(L"查看任务…", L"View tasks…"));
-        AppendMenuW(menu, MF_STRING, 64, tr(L"取消传输", L"Cancel transfer"));
-    } else {
-        if (session->appleFiles) {
-            AppendMenuW(menu, MF_STRING, 69, tr(L"文件管理器…", L"File manager…"));
-            AppendMenuW(menu, MF_STRING, 70, tr(L"查看任务…", L"View tasks…"));
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, 63, tr(L"选择文件发送到 Mac…", L"Send files to Mac…"));
-            AppendMenuW(menu, MF_STRING, 67, tr(L"选择文件夹发送到 Mac…", L"Send folders to Mac…"));
-            AppendMenuW(menu, MF_STRING, 65, tr(L"发送 Windows 已复制的项目…", L"Send copied Windows items…"));
-            AppendMenuW(menu, MF_STRING, 68, tr(L"发送到访达选中的文件夹…", L"Send copied items to selected Finder folder…"));
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, 66, tr(L"从访达复制文件和文件夹…", L"Copy files and folders from Finder…"));
-            AppendMenuW(menu, MF_STRING, 62, tr(L"另存访达已复制的项目…", L"Save items copied in Finder…"));
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (!menu) return 0;
+    auto reason = transferRestriction();
+    bool images = !reason && !busy, files = images && session->appleFiles;
+    auto branch = [&](const wchar_t* name, bool available) {
+        auto sub = CreatePopupMenu();
+        if (sub && !AppendMenuW(menu, MF_POPUP | (available ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(sub), name)) {
+            DestroyMenu(sub);
+            sub = nullptr;
         }
-        AppendMenuW(menu, MF_STRING, 61, tr(L"发送剪贴板图片到 Mac", L"Send clipboard image to Mac"));
-        AppendMenuW(menu, MF_STRING, 60, tr(L"取回 Mac 剪贴板图片", L"Get clipboard image from Mac"));
+        return sub;
+    };
+    AppendMenuW(menu, files ? MF_STRING : MF_GRAYED, 69, tr(L"文件管理器…", L"File manager…"));
+    AppendMenuW(menu, MF_STRING, 70, tr(L"传输任务…", L"Transfer tasks…"));
+    if (busy) {
+        AppendMenuW(menu, MF_STRING, 64, tr(L"取消当前传输", L"Cancel current transfer"));
+    } else if (auto send = branch(tr(L"发送到 Mac", L"Send to Mac"), files)) {
+        AppendMenuW(send, MF_STRING, 63, tr(L"选择文件…", L"Choose files…"));
+        AppendMenuW(send, MF_STRING, 67, tr(L"选择文件夹…", L"Choose a folder…"));
+        AppendMenuW(send, MF_STRING, 65, tr(L"已复制的项目…", L"Copied Windows items…"));
+        AppendMenuW(send, MF_STRING, 68, tr(L"发往访达所选文件夹…", L"Send to selected Finder folder…"));
     }
-    int choice = trackMenu(menu, TransferMenu);
-    if (choice == 69) showFileManager();
-    if (choice == 70) showTasks();
-    if (choice >= 60 && choice <= 68) nativeTransfer(choice);
+    if (auto receive = branch(tr(L"接收到 Windows", L"Receive on Windows"), files)) {
+        AppendMenuW(receive, MF_STRING, 66, tr(L"从访达复制到剪贴板…", L"Copy from Finder to clipboard…"));
+        AppendMenuW(receive, MF_STRING, 62, tr(L"将访达已复制项目另存为…", L"Save items copied in Finder as…"));
+    }
+    if (auto image = branch(tr(L"剪贴板图片", L"Clipboard image"), images)) {
+        AppendMenuW(image, MF_STRING, 61, tr(L"复制到 Mac", L"Copy to Mac"));
+        AppendMenuW(image, MF_STRING, 60, tr(L"复制到 Windows", L"Copy to Windows"));
+    }
+    AppendMenuW(menu, inputPaused() ? MF_GRAYED : MF_STRING, 71, tr(L"共享设置…", L"Sharing settings…"));
+    if (!reason && !files) reason = busy ? tr(L"当前传输结束后可继续", L"Wait for the current transfer") :
+        tr(L"此 Mac 仅支持剪贴板图片和文字", L"This Mac supports clipboard images and text only");
+    if (reason) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_GRAYED, 0, reason);
+    }
+    return trackMenu(menu, TransferMenu);
+}
+
+void Window::transferMenu() {
+    const auto before = interruptions;
+    while (viewing && session && current() && before == interruptions) {
+        const bool busy = transferDeadline || pendingCopy;
+        const int choice = chooseTransfer(busy);
+        if (choice == 70) return showTasks();
+        if (!choice || !viewing || !session || !current() || inputPaused() || before != interruptions) return;
+        if (choice == 71) {
+            const bool shared = clip.enabled;
+            configureClipboard();
+            // A new grant returns to a fresh menu. Only a new selection can initiate a transfer.
+            if (!shared && clip.enabled) continue;
+            return;
+        }
+        if (choice == 64 && busy && (transferDeadline || pendingCopy)) return nativeTransfer(64);
+        if (transferRestriction() || transferDeadline || pendingCopy || busy) return;
+        if (choice == 69 && session->appleFiles) return showFileManager();
+        if (choice == 60 || choice == 61 || (session->appleFiles && choice >= 62 && choice <= 68 && choice != 64))
+            nativeTransfer(choice);
+        return;
+    }
 }
 
 void Window::action(Id id) {
     if (!selected || !hwnd || !IsWindowEnabled(hwnd)) return;
     if (id >= AddTab && id < TabEnd) return tabAction(id);
-    if (id != Motion) playIcon(id);
-    if (id == Theme) {
-        setAppearance(id, ui.dark ? 1 : 2);
-        return;
-    }
+    playIcon(id);
+    if (id == Brand) return openDevices();
+    if (id == Sidebar) return setSidebar(!sideOpen);
+    if (id >= SideClose && id < IconCount) return sideAction(id);
+    if (id == Settings || id == Help || id == Language) return appMenu(id);
     if (id == Details) return showDiagnostics();
     if (id == Tasks) return showTasks();
     if (!viewing) {
@@ -332,19 +366,21 @@ void Window::action(Id id) {
         case Address: SetFocus(address); break;
         case Username: SetFocus(username); break;
         case Password: SetFocus(password); break;
-        case Language: chinese = !chinese; layoutFields(); break;
-        case Motion: setAppearance(id, motion ? 2 : 1); playIcon(id); break;
-        case Chimes: toggleChimes(); break;
         case RememberAddress: case RememberAccount: toggleRemember(id); break;
-        case About: case Privacy: showNotice(id == About); break;
         case Guide: showGuide(); break;
         case ReviewTarget: reviewTarget(false); break;
         case Reveal: showPassword(!reveal); break;
         case Balanced: profile = Profile::Balanced; break;
-        case HighPerformance:
-            playIcon(Status);
-            slideSwitch(0, highPerformance);
-            highPerformance = !highPerformance;
+        case CtrlInfo: explainCtrl = !explainCtrl; break;
+        case CopyKeys:
+            if (shareClipboard && macKeys && !readOnly) copyKeys = !copyKeys;
+            break;
+        case HighPerformance: case StandardMode:
+            if (highPerformance != (id == HighPerformance)) {
+                playIcon(Status);
+                highPerformance = id == HighPerformance;
+                resume.reset();
+            }
             break;
         case Standard:
             highPerformance = false;
@@ -354,9 +390,13 @@ void Window::action(Id id) {
             break;
         case Bandwidth: profile = Profile::Bandwidth; break;
         case Local: profile = Profile::Local; break;
-        case MacKeys: slideSwitch(1, macKeys); macKeys = !macKeys; break;
-        case Clipboard: slideSwitch(2, shareClipboard); shareClipboard = !shareClipboard; break;
-        case ViewOnly: slideSwitch(3, readOnly); toggleReadOnly(); break;
+        case MacKeys: macKeys = !macKeys; break;
+        case Clipboard:
+            if (!readOnly) {
+                shareClipboard = !shareClipboard;
+            }
+            break;
+        case ViewOnly: toggleReadOnly(); break;
         case Connect:
             if (session) disconnect();
             else beginSession();
@@ -364,7 +404,7 @@ void Window::action(Id id) {
         default: return;
         }
     } else {
-        if (inputPaused() && id != Disconnect && id != CancelFiles && id != Full &&
+        if (inputPaused() && id != Disconnect && id != CancelFiles && id != Full && id != TransferMenu &&
             id != Fit && id != Original && id != Smaller && id != Bigger) return;
         switch (id) {
         case ViewOnly: toggleReadOnly(); break;
@@ -373,10 +413,9 @@ void Window::action(Id id) {
         case Original: view.original(); break;
         case Smaller: case Bigger:
             view.zoom(view.scale() * (id == Bigger ? 1.2 : 1.0 / 1.2),
-                      {width / 2, (height - top()) / 2});
+                      {viewportWidth() / 2, (height - top()) / 2});
             break;
         case Refresh: session->refresh(); break;
-        case PictureMenu: pictureMenu(); break;
         case TransferMenu: transferMenu(); break;
         case BackToReview: chooseFolder(false); break;
         case UseFolder: chooseFolder(true); break;
@@ -384,7 +423,8 @@ void Window::action(Id id) {
             if (!fileQueue.empty()) nativeTransfer(64);
             break;
         case Clipboard: configureClipboard(); break;
-        case Disconnect: if (confirmClose(false) && session) disconnect(); break;
+        case DisconnectOptions: disconnectMenu(); break;
+        case Disconnect: requestDisconnect(lockOnLeave); break;
         default: return;
         }
     }
@@ -392,7 +432,7 @@ void Window::action(Id id) {
 }
 
 void Window::positionIme() {
-    if (width <= 0 || height <= top()) return;
+    if (visibleWidth() <= 0 || height <= top()) return;
     auto context = ImmGetContext(hwnd);
     if (!context) return;
     auto anchor = view.inputAnchor(inputClick);
@@ -400,7 +440,7 @@ void Window::positionIme() {
     // placement decision for other IMEs and small windows.
     const int line = px(22);
     const int listHeight = px(110);
-    const int x = std::clamp(anchor.x, 0, std::max(0, width - px(600)));
+    const int x = std::clamp(anchor.x, 0, std::max(0, visibleWidth() - px(600)));
     int y = anchor.y + top() + px(12);
     if (y + listHeight > height) y = top() + anchor.y - listHeight;
     y = std::clamp(y, top(), std::max(top(), height - line));
@@ -412,7 +452,7 @@ void Window::positionIme() {
 }
 
 void Window::trackImePointer(Point p) {
-    if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= toolsBottom()) {
+    if (p.x < 0 || p.x >= width || p.y < 0 || (p.y >= toolsBottom() && !inSidebar(p))) {
         toolbarPointer.reset();
         return;
     }
@@ -466,7 +506,7 @@ void Window::resetInput() {
 
 void Window::pointer(UINT msg, Point p, WPARAM flags) {
     if (fullscreen && msg == WM_MOUSEMOVE && !mask && !panning && pressed == Empty) {
-        bool show = p.y < px(4) || (revealBar && p.y < px(barHeight + strip()));
+        bool show = focus != Empty || sideOpen || activeMenu || choosingFolder || p.y < px(4) || (revealBar && p.y < px(barHeight + strip()));
         if (show != revealBar) {
             revealBar = show;
             buttons.clear();
@@ -479,6 +519,10 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
     if (composing && mouseTrigger(msg, flags)) cancelComposition();
     // Releasing a bound mouse button is part of the same copy/paste gesture.
     if (mouseTrigger(msg, flags)) pasteOnSuccess = allowFinderKey = false;
+    if (inSidebar(p) && (mask || panning)) {
+        resetInput();
+        return;
+    }
     if (panning) {
         if (msg == WM_MOUSEMOVE) {
             view.pan(p.x - last.x, p.y - last.y);
@@ -500,18 +544,27 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
             Id id = pressed;
             pressed = Empty;
             ReleaseCapture();
-            if (hit(p) == id) action(id);
+            if (hit(p) == id) {
+                if (inSidebar(p)) sideAction(id);
+                else action(id);
+            }
             redraw();
         }
         return;
     }
     auto target = hit(p);
     if (!mask && target == FilePanel) return;
-    if (!mask && (!viewing || p.y < toolsBottom() || target == CancelFiles ||
+    if (!mask && (!viewing || p.y < toolsBottom() || inSidebar(p) || target == CancelFiles ||
                   target == BackToReview || target == UseFolder)) {
-        if (msg == WM_RBUTTONUP && (target == Motion || target == Theme)) {
-            appearanceMenu(target);
+        if (msg == WM_RBUTTONUP && devicePage && target >= DeviceRow && target < DeviceEnd) {
+            deviceAction(Id(MoreRow + (target - DeviceRow) % 4));
+        } else if (msg == WM_RBUTTONUP && (target == Disconnect || target == DisconnectOptions)) {
+            disconnectMenu();
         } else if (msg == WM_LBUTTONDOWN) {
+            if (inSidebar(p)) {
+                resetInput();
+                sideFocus = target == Empty ? SideClose : target;
+            }
             showTip = false;
             pressed = target;
             focus = Empty;
@@ -527,7 +580,14 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
     auto point = view.remote(local.x, local.y, mask != 0);
     if (!point) return;
     if (remoteCursor && !readOnly) SetCursor(remoteCursor);
-    if (msg != WM_MOUSEMOVE) SetFocus(hwnd);
+    if (msg != WM_MOUSEMOVE) {
+        if ((focus != Empty || sideFocus != Empty) && mouseTrigger(msg, flags)) {
+            focus = sideFocus = Empty;
+            shortcutModifiers = 0;
+            redraw();
+        }
+        SetFocus(hwnd);
+    }
     if (auto key = mouseTrigger(msg, flags); key && !mask && GetFocus() == hwnd) {
         auto binding = findShortcut(workspace.shortcuts, {key, shortcutModifiers | mouseModifiers(flags)});
         if (runShortcut(binding, false, p)) return;
@@ -569,6 +629,14 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
 }
 
 void Window::wheel(UINT msg, Point p, WPARAM flags) {
+    if (inSidebar(p)) {
+        if (msg == WM_MOUSEWHEEL) {
+            sideWheel += 64 * GET_WHEEL_DELTA_WPARAM(flags);
+            scrollSidebar(sideScroll - sideWheel / WHEEL_DELTA);
+            sideWheel %= WHEEL_DELTA;
+        }
+        return;
+    }
     if (inputPaused()) return;
     pasteOnSuccess = false;
     auto target = hit(p);
@@ -578,6 +646,7 @@ void Window::wheel(UINT msg, Point p, WPARAM flags) {
     if (!mask && delta && msg == WM_MOUSEWHEEL && GetFocus() == hwnd) {
         auto binding = findShortcut(workspace.shortcuts, {mouseTrigger(msg, flags), shortcutModifiers | mouseModifiers(flags)});
         if (binding == shortcut::ZoomIn || binding == shortcut::ZoomOut) {
+            for (auto& key : heldKeys) key.used = true;
             double amount = std::abs(delta) / double(WHEEL_DELTA);
             view.zoom(view.scale() * std::pow(1.15, binding == shortcut::ZoomIn ? amount : -amount), {p.x, p.y - top()});
             redraw();
@@ -621,12 +690,14 @@ void Window::changeFocus(bool backwards) {
         index = (index + (backwards ? count - 1 : 1)) % count;
         focus = buttons[index].id;
     } while ((focus >= Balanced && focus <= Local && focus != selected) ||
+             ((focus == StandardMode || focus == HighPerformance) && focus != (highPerformance ? HighPerformance : StandardMode)) ||
              (count > 1 && focus == current && focus >= DeviceRow && focus < StarRow));
     if (focus == Address || focus == Username || focus == Password || focus == Search) {
         HWND edit = GetDlgItem(hwnd, focus);
         SetFocus(edit);
         SendMessageW(edit, EM_SETSEL, 0, -1);
     } else SetFocus(hwnd);
+    revealHome(focus);
     redraw();
 }
 
@@ -641,9 +712,12 @@ void Window::forwardModifiers() {
 
 bool Window::runShortcut(shortcut::Action id, bool repeat, Point point) {
     if (id == shortcut::Count) return false;
-    if (id >= shortcut::NewTab && id <= shortcut::CloseTab) {
-        if (!tabbed && id != shortcut::NewTab) return false;
-        if (repeat) return true;
+    const bool tabCommand = id >= shortcut::NewTab && id <= shortcut::CloseTab;
+    if (tabCommand && !tabbed && id != shortcut::NewTab) return false;
+    if (id == shortcut::ExitFull && !fullscreen) return false;
+    if (repeat) return true;
+    for (auto& key : heldKeys) key.used = true;
+    if (tabCommand) {
         if (id == shortcut::NewTab) newTab();
         else if (id == shortcut::CloseTab) closeTab(false);
         else {
@@ -654,9 +728,6 @@ bool Window::runShortcut(shortcut::Action id, bool repeat, Point point) {
         }
         return true;
     }
-    if (id == shortcut::ExitFull && !fullscreen) return false;
-    if (repeat) return true;
-    for (auto& key : heldKeys) key.used = true;
     if (id >= shortcut::Fit && id <= shortcut::Full) {
         static constexpr Id actions[]{Fit, Original, ViewOnly, Full};
         action(actions[id - shortcut::Fit]);
@@ -668,7 +739,7 @@ bool Window::runShortcut(shortcut::Action id, bool repeat, Point point) {
         action(id == shortcut::ZoomIn ? Bigger : Smaller);
     } else if (id == shortcut::Pan) {
         auto image = view.bounds();
-        if (mask || (image.width <= width && image.height <= height - top())) return false;
+        if (mask || (image.width <= viewportWidth() && image.height <= height - top())) return false;
         panKey = workspace.shortcuts[id].key;
         panning = true;
         last = point;
@@ -700,6 +771,12 @@ bool Window::keyboard(MSG& msg) {
         if (runShortcut(binding, !down || repeat, {})) return true;
     }
     if (!viewing) {
+        if (homeOverflow && !mods && (key == VK_PRIOR || key == VK_NEXT)) {
+            if (down) scrollHome(key == VK_PRIOR ? 0 : homeOverflow);
+            return true;
+        }
+        if (homeOverflow && down && (msg.hwnd == address || msg.hwnd == username || msg.hwnd == password || msg.hwnd == search))
+            revealHome(Id(GetDlgCtrlID(msg.hwnd)));
         if (devicePage && down && !repeat) {
             if (key == VK_ESCAPE) {
                 showDevices(Empty);
@@ -709,15 +786,29 @@ bool Window::keyboard(MSG& msg) {
                 if (rows.empty()) return true;
                 int index = focus >= DeviceRow && focus < StarRow ? int(rowOffset) + focus - DeviceRow : -1;
                 index = index < 0 ? 0 : (index + (key == VK_DOWN ? 1 : -1) + int(rows.size())) % int(rows.size());
+                auto previous = rowOffset;
                 rowOffset = size_t(index / 4 * 4);
+                if (rowOffset != previous && devicePage != Nearby) {
+                    cancelLookup();
+                    checkDevices();
+                }
                 focus = Id(DeviceRow + index % 4);
                 SetFocus(hwnd);
+                revealHome(focus);
                 redraw();
+                return true;
+            }
+            if ((key == VK_APPS || (key == VK_F10 && (mods & MOD_SHIFT))) &&
+                msg.hwnd == hwnd && focus >= DeviceRow && focus < DeviceEnd) {
+                deviceAction(Id(MoreRow + (focus - DeviceRow) % 4));
                 return true;
             }
             if (key == VK_DELETE && msg.hwnd == hwnd && focus >= DeviceRow && focus < StarRow) {
                 auto index = rowOffset + focus - DeviceRow;
-                if (index < rows.size() && devicePage != Nearby) forgetDevice(rows[index]);
+                if (index < rows.size() && devicePage != Nearby) {
+                    if (devicePage == DeviceHistory) removeRecent(rows[index].address);
+                    else forgetDevice(rows[index]);
+                }
                 return true;
             }
             if (key == VK_RETURN && (msg.hwnd == search || focus == Empty)) {
@@ -725,9 +816,12 @@ bool Window::keyboard(MSG& msg) {
                 return true;
             }
         }
-        if (msg.hwnd == hwnd && (focus == Motion || focus == Theme) &&
-            (key == VK_APPS || (key == VK_F10 && GetKeyState(VK_SHIFT) < 0))) {
-            if (down && !repeat) appearanceMenu(focus);
+        if (msg.hwnd == hwnd && (focus == StandardMode || focus == HighPerformance) &&
+            (key == VK_LEFT || key == VK_RIGHT)) {
+            if (down && !repeat) {
+                focus = focus == StandardMode ? HighPerformance : StandardMode;
+                action(focus);
+            }
             return true;
         }
         if (msg.hwnd == hwnd && focus >= Balanced && focus <= Local && (key == VK_LEFT || key == VK_RIGHT)) {
@@ -752,6 +846,7 @@ bool Window::keyboard(MSG& msg) {
             if ((key == VK_UP || key == VK_DOWN) && count) {
                 if (row < 0 || row >= count) row = key == VK_UP ? 0 : count - 1;
                 focus = Id(RecentRow + (row + count + (key == VK_UP ? -1 : 1)) % count);
+                revealHome(focus);
                 hover = Empty;
                 redraw();
                 return true;
@@ -775,6 +870,24 @@ bool Window::keyboard(MSG& msg) {
     }
     if (!current() || GetFocus() != hwnd) return true;
     if (key == VK_F4 && (msg.lParam & (1 << 29))) return false;
+    if (down && key == VK_SPACE && msg.message == WM_SYSKEYDOWN && (msg.lParam & (1 << 29)) &&
+        !(mods & (MOD_CONTROL | MOD_SHIFT)) && binding == shortcut::Count && !composing) {
+        if (!repeat) {
+            resetInput();
+            if (fullscreen) focusToolbar();
+            else SendMessageW(hwnd, WM_SYSCOMMAND, SC_KEYMENU, VK_SPACE);
+        }
+        return true;
+    }
+    if (focus != Empty || (sideOpen && sideFocus != Empty)) {
+        if (modifier) {
+            if (down) shortcutModifiers |= modifier;
+            else shortcutModifiers &= ~modifier;
+        }
+        if (binding >= shortcut::Fit && binding <= shortcut::CloseTab && binding != shortcut::ExitFull &&
+            binding != shortcut::Pan && key != VK_ESCAPE && runShortcut(binding, !down || repeat, {})) return true;
+        return sideFocus != Empty ? sidebarKey(key, down, repeat) : toolbarKey(key, down, repeat);
+    }
     if (key == VK_ESCAPE && choosingFolder && !composing) {
         if (down && !repeat) chooseFolder(false);
         return true;
@@ -808,13 +921,15 @@ bool Window::keyboard(MSG& msg) {
     if (modifier) {
         auto held = std::ranges::find(heldKeys, id, &HeldModifier::id);
         if (down && !repeat && held == heldKeys.end()) {
-            // Wait for a possible custom shortcut before forwarding its modifiers.
+            // Tab switching, Alt+Space and local zoom must not tap modifiers on the Mac.
+            // An active remote drag still needs modifier changes immediately.
             heldKeys.push_back({id, keysym(key, msg.lParam, macKeys)});
-            bool custom = false;
-            for (size_t i = 0; i < workspace.shortcuts.size(); ++i)
-                if (workspace.shortcuts[i] != defaultShortcuts[i] && (workspace.shortcuts[i].modifiers & modifier))
-                    custom = true;
-            if (!custom) forwardModifiers();
+            bool local = modifier == MOD_ALT;
+            for (size_t i = 0; i < workspace.shortcuts.size() && !local; ++i) {
+                if (!tabbed && i >= shortcut::NextTab && i <= shortcut::CloseTab) continue;
+                local = (workspace.shortcuts[i].modifiers & modifier) != 0;
+            }
+            if (mask || !local) forwardModifiers();
         } else if (!down && held != heldKeys.end()) {
             if (!held->used && !held->forwarded) session->key(id, held->symbol, true);
             if (held->symbol == commandKey) leftCtrlDown = false;

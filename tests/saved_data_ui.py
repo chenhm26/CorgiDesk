@@ -1,11 +1,11 @@
 """Cross-window checks for separate device and recent-connection preferences."""
-from contextlib import closing
+from contextlib import closing, ExitStack
 from pathlib import Path
 import sys
 import tempfile
 
-from devices_ui import button, click
-from history_ui import endpoint, login, records, viewer
+from devices_ui import button, click, open_devices
+from history_ui import accept_login, endpoint, login, records, reserved, viewer
 from loopback import listener, secure_desktop
 from tabs_ui import accept, tap, visible
 from ui_smoke import (desktop, fill, find_viewer, home_click, key, owned_dialog, quiet_environment,
@@ -35,9 +35,9 @@ def save_device(window, save_account):
     wait_for(lambda: not user.IsWindow(editor))
 
 
-def favorite_after_edit(folder):
+def favorite_after_edit(folder, target):
     with viewer(folder) as window:
-        fill(user.GetDlgItem(window, 101), "studio.local")
+        fill(user.GetDlgItem(window, 101), target)
         fill(user.GetDlgItem(window, 102), "alice")
         save_device(window, True)
     with viewer(folder, keep_center=True) as stale:
@@ -76,6 +76,12 @@ def device_without_account(folder, server):
         home_click(window, "save_username")
         login(window, server)
         assert records(path) == [endpoint(server) + "\tbob"], "Explicit account opt-in must still work"
+    with viewer(folder, keep_center=True) as window:
+        click(window, 315, 156)
+        send(window, 0x100, 0x28, 1)
+        user.PostMessageW(window, 0x100, 0x2e, 1)
+        wait_for(lambda: not path.exists())
+        assert (path.parent / "devices.dat").exists(), "Delete in Recents must not forget a device"
 
 
 def revoked_in_other_process(folder, server):
@@ -84,7 +90,7 @@ def revoked_in_other_process(folder, server):
         with viewer(folder) as other:
             home_click(other, "save_username")
             assert records(path) == [endpoint(server)]
-        click(first, 220, 109)
+        open_devices(first)
         key(first, 0x1b)
         login(first, server)
         assert records(path) == [endpoint(server)], "A form refresh restored a forgotten username"
@@ -99,7 +105,7 @@ def revoked_during_login(folder, server):
         password = user.GetDlgItem(first, 103)
         fill(password, "fixture-secret")
         send(first, 0x111, 1, 0)
-        with closing(server.accept()[0]) as peer:
+        with closing(accept_login(server)) as peer:
             home_click(other, "save_address")
             assert not path.exists()
             channel = secure_desktop(peer, "mac", 3840, 2160, username=b"alice", password=b"fixture-secret")
@@ -140,8 +146,8 @@ def revoked_in_other_tab(folder, server):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
-        favorite_after_edit(folder)
+    with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+        favorite_after_edit(folder, reserved(stack))
     for scenario in (device_without_account, revoked_in_other_process, revoked_in_other_tab, revoked_during_login):
         with tempfile.TemporaryDirectory() as folder, closing(listener()) as server:
             scenario(folder, server)

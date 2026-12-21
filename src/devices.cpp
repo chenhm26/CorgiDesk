@@ -170,7 +170,8 @@ std::vector<Difference> differences(const SessionTarget& live, const SessionTarg
     if (live.username.empty() || live.username != request.username) result.push_back(Difference::Account);
     if (live.highPerformance != request.highPerformance) result.push_back(Difference::Mode);
     if (live.viewOnly != request.viewOnly) result.push_back(Difference::Control);
-    if (live.sharing != request.sharing) result.push_back(Difference::Sharing);
+    if (live.sharing != request.sharing || (live.sharing && live.copyKeys != request.copyKeys))
+        result.push_back(Difference::Sharing);
     if (!live.network || live.network != request.network) result.push_back(Difference::Network);
     if (!ready) result.push_back(Difference::Unavailable);
     return result;

@@ -18,17 +18,20 @@ struct Layout {
 
 Layout layoutFor(Dialog::Kind kind) {
     switch (kind) {
-    case Dialog::About:     return {21, 646, 550, L'\uE946', IDOK};
+    case Dialog::About:     return {21, 688, 594, L'\uE946', IDOK};
+    case Dialog::Updates:   return {31, 680, 562, L'\uE895', IDCANCEL};
     case Dialog::Privacy:   return {21, 646, 550, L'\uEA18', IDOK};
     case Dialog::Clipboard: return {20, 568, 354, L'\uE77F', 211};
     case Dialog::Send:      return {22, 600, 490, L'\uE898', IDCANCEL};
     case Dialog::Receive:   return {22, 600, 364, L'\uE896', IDCANCEL};
+    case Dialog::SaveFiles: return {22, 600, 434, L'\uE896', IDCANCEL};
     case Dialog::Legacy:    return {23, 576, 338, L'\uE81C', IDCANCEL};
     case Dialog::Clear:     return {24, 480, 234, L'\uE74D', IDNO};
     case Dialog::Guide:     return {25, 646, 510, L'\uE736', IDOK};
-    case Dialog::Target:    return {26, 598, 432, L'\uE7F4', IDCANCEL};
+    case Dialog::Target:    return {26, 638, 556, L'\uE7F4', IDCANCEL};
     case Dialog::Diagnostics: return {26, 598, 580, L'\uE9D9', IDOK};
-    case Dialog::DeviceEditor: return {27, 600, 596, L'\uE7F4', 801};
+    case Dialog::Wake: return {32, 624, 444, L'\uE7E8', IDCANCEL};
+    case Dialog::DeviceEditor: return {27, 600, 676, L'\uE7F4', 801};
     case Dialog::Sessions: return {26, 640, 480, L'\uE8A7', IDCANCEL};
     case Dialog::Tasks: return {28, 758, 572, L'\uE9D5', 901};
     case Dialog::Manager: return {29, 744, 520, L'\uE8B7', 955};
@@ -160,7 +163,24 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
         for (int i = 0; i < 4; ++i)
             place(806 + i, 28 + 282 * (i % 2), 326 + 42 * (i / 2), 262, 30, body);
         place(810, 28, 412, 544, 38, emphasis);
-        place(405, 28, 466, 544, 50, body);
+        place(816, 28, 460, 544, 22, emphasis);
+        place(815, 38, 494, 292, 22, body);
+        place(818, 350, 486, 130, 38, body);
+        place(817, 488, 486, 84, 38, body);
+        place(405, 28, 536, 544, 60, body);
+        break;
+    case Dialog::Wake:
+        place(403, 28, 87, w - 56, 56, emphasis);
+        ShowScrollBar(GetDlgItem(dialog, 403), SB_VERT,
+                      SendDlgItemMessageW(dialog, 403, EM_GETLINECOUNT, 0, 0) > 2);
+        place(404, 28, 151, w - 56, 26, emphasis);
+        place(402, 40, 192, 316, 22, body);
+        place(406, 384, 183, 212, 40, body);
+        place(407, 384, 183, 212, 40, body);
+        place(401, 28, 238, w - 56, 52, emphasis);
+        place(405, 28, 295, w - 56, 70, body);
+        place(IDCANCEL, w - 318, h - 55, 124, 38, body);
+        place(IDOK, w - 184, h - 55, 156, 38, emphasis);
         break;
     case Dialog::Compose:
     case Dialog::Conflict:
@@ -191,18 +211,38 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
     case Dialog::Guide:
         place(601, 28, 91, w - 56, 68, body);
         break;
+    case Dialog::Updates:
+        place(401, 28, 82, w - 56, 34, emphasis);
+        place(402, 42, 138, w - 84, 154, body);
+        place(405, 28, 318, w - 56, 58, body);
+        place(1101, 28, 388, w - 56, 36, body);
+        place(1102, 28, 436, w - 56, 36, body);
+        place(1104, 28, h - 55, 152, 38, body);
+        place(IDCANCEL, 190, h - 55, 106, 38, body);
+        place(1103, 308, h - 55, 166, 38, body);
+        place(IDOK, 484, h - 55, 168, 38, emphasis);
+        SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
+        break;
     case Dialog::About: case Dialog::Privacy:
-        if (spec.kind == Dialog::About) place(302, w - 256, h - 55, 108, 38, body);
-        else ShowWindow(GetDlgItem(dialog, 302), SW_HIDE);
-        place(301, 28, 90, w - 40, h - 190, nullptr);
+        if (spec.kind == Dialog::About) {
+            place(303, 28, h - 55, 154, 38, body);
+            place(304, 190, h - 55, 110, 38, body);
+            place(305, 308, h - 55, 116, 38, body);
+            place(302, w - 256, h - 55, 108, 38, body);
+        } else {
+            for (int id = 302; id <= 305; ++id) ShowWindow(GetDlgItem(dialog, id), SW_HIDE);
+        }
+        place(301, 28, 90, w - 40, h - (spec.kind == Dialog::About ? 218 : 190), nullptr);
         break;
     case Dialog::Clipboard:
         place(211, 28, 88, w - 56, 30, emphasis);
         place(212, 28, 123, w - 56, 46, body);
         place(205, 28, 189, w - 56, 30, emphasis);
         place(208, 28, 224, w - 56, 46, body);
+        place(213, 28, h - 55, 140, 38, body);
         break;
     case Dialog::Send:
+    case Dialog::SaveFiles:
     case Dialog::Receive: {
         place(401, 28, 89, w - 56, 26, emphasis);
         const bool send = spec.kind == Dialog::Send;
@@ -234,6 +274,10 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
             place(411, 28, h - 55, 116, 38, body);
             place(412, 154, h - 55, 152, 38, body);
         }
+        if (spec.kind == Dialog::SaveFiles) {
+            place(413, 28, 294, w - 56, 32, emphasis);
+            place(414, 28, 329, w - 56, 28, body);
+        }
         place(405, 28, send ? 364 : 247, w - 56, 44, body);
         break;
     }
@@ -257,7 +301,7 @@ void Frame::paint(HWND dialog, HDC dc) const {
     const auto& ui = window.colors();
     const float w = r.right / scale, h = r.bottom / scale;
     Canvas c;
-    c.preparePrint(dc, r.right, r.bottom);
+    c.preparePrint(dc, r);
     c.begin(ui.surface);
     c.ui(scale);
     bool danger = spec.kind == Dialog::Clear;
@@ -266,7 +310,8 @@ void Frame::paint(HWND dialog, HDC dc) const {
     c.label(spec.title, box(80, 0, w - 152, 72), 20, ui.ink, true);
     c.line(0, 72, w, 72, ui.separator);
     c.line(0, h - 72, w, h - 72, ui.separator);
-    if (!spec.footer.empty()) c.label(spec.footer, box(28, h - 72, w - 180, 72), 13, ui.muted);
+    if (spec.kind == Dialog::About) c.label(spec.footer, box(28, h - 121, w - 56, 48), 13, ui.muted);
+    else if (!spec.footer.empty()) c.label(spec.footer, box(28, h - 72, w - 180, 72), 13, ui.muted);
     if (spec.kind == Dialog::Clipboard) c.line(28, 177, w - 28, 177, ui.separator);
     if (spec.kind == Dialog::Guide) spec.drawGuide(c, ui);
     if (spec.kind == Dialog::DeviceEditor) {
@@ -280,6 +325,9 @@ void Frame::paint(HWND dialog, HDC dc) const {
         if (fill) c.fill(panel, ui.panel, 8);
         c.outline(panel, GetFocus() == GetDlgItem(dialog, id) ? ui.accent : ui.border, 8);
     };
+    if (spec.kind == Dialog::DeviceEditor) field(815, box(28, 486, 312, 38), false);
+    if (spec.kind == Dialog::Wake) field(402, box(28, 183, 340, 40));
+    if (spec.kind == Dialog::Updates) field(402, box(28, 124, w - 56, 182));
     if (spec.kind == Dialog::Tasks) {
         field(901, box(28, 140, w - 56, 158));
         field(402, box(28, 308, w - 56, 103));
@@ -295,7 +343,7 @@ void Frame::paint(HWND dialog, HDC dc) const {
         c.fill(panel, ui.panel, 8);
         c.outline(panel, GetFocus() == GetDlgItem(dialog, 402) ? ui.accent : ui.border, 8);
     }
-    if (spec.kind == Dialog::Send || spec.kind == Dialog::Receive) {
+    if (spec.kind == Dialog::Send || spec.kind == Dialog::Receive || spec.kind == Dialog::SaveFiles) {
         auto list = box(28, 120, w - 56, spec.kind == Dialog::Send ? 104 : 112);
         bool active = GetFocus() == GetDlgItem(dialog, 402);
         c.fill(list, ui.panel, 8);
@@ -344,15 +392,35 @@ INT_PTR drawButton(HWND dialog, LPARAM lp, Frame& frame) {
     if (toggle) {
         bool on = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
         bool enabled = IsWindowEnabled(control);
-        int h = (r.bottom - r.top) * 2 / 3, w = h * 7 / 4;
-        int x = r.right - w - 2, y = (r.bottom + r.top - h) / 2;
-        SetDCBrushColor(dc, !enabled ? nativeColor(ui.separator) : on ? accent : nativeColor(ui.track));
-        RoundRect(dc, x, y, x + w, y + h, h, h);
-        SetDCBrushColor(dc, RGB(255, 255, 255));
-        if (on) x += w - h;
-        Ellipse(dc, x + 2, y + 2, x + h - 2, y + h - 2);
+        int h = (r.bottom - r.top) * 2 / 3, y = (r.bottom + r.top - h) / 2;
+        if (frame.spec.kind == Dialog::Updates) {
+            // Update preferences are immediate. The other dialogs commit on Apply or Save.
+            int w = h * 7 / 4, x = r.right - w - 2;
+            SetDCBrushColor(dc, !enabled ? nativeColor(ui.separator) : on ? accent : nativeColor(ui.track));
+            RoundRect(dc, x, y, x + w, y + h, h, h);
+            SetDCBrushColor(dc, RGB(255, 255, 255));
+            if (on) x += w - h;
+            Ellipse(dc, x + 2, y + 2, x + h - 2, y + h - 2);
+            r.right -= w + 10;
+        } else {
+            int x = r.left + 1, radius = h / 2;
+            SetDCBrushColor(dc, !enabled ? nativeColor(ui.border) : on || hot ? accent : nativeColor(ui.muted));
+            RoundRect(dc, x, y, x + h, y + h, radius, radius);
+            if (!on) {
+                int edge = std::max(1, h / 12);
+                SetDCBrushColor(dc, nativeColor(enabled ? ui.surface : ui.raised));
+                RoundRect(dc, x + edge, y + edge, x + h - edge, y + h - edge, radius, radius);
+            } else if (auto pen = CreatePen(PS_SOLID, std::max(2, h / 9), nativeColor(ui.primaryInk))) {
+                auto previous = SelectObject(dc, pen);
+                MoveToEx(dc, x + h / 4, y + h / 2, nullptr);
+                LineTo(dc, x + h * 2 / 5, y + h * 2 / 3);
+                LineTo(dc, x + h * 3 / 4, y + h / 3);
+                SelectObject(dc, previous);
+                DeleteObject(pen);
+            }
+            r.left += h + h / 2;
+        }
         SetTextColor(dc, nativeColor(enabled ? ui.ink : ui.disabled));
-        r.right -= w + 10;
     } else {
         bool primary = IsWindowEnabled(control) && (id == IDOK || (id == IDYES && frame.spec.kind == Dialog::Legacy));
         bool danger = (id == IDYES && frame.spec.kind == Dialog::Clear) ||
@@ -368,7 +436,7 @@ INT_PTR drawButton(HWND dialog, LPARAM lp, Frame& frame) {
         RoundRect(dc, r.left, r.top, r.right, r.bottom, corner, corner);
         auto ink = !IsWindowEnabled(control) ? ui.disabled :
                    danger || (closeIcon && hot) ? ui.danger : (selected || id == 406) ? ui.accent : ui.ink;
-        SetTextColor(dc, nativeColor(primary ? white : ink));
+        SetTextColor(dc, nativeColor(primary ? ui.primaryInk : ink));
         if (closeIcon) {
             lstrcpyW(caption, L"\uE8BB");
             OffsetRect(&r, 0, -std::lround(2 * frame.close.at(now) * frame.scale));
@@ -394,7 +462,7 @@ void applyTheme(HWND dialog, Frame& frame) {
     DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     for (int id : {402, 901, 951, 952})
         if (auto list = GetDlgItem(dialog, id))
-            SetWindowTheme(list, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+            SetWindowTheme(list, frame.window.colors().highContrast ? nullptr : dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     if (frame.spec.applyTheme) frame.spec.applyTheme(dialog);
     RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -423,6 +491,11 @@ INT_PTR CALLBACK dialogProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
     if (!frame) return FALSE;
     auto& spec = frame->spec;
     switch (msg) {
+    case WM_ACTIVATE:
+        if (spec.activate) spec.activate(dialog, LOWORD(wp) != WA_INACTIVE);
+        if (spec.cancelOnDeactivate && LOWORD(wp) == WA_INACTIVE && IsWindowVisible(dialog))
+            EndDialog(dialog, IDCANCEL);
+        return FALSE;
     case WM_TIMER: {
         if (wp == 2 && spec.tick) {
             spec.tick(dialog);

@@ -25,7 +25,7 @@ static void exercise(int port, const std::string& mode) {
     Session session(std::move(config), [] {});
     if (mode.starts_with("media")) session.muted = true;
     auto limit = std::chrono::steady_clock::now() + 8s;
-    auto waitFor = [&](unsigned count) {
+    auto waitFor = [&](uint64_t count) {
         while (!session.done() && session.updates < count && std::chrono::steady_clock::now() < limit)
             std::this_thread::sleep_for(1ms);
         if (session.updates < count) throw std::runtime_error("Missing Mac picture " + session.detail());
@@ -194,8 +194,44 @@ static void exercise(int port, const std::string& mode) {
         auto file = reply();
         CHECK(file.code == ClipCode::File && file.text.empty());
         CHECK(std::filesystem::file_size(local) == 33 * 1024 * 1024 + 17);
-        session.uploadFile(local);
+        // Start on low bandwidth, then finish the same upload at normal speed.
+        // The peer checks every byte and the single final receipt.
+        auto startUpload = [&](bool sendKey) {
+            auto started = std::chrono::steady_clock::now();
+            session.uploadFile(local);
+            auto waitForBlocks = [&](unsigned count) {
+                while (session.fileProgress().bytes < count * 32768 && !session.done() &&
+                       std::chrono::steady_clock::now() < limit)
+                    std::this_thread::sleep_for(1ms);
+                CHECK(session.fileProgress().bytes >= count * 32768);
+            };
+            if (sendKey) {
+                waitForBlocks(4);
+                session.key(42, 'a', true);
+                session.key(42, 'a', false);
+            }
+            waitForBlocks(8);
+            CHECK(std::chrono::steady_clock::now() - started >= 250ms);
+        };
+        CHECK(session.picture().canScale && session.picture().profile == Profile::Bandwidth);
+        auto originalUpdates = session.updates.load();
+        CHECK(session.encoding == 6);
+        session.uploadFile((folder / L"tail.bin").wstring());
         CHECK(reply().code == ClipCode::FileSent);
+        CHECK(session.encoding == 6 && session.updates == originalUpdates);
+        startUpload(false);
+        session.lowBandwidth(false);
+        CHECK(reply().code == ClipCode::FileSent);
+        CHECK(session.encoding == 6 && session.updates == originalUpdates + 1);
+        session.frames.read([](int, int, const uint32_t* pixels, const auto&) {
+            CHECK(pixels[0] == 0x34343434 && pixels[1] == 0);
+        });
+        CHECK(session.picture().profile == Profile::Balanced);
+        session.lowBandwidth(true);
+        startUpload(true);
+        session.setClipboardEnabled(false);
+        CHECK(!session.fileProgress().ready);
+        session.setClipboardEnabled(true);
         session.downloadFile(path.paths.front(), local);
         CHECK(reply().code == ClipCode::Exists);
         session.downloadFile(path.paths.front(), (folder / L"late.bin").wstring());
@@ -215,16 +251,39 @@ static void exercise(int port, const std::string& mode) {
             session.downloadFile(path.paths.front(), dest);
             CHECK(reply().code == ClipCode::Invalid);
         }
+        // A move or a release isn't a new click. The actual press and scroll
+        // still reach the peer once even if no payload has arrived yet.
+        session.downloadFile(path.paths.front(), dest, {}, {}, std::stop_source{});
+        session.pointer({2, 3}, 0, true);
+        session.pointer({2, 3}, 0);
+        session.pointer({2, 3}, 1);
+        session.pointer({2, 3}, 0);
+        CHECK(reply().code == ClipCode::StoppedForInput);
+        CHECK(!session.fileProgress().ready && !std::filesystem::exists(dest));
+        session.downloadFile(path.paths.front(), dest, {}, {}, std::stop_source{});
+        session.scroll({4, 3}, 0, 40);
+        CHECK(reply().code == ClipCode::StoppedForInput);
+        CHECK(!session.fileProgress().ready && !std::filesystem::exists(dest));
+        auto beforePartial = session.updates.load();
         session.downloadFile(path.paths.front(), dest);
-        waitFor(2);
+        waitFor(beforePartial + 1);
         CHECK(!std::filesystem::exists(dest));
         auto progress = session.fileProgress();
         CHECK(progress.ready && progress.bytes == 7 && progress.total == 70000);
         session.setClipboardEnabled(false);
         CHECK(!session.fileProgress().ready);
         session.setClipboardEnabled(true);
-        session.downloadFile(path.paths.front(), dest);
+        std::stop_source batch;
+        session.downloadFile(path.paths.front(), dest, {}, {}, batch);
         CHECK(reply().code == ClipCode::File);
+        // An input between top-level items must preserve the completed item
+        // and keep the next request off the wire.
+        session.key(42, 'b', true);
+        session.key(42, 'b', false);
+        auto skipped = folder / L"not-started.bin";
+        session.downloadFile(path.paths.front(), skipped.wstring(), {}, {}, batch);
+        CHECK(reply().code == ClipCode::StoppedForInput);
+        CHECK(!std::filesystem::exists(skipped) && std::filesystem::file_size(dest) == 3);
         session.viewOnly(true);
         session.uploadFile(local);
         CHECK(reply().code == ClipCode::Unsupported);
@@ -365,6 +424,78 @@ static void checkLinkTiming() {
     }
 }
 
+static void uploadTiming() {
+    apple::UploadPacer pacer;
+    CHECK(!pacer.deadline());
+    // A tree of empty files is charged by size, not one timer per name.
+    for (int i = 0; i < 127; ++i) pacer.sent(256, 100);
+    CHECK(!pacer.deadline());
+    pacer.sent(257, 100);
+    CHECK(pacer.deadline() == 160);
+    // Keep the extra byte. No catch-up burst after a blocked socket.
+    pacer.sent(32767, 160);
+    CHECK(pacer.deadline() == 220);
+    pacer.sent(32768, 10000);
+    CHECK(pacer.deadline() == 10060);
+}
+
+static void uploadFeedback() {
+    apple::UploadPacer p;
+    constexpr auto block = 32768;
+    for (int i = 0; i < 4; ++i)
+        CHECK(p.sent(block, 1000 + i * 60) == (i == 2));
+    CHECK(p.deadline() > 1400);
+    p.feedback(1650);
+    CHECK(p.deadline() <= 1650);
+    // A delayed reply shrinks the window. Don't block input waiting for it.
+    CHECK(p.sent(block, 1650));
+    CHECK(p.deadline() > 1800);
+    p.feedback(1750);
+    CHECK(p.deadline() <= 1750);
+    // A fast reply allows a larger window again.
+    for (int i = 0; i < 3; ++i)
+        CHECK(p.sent(block, 1750 + i * 60) == (i == 2));
+    CHECK(!p.sent(block, 1930));
+    auto expiry = p.deadline();
+    CHECK(expiry > 2110 && expiry < 4000);
+    p.feedback(expiry + 1);
+    CHECK(!p.sent(block, expiry + 1));
+    CHECK(p.deadline() > expiry + 100);
+    for (int i = 0; i < 32; ++i) CHECK(!p.sent(block, p.deadline()));
+    // Start a new file without waiting on the previous screen request.
+    apple::UploadPacer reset;
+    for (int i = 0; i < 4; ++i) reset.sent(block, 1000 + i * 60);
+    reset.beginFile();
+    CHECK(reset.deadline() == 1240);
+    reset.feedback(1800);
+    CHECK(!reset.sent(block, 1800));
+    CHECK(reset.deadline() == 1860);
+    CHECK(!reset.sent(block, 1860));
+    CHECK(!reset.sent(block, 1920, false) && !reset.awaitingReply());
+}
+
+static void uploadChanges() {
+    // One 32 KiB block takes about 53 ms at 5 Mb/s and 263 ms at 1 Mb/s.
+    // Move the slowdown relative to the probe instead of testing one lucky phase.
+    for (int slow = 80; slow < 128; ++slow) {
+        apple::UploadPacer pacer;
+        uint64_t now = 0, wire = 0, reply = 0, recovered = 0;
+        for (int block = 0; block < slow + 128; ++block) {
+            if (reply && reply <= pacer.deadline()) {
+                now = reply;
+                pacer.feedback(now);
+                reply = 0;
+            }
+            now = std::max(now, pacer.deadline());
+            if (block == slow + 64) recovered = now;
+            wire = std::max(wire, now) + (block >= slow && block < slow + 64 ? 263 : 53);
+            if (pacer.sent(32768, now)) reply = wire + 80;
+            CHECK(wire + 80 <= now + 1000); // Key immediately behind this block.
+        }
+        CHECK(now - recovered < 64 * 75); // Back to over 3.5 Mb/s.
+    }
+}
+
 static void progressTiming() {
     FileMeter meter(100);
     CHECK(!meter.rate(100));
@@ -392,7 +523,12 @@ static void progressTiming() {
 int main(int argc, char** argv) {
     try {
         CHECK(argc == 3);
-        if (std::string_view(argv[2]) == "transfer") progressTiming();
+        if (std::string_view(argv[2]) == "transfer") {
+            progressTiming();
+            uploadTiming();
+            uploadFeedback();
+            uploadChanges();
+        }
         if (std::string_view(argv[2]) == "idle") checkLinkTiming();
         if (std::string_view(argv[2]) == "media") checkAudioTiming();
         pacing();

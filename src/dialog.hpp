@@ -12,8 +12,8 @@ struct Palette;
 // Synchronous Win32 modal. The caller owns the data and handles its specific
 // actions. The frame owns sizing, theme, keyboard defaults and dismissal.
 struct Dialog {
-    enum Kind { About, Privacy, Clipboard, Send, Receive, Legacy, Clear, Guide, Target, Diagnostics, DeviceEditor,
-                Sessions, Tasks, Manager, Conflict, Shortcuts, Compose } kind;
+    enum Kind { About, Privacy, Clipboard, Send, Receive, SaveFiles, Legacy, Clear, Guide, Target, Diagnostics, DeviceEditor,
+                Sessions, Tasks, Manager, Conflict, Shortcuts, Compose, Updates, Wake } kind;
     bool chinese;
     std::wstring title;
     std::wstring footer{};
@@ -21,7 +21,8 @@ struct Dialog {
     std::function<void(HWND)> applyTheme{};
     std::function<bool(HWND, int, int)> command{};
     std::function<void(HWND)> tick{};
-    bool invalidPath{};
+    std::function<void(HWND, bool)> activate{};
+    bool invalidPath{}, cancelOnDeactivate{};
     int selectedButton{};
     int guidePage{};
 

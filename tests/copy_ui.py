@@ -12,7 +12,7 @@ from apple_desktop import setup
 from apple_records import Records
 from loopback import handshake, listener, read, rect, update
 from paste_ui import control
-from ui_smoke import (fill, find_viewer, home_click, key, menu_items, quiet_environment, send, snapshot,
+from ui_smoke import (fill, find_viewer, home_click, key, menu_items, quiet_environment, restore_sharing, send, snapshot,
                       transfer_dialog, user, value_of, wait_for, wait_for_desktop)
 
 
@@ -195,6 +195,7 @@ def exercise(proc, server, root):
         wait_for(lambda: not caches())
         assert not published()
         key(window, 0x79)
+        restore_sharing(window)
         # Complete the whole fallback, including the Mac's extra header bytes.
         finder(b"/Users/test/Downloads/" + name)
         tx = request(name, 3, bytes(263))
@@ -228,6 +229,7 @@ def exercise(proc, server, root):
         wait_for(lambda: not caches())
         assert not published()
         key(window, 0x79)
+        restore_sharing(window)
         tx = project()
         conn.send_record(message(102, tx, field(b"de")) + message(104, tx))
         tx = request(name, 0)

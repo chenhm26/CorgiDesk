@@ -1,6 +1,6 @@
 # Connect to your Mac from Windows
 
-[简体中文](MAC_SETUP.md) · [Home](README.en.md) · [Verify downloads](SIGNING.md)
+[简体中文](MAC_SETUP.md) · [Home](README.md) · [Verify downloads](SIGNING.md)
 
 Use a Mac you have permission to control. Keep it awake and put both computers on the same trusted local network. Screen Sharing is built into macOS. You can follow these illustrations offline by clicking **Setup guide** in CorgiDesk.
 
@@ -41,9 +41,9 @@ Extract the portable ZIP and open **CorgiDesk.exe**. Check the destination befor
 | Username | Enter the short name from step 3. |
 | Password | Enter the login password for that Mac account on your PC. CorgiDesk never saves it. |
 
-<img src="docs/setup-en-4.png" width="646" alt="Enter the three fields, choose Balanced, leave High Performance off and click Connect to Mac">
+<img src="docs/setup-en-4.png" width="646" alt="Enter the three fields, choose Standard and Balanced and click Connect to Mac">
 
-Choose **Balanced**, leave High Performance off and click **Connect to Mac**. Look for the full desktop and the encryption indicator in the toolbar. Anyone at the Mac may be able to see your actions.
+Choose **Standard** and **Balanced**, then click **Connect to Mac**. Look for the full desktop and the encryption indicator in the toolbar. Anyone at the Mac may be able to see your actions.
 
 ## Quick checks
 
@@ -51,7 +51,7 @@ Choose **Balanced**, leave High Performance off and click **Connect to Mac**. Lo
 | --- | --- |
 | Connection timed out | Check the Mac is awake, sharing is on and its IP address is current. Guest Wi-Fi may isolate devices. |
 | Sign-in failed | Check the allowed account, run `whoami` as that user on the Mac and check Caps Lock. |
-| The desktop has missing areas | Standard mode attempts to fill the gaps automatically. If needed, choose **Mac → Refresh**. |
-| Copying text | In **Clipboard**, enable **Share the Mac clipboard** and click **Apply**. F6 gets Mac text and F7 sends Windows text. Sharing pauses in View only and resets on disconnect. |
+| The desktop has missing areas | Standard mode attempts to fill the gaps automatically. If needed, choose **Session settings → Refresh screen**. |
+| Copying text | Click **Sharing off**, enable **Share clipboard and files for this session** and click **Apply**. F6 gets Mac text and F7 sends Windows text. View only and disconnecting both turn sharing off. |
 
-Click **Disconnect** when finished. To prevent new connections, turn off Screen Sharing on the Mac. [Shortcuts and file transfers](README.en.md)
+Click **Disconnect** when finished. To prevent new connections, turn off Screen Sharing on the Mac. [Shortcuts and file transfers](USER_GUIDE.en.md)

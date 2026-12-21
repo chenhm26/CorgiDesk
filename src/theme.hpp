@@ -12,6 +12,9 @@ struct Palette {
     Color accent, primary, primaryHot, wash, selected;
     Color secure, warning, warningFill, danger, dangerFill, dangerBorder;
     Color letterbox;
+    Color primaryInk{0xFFFFFF};
+    bool highContrast{};
+    bool operator==(const Palette&) const = default;
 };
 
 constexpr Palette lightTheme{
@@ -34,7 +37,20 @@ constexpr Palette darkTheme{
     .danger = 0xFFADB2, .dangerFill = 0x402936, .dangerBorder = 0x824654,
     .letterbox = 0x0D1422
 };
-constexpr Color white = 0xFFFFFF;
+constexpr Palette contrastPalette(Color page, Color ink, Color highlight, Color selectedText, Color disabled) {
+    return {
+        .dark = page < ink,
+        .surface = page, .panel = page, .raised = page, .hover = page, .pressed = page,
+        .ink = ink, .muted = ink, .disabled = disabled, .separator = ink, .border = ink, .track = ink,
+        .accent = ink, .primary = highlight, .primaryHot = highlight, .wash = page, .selected = page,
+        .secure = ink, .warning = ink, .warningFill = page, .danger = ink, .dangerFill = page, .dangerBorder = ink,
+        .letterbox = page, .primaryInk = selectedText, .highContrast = true
+    };
+}
+
+Palette windowsPalette(bool dark);
+Palette windowPalette(bool dark);
+UINT windowDpi(HWND window);
 
 constexpr COLORREF nativeColor(Color color) {
     return RGB(color >> 16, color >> 8, color);

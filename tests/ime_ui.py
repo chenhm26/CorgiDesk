@@ -9,7 +9,7 @@ import time
 from apple_desktop import pushing
 from apple_peer import FRAME
 from loopback import listener, read, secure_desktop
-from ui_smoke import (WM_KEYDOWN, WM_KEYUP, fill, find_viewer, key, menu_items, owned_dialog, quiet_environment,
+from ui_smoke import (WM_KEYDOWN, WM_KEYUP, side_row, check_disabled, fill, find_viewer, key, menu_items, owned_dialog, quiet_environment,
                       screen_point, send, user, wait_for, wait_for_desktop)
 from ui_viewer import launch_viewer
 
@@ -54,7 +54,7 @@ def exercise(proc, server):
         time.sleep(0.15)
         compose()
         commit("默认不用")
-        label = menu_items(window, "mac", select=8)
+        label = menu_items(window, "ime", select=8)
         assert label in ("Windows 输入法", "Windows IME"), label
         compose()
         for choice in (0x20, 0x31, 0x0d):
@@ -64,6 +64,7 @@ def exercise(proc, server):
         # starts typing. Showing the IME can repeat both notifications.
         parked = (16 << 16) | 86
         send(window, 0x200, 0, parked)
+        send(window, 0x2a3, 0, 0)  # WM_MOUSELEAVE can precede a same-position hit test.
         compose()
         send(window, 0x84, 0, screen_point(window, 86, 16))
         send(window, 0x200, 0, parked)
@@ -87,7 +88,7 @@ def exercise(proc, server):
         compose()
         key(window, 0x79)  # View only cancels pending input
         commit("禁止")
-        assert 9 not in menu_items(window, "mac"), "View only must not offer remote shortcuts"
+        check_disabled(window, "ime")
         key(window, 0x79)
         assert read(peer, 8) == bytes.fromhex("0a0000000a000001")
         compose()
@@ -114,7 +115,7 @@ def exercise(proc, server):
         for code in [ord(char) for char in sample] + [0xff51]:
             symbol = code if code <= 255 or code == 0xff51 else 0x01000000 | code
             expect_key(symbol)
-        menu_items(window, "mac", select=80)
+        side_row(window, "shortcuts")
         dialog = owned_dialog(window, 1010)
         send(user.GetDlgItem(dialog, 1051), 0xf5, 0, 0)
         box = user.GetDlgItem(dialog, 1012)
@@ -131,9 +132,9 @@ def exercise(proc, server):
         commit("禁止")
         key(window, 0x71)
         assert read(peer, 4) == bytes.fromhex("0a000001")
-        assert 8 in menu_items(window, "mac", checked=True)
-        assert menu_items(window, "mac", select=8) == label
-        assert 8 not in menu_items(window, "mac", checked=True)
+        assert 8 in menu_items(window, "ime", checked=True)
+        assert menu_items(window, "ime", select=9) in ("Mac 输入法", "Mac input method")
+        assert 8 not in menu_items(window, "ime", checked=True)
         processed_key(ord("A"))
         processed_key(ord("7"))
         expect_key(ord("a"))

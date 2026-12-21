@@ -99,6 +99,8 @@ void formatNotice(HWND dialog, const Palette& ui, bool chinese, std::wstring_vie
         auto end = remaining.find(L"\r\n");
         auto line = remaining.substr(0, end);
         bool heading = line == L"开源许可" || line == L"源码与反馈" ||
+                       line == L"设备资料" || line == L"版本更新" ||
+                       line == L"Device profiles" || line == L"Software updates" ||
                        line == L"Open source licenses" || line == L"Source and feedback" ||
                        line == L"本机保存" || line == L"查看与删除" || line == L"连接与共享" ||
                        line == L"Local history" || line == L"Review and deletion" || line == L"Connections and sharing";
@@ -137,29 +139,46 @@ void formatNotice(HWND dialog, const Palette& ui, bool chinese, std::wstring_vie
 void Window::showNotice(bool about) {
     auto text = about ? aboutText(chinese) : readNotice(chinese ? 30 : 31);
     auto alternate = about ? licenseText() : std::wstring{};
-    bool showingLicenses = false;
+    int page = 0;
+    bool updates = false;
     Dialog notice{about ? Dialog::About : Dialog::Privacy, chinese,
                   about ? tr(L"关于 CorgiDesk", L"About CorgiDesk") : tr(L"隐私说明", L"Privacy notice"),
                   L"CorgiDesk"};
     if (about) {
         notice.footer += L"  ·  v" CORGIDESK_VERSION L"  ·  Windows x64";
+        notice.footer += std::wstring_view(CORGIDESK_VERSION).find(L"-beta.") != std::wstring_view::npos
+            ? tr(L"  ·  预览版", L"  ·  Preview") : tr(L"  ·  稳定版", L"  ·  Stable");
     } else {
         auto title = text.substr(0, text.find(L'\r'));
         auto separator = title.find(chinese ? L"　" : L" · ");
         if (separator != title.npos) notice.footer += L"  ·  " + title.substr(separator + (chinese ? 1 : 3));
     }
     notice.initialize = [&](HWND dialog) {
-        SendDlgItemMessageW(dialog, 301, EM_EXLIMITTEXT, 0, 65536);
+        SendDlgItemMessageW(dialog, 301, EM_EXLIMITTEXT, 0, 524288);
         SetDlgItemTextW(dialog, 301, text.c_str());
         SetDlgItemTextW(dialog, IDOK, tr(L"关闭", L"Close"));
-        if (about) SetDlgItemTextW(dialog, 302, tr(L"许可全文", L"Licenses"));
+        if (about) {
+            SetDlgItemTextW(dialog, 302, tr(L"许可全文", L"Licenses"));
+            SetDlgItemTextW(dialog, 303, tr(L"检查更新", L"Check for updates"));
+            SetDlgItemTextW(dialog, 304, tr(L"更新记录", L"Changelog"));
+            SetDlgItemTextW(dialog, 305, tr(L"下载验证", L"Verification"));
+        }
     };
     notice.applyTheme = [&](HWND dialog) { formatNotice(dialog, ui, chinese, text); };
     notice.command = [&](HWND dialog, int id, int event) {
-        if (!about || id != 302 || event != BN_CLICKED) return false;
-        showingLicenses = !showingLicenses;
-        text.swap(alternate);
-        SetDlgItemTextW(dialog, 302, showingLicenses ? tr(L"返回简介", L"Back") : tr(L"许可全文", L"Licenses"));
+        if (!about || id < 302 || id > 305 || event != BN_CLICKED) return false;
+        if (id == 303) {
+            updates = true;
+            EndDialog(dialog, IDOK);
+            return true;
+        }
+        page = page == id ? 0 : id;
+        text = page == 302 ? alternate : page == 304 ? update::releaseText(readNotice(37)) :
+               page == 305 ? update::releaseText(readNotice(38)) : aboutText(chinese);
+        const auto back = tr(L"返回简介", L"Back");
+        SetDlgItemTextW(dialog, 302, page == 302 ? back : tr(L"许可全文", L"Licenses"));
+        SetDlgItemTextW(dialog, 304, page == 304 ? back : tr(L"更新记录", L"Changelog"));
+        SetDlgItemTextW(dialog, 305, page == 305 ? back : tr(L"下载验证", L"Verification"));
         SetDlgItemTextW(dialog, 301, text.c_str());
         formatNotice(dialog, ui, chinese, text);
         SendDlgItemMessageW(dialog, 301, WM_VSCROLL, SB_TOP, 0);
@@ -167,10 +186,11 @@ void Window::showNotice(bool about) {
     };
     auto library = LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!library || text.empty() || (about && alternate.empty()) || notice.show(hwnd) == -1)
-        error = about ? tr(L"无法打开关于窗口，请查阅 README.md。", L"Cannot open About. See README.en.md.")
+        error = about ? tr(L"无法打开关于窗口，请查阅 README.zh-CN.md。", L"Cannot open About. See README.md.")
                       : tr(L"无法打开隐私说明，请查阅发行包中的 PRIVACY.md。",
                            L"Cannot open the privacy notice. See PRIVACY.en.md in the package.");
     if (library) FreeLibrary(library);
+    if (updates) showUpdates();
 }
 
 } // namespace fit

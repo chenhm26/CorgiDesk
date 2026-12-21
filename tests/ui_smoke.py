@@ -19,6 +19,8 @@ user = c.WinDLL("user32", use_last_error=True)
 gdi = c.WinDLL("gdi32")
 user.SetProcessDPIAware()
 user.GetDlgItem.restype = w.HWND
+user.GetSubMenu.restype = w.HMENU
+user.GetSubMenu.argtypes = (w.HMENU, c.c_int)
 user.GetWindow.restype = w.HWND
 user.GetClassLongPtrW.argtypes = (w.HWND, c.c_int)
 user.GetClassLongPtrW.restype = w.HICON
@@ -64,14 +66,15 @@ def mouse(hwnd, x, y):
 
 
 HOME = {
+    "device_more": (765, 216), "device_context": (139, 216),
     "tab_list": (636, 22),
-    "guide": (304, 36),
-    "about": (476, 36), "motion": (520, 36), "chime": (564, 36), "privacy": (620, 36),
-    "language": (664, 36), "theme": (708, 36), "recent": (350, 109),
+    "guide": (431, 36), "devices": (322, 36), "add": (244, 36),
+    "settings": (531, 36), "help": (607, 36), "language": (691, 36), "keyboard_info": (790, 429),
+    "recent": (350, 109),
     "address": (55, 189), "reveal": (362, 345),
     "save_address": (40, 399), "save_username": (232, 399),
-    "bandwidth": (637, 172), "performance": (790, 307), "clipboard": (780, 391),
-    "read_only": (790, 433),
+    "bandwidth": (637, 231), "performance": (698, 154), "standard": (513, 154),
+    "clipboard": (476, 391), "read_only": (476, 350), "mac_keys": (476, 430), "shared_keys": (709, 391),
     "connect": (704, 514), "clear": (770, 109),
     "first": (545, 161), "second": (545, 211),
     "remove_first": (780, 161), "remove_second": (780, 211),
@@ -82,10 +85,29 @@ def home_point(window, control):
     # The form can be smaller than the monitor's DPI scale on short displays.
     scale = size(window)[0] / 840
     x, y = HOME[control]
+    # A short work area clips the body. Ask Windows whether the Close button
+    # extends to y=58 (plain 72-high header) or ends at y=44 (tab strip).
+    caption = screen_point(window, round(820 * scale), round(58 * scale))
+    if control != "tab_list" and send(window, 0x84, 0, caption) != 20:  # WM_NCHITTEST / HTCLOSE
+        y += 44
+        if control in ("settings", "help", "language", "guide", "devices"):
+            x += 71
     return round(x * scale), round(y * scale)
 
 
+def switch_language(window):
+    current = menu_items(window, "language", checked=True)
+    assert len(current) == 1
+    chinese = c.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff == 4
+    menu_items(window, "language", select=(510 if chinese else 509) if current == {508} else 508)
+    time.sleep(0.08)
+
+
 def home_click(window, control):
+    if control == "language":
+        return switch_language(window)
+    if control == "chime":
+        return menu_items(window, "settings", select=507)
     mouse(window, *home_point(window, control))
 
 
@@ -101,9 +123,16 @@ def quiet_environment(folder):
     return dict(os.environ, LOCALAPPDATA=folder)
 
 
+def paint_controls(window):
+    # The viewer rebuilds its clickable regions in WM_PAINT. A child edit can
+    # change visibility before that paint runs, especially on a busy desktop.
+    assert user.RedrawWindow(window, None, None, 0x101)  # RDW_INVALIDATE | RDW_UPDATENOW
+
+
 def wait_for_desktop(window):
     # Both windows can be wide. The form disappears only after the first frame.
     wait_for(lambda: not user.IsWindowVisible(user.GetDlgItem(window, 101)))
+    paint_controls(window)
 
 
 def check_grouped_fields(window):
@@ -125,29 +154,93 @@ def check_grouped_fields(window):
 def footer(window, name):
     width, height = size(window)
     pixel = snapshot(window, name)
+    # Compare the status text independently of the animated icon at its left.
     return b"".join(pixel(x, y) for y in range(round(height * 0.88), height, 2)
-                    for x in range(0, width // 2, 2))
+                    for x in range(round(width * 60 / 840), width // 2, 2))
+
+
+def check_short_form(window):
+    # Simulate a short work area without changing the Windows display, DPI or font settings.
+    width, height = size(window)
+    frame = w.RECT()
+    assert user.GetWindowRect(window, c.byref(frame))
+    scale = width / 840
+    crop = round(144 * scale)
+    def resize(delta):
+        assert user.SetWindowPos(window, 0, 0, 0, frame.right - frame.left,
+                                 frame.bottom - frame.top - delta, 0x0002 | 0x0004 | 0x0010)
+        time.sleep(0.12)
+    def password_top():
+        box = w.RECT()
+        assert user.GetWindowRect(user.GetDlgItem(window, 103), c.byref(box))
+        return box.top
+    def primary(name):
+        pixel = snapshot(window, name)
+        x, y = round(614 * scale), size(window)[1] - round(40 * scale)
+        b, _, r = pixel(x, y)
+        assert b - r > 90, "The primary action must remain at the bottom"
+        return pixel(x, y)
+
+    def brand(name):
+        pixel = snapshot(window, name)
+        return b"".join(pixel(x, y) for y in range(round(10 * scale), round(70 * scale))
+                        for x in range(round(78 * scale), round(200 * scale)))
+    before = password_top()
+    heading = brand(None)
+    try:
+        resize(crop)
+        original = primary("home-short")
+        key(window, 0x22)
+        assert password_top() == before - crop
+        assert primary("home-short-end") == original
+        assert heading == brand(None), "The scrolled address edit must not paint over the title"
+        resize(round(120 * scale))
+        assert heading == brand("home-short-edge"), "Partly clipped edits must stay in the body"
+        resize(crop)
+        point = screen_point(window, round(470 * scale), round(190 * scale))
+        for _ in range(4):
+            send(window, 0x20a, 120 << 16, point)
+        assert password_top() == before
+        key(window, 0x22)
+        key(window, 0x21)
+        assert password_top() == before
+    finally:
+        resize(0)
+    assert size(window) == (width, height)
 
 
 def check_profile_keys(window):
-    home_click(window, "address")
-    for _ in range(5):  # Username, password, reveal, remember address, profile (username disabled).
-        key(window, 0x09)
+    footer_before = footer(window, "mode-standard")
     scale = size(window)[0] / 840
+    # The description and the title must both select their mode.
+    mouse(window, round(708 * scale), round(181 * scale))
+    assert footer(window, "mode-description-high") != footer_before
+    mouse(window, round(513 * scale), round(181 * scale))
+    assert footer(window, "mode-description-standard") == footer_before
+    home_click(window, "address")
+    for _ in range(5):  # Username, password, reveal, remember address, mode.
+        key(window, 0x09)
 
     def selected(name):
         time.sleep(0.1)
         pixel = snapshot(window, name)
-        # The selected profile has a blue tint. Sample inside each tile away from the icon.
+        # Sample the selected segment away from its text.
         def tint(i):
-            b, _, r = pixel(round((478 + 117 * i) * scale), round(155 * scale))
+            b, _, r = pixel(round((478 + 117 * i) * scale), round(229 * scale))
             return b - r
         assert max(map(tint, range(3))) > 10
         return max(range(3), key=tint)
 
+    key(window, 0x27)  # Standard → High performance
+    assert footer(window, "mode-high") != footer_before
+    key(window, 0x25)
+    key(window, 0x09)  # Both modes form one tab stop, presets another.
     assert selected("profile") == 0
     key(window, 0x27)
     assert selected("profile-right") == 1
+    key(window, 0x27)
+    assert selected("profile-lan") == 2
+    key(window, 0x25)
     key(window, 0x25)
     assert selected("profile-left") == 0
 
@@ -187,7 +280,7 @@ def snapshot(hwnd, name, frame=False):
         header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, n, 0, 0, 0, 0)
         pixels = c.create_string_buffer(n)
         assert gdi.GetDIBits(mem, bitmap, 0, height, pixels, header, 0)
-        if len(sys.argv) > 2:
+        if name is not None and len(sys.argv) > 2:
             folder = Path(sys.argv[2])
             folder.mkdir(exist_ok=True)
             (folder / (name + ".bmp")).write_bytes(
@@ -218,17 +311,24 @@ BAR_HEIGHT = 54
 def toolbar_point(window, control):
     width, _ = size(window)
     scale = user.GetDpiForWindow(window) / 96
-    # Distance from the right edge in the icon, text and full toolbar layouts.
-    offsets = {
-        "disconnect": (129, 178, 200), "theme": (169, 252, 280),
-        "full": (205, 296, 346), "read_only": (241, 340, 435),
-        "clipboard": (277, 385, 527), "transfer": (313, 452, 621),
-        "mac": (354, 534, 709), "original": (402, 606, 789),
-        "fit": (441, 658, 844), "bigger": (480, 707, 895),
-        "smaller": (508 if width / scale < 720 else 550, 783, 973),
-    }
-    layout = 0 if width / scale < 940 else 1 if width / scale < 1180 else 2
-    return width - round(offsets[control][layout] * scale), round(BAR_HEIGHT / 2 * scale)
+    compact = width / scale < 940
+    two_rows = compact or control.startswith("tabbed_")
+    control = control.removeprefix("tabbed_")
+    top = 44 if two_rows else 0
+    caption = 44 if width / scale >= 1180 else 40
+    edge = (10 if compact else 14) if two_rows else caption * 3 + 12
+    offsets = dict(disconnect=68, leave=16, sidebar=178 if compact else 202,
+                   full=278 if compact else 332, transfer=368 if compact else 447)
+    if control in offsets:
+        return width - round((edge + offsets[control]) * scale), round((top + BAR_HEIGHT / 2) * scale)
+    if control == "devices":
+        return round(24 * scale), round(22 * scale)
+    if control == "add":
+        return round((296 if two_rows else 62) * scale), round(24 * scale)
+    if control in ("details", "clipboard"):
+        x = (56 if control == "details" else 160) if two_rows else (110 if control == "details" else 225)
+        return round(x * scale), round((top + (27 if two_rows else 38)) * scale)
+    raise KeyError(control)
 
 
 def screen_point(window, x, y):
@@ -248,16 +348,18 @@ def check_frame(window, home=False):
     button = 44 if home or width / scale >= 1180 else 40 if width / scale >= 940 else 34
     def hit(x):
         return send(window, 0x84, 0, screen_point(window, x, y))  # WM_NCHITTEST
-    assert hit(round(80 * scale)) == 2, "The host or application title must be draggable"
+    title = screen_point(window, round(120 * scale), round(16 * scale))
+    assert send(window, 0x84, 0, title) == 2, "The host or application title must be draggable"
     assert hit(width - round(button * 0.5 * scale)) == 20  # HTCLOSE
     assert hit(width - round(button * (1.5 if home else 2.5) * scale)) == 8  # HTMINBUTTON
     if home:
-        for control in ("about", "motion", "chime", "privacy", "language", "theme"):
+        for control in ("devices", "guide", "settings", "help", "language"):
             assert hit(home_point(window, control)[0]) == 1, control
         return
     assert hit(width - round(button * 1.5 * scale)) == 9, "Expose the native maximize/snap target"
-    for control in ("disconnect", "theme", "full", "read_only", "clipboard", "mac", "transfer", "fit"):
-        assert hit(toolbar_point(window, control)[0]) == 1, control
+    for control in ("disconnect", "leave", "full", "clipboard", "sidebar", "transfer", "details", "devices", "add"):
+        point = screen_point(window, *toolbar_point(window, control))
+        assert send(window, 0x84, 0, point) == 1, control
     if not user.IsZoomed(window):
         assert send(window, 0x84, 0, screen_point(window, width // 2, 1)) == 12  # HTTOP
 
@@ -265,7 +367,7 @@ def check_frame(window, home=False):
 def check_window_actions(window):
     scale = user.GetDpiForWindow(window) / 96
     width, height = size(window)
-    target = screen_point(window, round(84 * scale), round(25 * scale))
+    target = screen_point(window, round(120 * scale), round(16 * scale))
     send(window, 0xa3, 2, target)  # WM_NCLBUTTONDBLCLK on HTCAPTION
     wait_for(lambda: user.IsZoomed(window))
     time.sleep(0.2)
@@ -290,9 +392,40 @@ def check_window_actions(window):
     time.sleep(0.15)
 
 
+# The order is from the rendered menu. Start at the closer or at Help so that an
+# optional display selector never changes the position of the input or app commands.
+SIDE_ROWS = {"view": 1, "sharing": 2, "zoom": 3, "quality": 4, "audio": 4, "resolution": 5, "displays": 6,
+             "ime": -6, "shortcuts": -5, "text": -4, "remote": -3, "app": -2, "session_help": -1}
+
+
+def side_row(window, name, *, invoke=True):
+    tabbed = name.startswith("tabbed_")
+    row = SIDE_ROWS[name.removeprefix("tabbed_")]
+    mouse(window, *toolbar_point(window, "tabbed_sidebar" if tabbed else "sidebar"))
+    key(window, 0x24 if row >= 0 else 0x23)  # Home / End
+    for _ in range(row if row >= 0 else -row - 1):
+        key(window, 0x28 if row >= 0 else 0x26)
+    paint_controls(window)
+    if invoke:
+        assert user.PostMessageW(window, WM_KEYDOWN, 0x0d, 1)
+        assert user.PostMessageW(window, WM_KEYUP, 0x0d, 1)
+
+
+def check_disabled(window, name):
+    side_row(window, name)
+    time.sleep(0.10)
+    wait_for_keyboard(window)
+    assert user.IsWindowEnabled(window)
+    key(window, 0x1b)
+
+
 def post_button(window, control):
-    context = control in ("motion", "theme")
-    x, y = home_point(window, control) if context or control == "tab_list" else toolbar_point(window, control)
+    if control == "device_key":
+        user.PostMessageW(window, 0x100, 0x5d, 1)  # VK_APPS
+        return
+    context = control == "device_context"
+    x, y = home_point(window, control) if context or control in (
+        "tab_list", "device_more", "settings", "help", "language") else toolbar_point(window, control)
     point = (y << 16) | x
     user.PostMessageW(window, 0x204 if context else WM_LBUTTONDOWN, 2 if context else 1, point)
     user.PostMessageW(window, 0x205 if context else WM_LBUTTONUP, 0, point)
@@ -304,15 +437,30 @@ class GuiThreadInfo(c.Structure):
                 ("caret_rect", w.RECT)]
 
 
-def menu_items(window, control, checked=False, restore_system=False, select=None, dark=None):
+def wait_for_keyboard(window):
+    # A popup can be destroyed before the viewer gets keyboard focus back.
+    thread = user.GetWindowThreadProcessId(window, None)
+
+    def ready():
+        info = GuiThreadInfo(cbSize=c.sizeof(GuiThreadInfo))
+        assert user.GetGUIThreadInfo(thread, c.byref(info))
+        return info.focus == window and not info.menu_owner and user.IsWindowEnabled(window)
+
+    wait_for(ready)
+
+
+def menu_items(window, control, checked=False, select=None, dark=None, branch=None, layout=False, already_open=False):
+    if control == "transfer" and branch is None:
+        branch = {63: 2, 67: 2, 65: 2, 68: 2, 66: 3, 62: 3, 61: 4, 60: 4}.get(select)
     # Only interact with the popup belonging to this test viewer.
     thread = user.GetWindowThreadProcessId(window, None)
 
-    def popup():
+    def popup(expected=None):
         # A visible menu window alone doesn't tell us which thread is accepting menu input.
         info = GuiThreadInfo(cbSize=c.sizeof(GuiThreadInfo))
         assert user.GetGUIThreadInfo(thread, c.byref(info))
-        if info.menu_owner != window or not info.flags & 0x10:  # GUI_POPUPMENUMODE
+        mode = 0x08 if control == "system" else 0x10  # GUI_SYSTEMMENUMODE / GUI_POPUPMENUMODE
+        if info.menu_owner != window or not info.flags & mode:
             return None
         handle = None
         while True:
@@ -320,12 +468,25 @@ def menu_items(window, control, checked=False, restore_system=False, select=None
             if not handle:
                 return None
             if user.GetWindowThreadProcessId(handle, None) == thread and user.IsWindowVisible(handle):
-                return handle
+                if expected is None or send(handle, 0x01e1, 0, 0) == expected:
+                    return handle
 
-    post_button(window, control)
-    menu_window = wait_for(popup)
+    side = control.removeprefix('tabbed_') in SIDE_ROWS
+    if not already_open:
+        if side:
+            side_row(window, control)
+        else:
+            post_button(window, control)
+    root = menu_window = wait_for(popup)
     try:
-        menu = send(menu_window, 0x01e1, 0, 0)  # MN_GETHMENU
+        menu = send(root, 0x01e1, 0, 0)  # MN_GETHMENU
+        if branch is not None:
+            child = user.GetSubMenu(menu, branch)
+            assert child, f"Missing submenu {branch} in {control}"
+            send(root, 0x01ed, branch, 0)
+            assert user.PostMessageW(root, 0x01ef, branch, 0)
+            menu_window = wait_for(lambda: popup(child))
+            menu = child
         count = user.GetMenuItemCount(menu)
         assert count > 0
         label = c.create_unicode_buffer(256)
@@ -337,9 +498,21 @@ def menu_items(window, control, checked=False, restore_system=False, select=None
                 pixel = snapshot(menu_window, f"menu-{control}-{'dark' if dark else 'light'}", frame=True)
                 width, height = size(menu_window)
                 assert (pixel(width - 10, height // 2)[2] < 100) == dark, "Popup must match the app theme"
-        if restore_system:
-            assert control in ("theme", "motion") and user.GetMenuItemID(menu, 0) == 1
-            select = 1
+                if control in ("settings", "language"):
+                    # The current choice must be visible at the trailing edge even without hover.
+                    frame, row = w.RECT(), w.RECT()
+                    assert user.GetWindowRect(menu_window, c.byref(frame))
+                    index = next(i for i in range(count) if user.GetMenuState(menu, i, 0x400) & 8)
+                    assert user.GetMenuItemRect(None, menu, index, c.byref(row))
+                    unit = size(window)[0] / 840
+                    right = row.right - frame.left
+                    mid = (row.bottom + row.top) // 2 - frame.top
+                    mark = [pixel(right - round(i * unit), mid + round(j * unit))
+                            for i in range(12, 35) for j in range(-7, 8)]
+                    assert max(b - r for b, _, r in mark) > 70, "Missing selected option checkmark"
+        if layout:
+            return [(None if user.GetSubMenu(menu, i) else user.GetMenuItemID(menu, i),
+                     not (user.GetMenuState(menu, i, 0x400) & 3)) for i in range(count)]
         if select is not None:
             ids = [user.GetMenuItemID(menu, i) for i in range(count)]
             assert select in ids, (select, ids)
@@ -352,14 +525,18 @@ def menu_items(window, control, checked=False, restore_system=False, select=None
             flags = user.GetMenuState(menu, index, 0x400)
             assert flags != -1 and flags & 0x80 and not flags & 3, (select, flags)
             assert user.PostMessageW(menu_window, 0x01ef, index, 0)  # MN_BUTTONUP
-            wait_for(lambda: not user.IsWindow(menu_window))
+            wait_for(lambda: not user.IsWindow(root))
             return label.value
         return {user.GetMenuItemID(menu, i) for i in range(count)
-                if not checked or user.GetMenuState(menu, i, 0x400) & 8}
+                if (not checked or user.GetMenuState(menu, i, 0x400) & 8)
+                and (control != "transfer" or not user.GetMenuState(menu, i, 0x400) & 3)}
     finally:
-        if user.IsWindow(menu_window):
+        if user.IsWindow(root):
             user.PostMessageW(window, 0x1f, 0, 0)  # WM_CANCELMODE
-            wait_for(lambda: not user.IsWindow(menu_window))
+            wait_for(lambda: not user.IsWindow(root))
+        if side and select not in (82, 84, 87, 511, 512, 513):
+            wait_for_keyboard(window)
+            key(window, 0x1b)
 
 
 def owned_dialog(window, item):
@@ -408,6 +585,19 @@ def check_dialog(window, dialog, action=1, cancel=2):
     assert hit((title_button.left + title_button.right) // 2, y) == 1  # HTCLIENT
 
 
+def confirm_retry_exit(window):
+    for choice in (2, 1):
+        user.PostMessageW(window, 0x10, 0, 0)
+        dialog = owned_dialog(window, 402)
+        text = value_of(user.GetDlgItem(dialog, 402))
+        assert "重试" in text or "retries" in text, text
+        assert send(dialog, 0x400, 0, 0) & 0xffff == 2
+        user.PostMessageW(user.GetDlgItem(dialog, choice), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
+        if choice == 2:
+            assert user.IsWindow(window)
+
+
 def transfer_dialog(window):
     dialog = owned_dialog(window, 402)
     check_dialog(window, dialog)
@@ -424,6 +614,16 @@ def open_settings(window):
     return dialog
 
 
+def restore_sharing(window):
+    dialog = open_settings(window)
+    share = user.GetDlgItem(dialog, 211)
+    assert user.IsWindowEnabled(share) and not send(share, 0xf0, 0, 0)
+    send(share, 0xf5, 0, 0)
+    send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
+    wait_for(lambda: not user.IsWindow(dialog))
+    wait_for_keyboard(window)
+
+
 def value_of(hwnd):
     text = c.create_unicode_buffer(send(hwnd, 0x0E, 0, 0) + 1)  # WM_GETTEXTLENGTH
     send(hwnd, 0x0D, len(text), c.addressof(text))
@@ -431,63 +631,61 @@ def value_of(hwnd):
 
 
 def compact_toolbar(window, normal):
-    # The security label and clipboard action must survive the minimum viewer width.
     rect = w.RECT()
     assert user.GetWindowRect(window, c.byref(rect))
     scale = user.GetDpiForWindow(window) / 96
     flags = 0x16  # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
 
-    def status(sample, x_origin):
-        return [sample(x, y) for x in range(round(x_origin * scale), round((x_origin + 100) * scale))
-                for y in range(round(28 * scale), round(46 * scale))]
+    def secure(sample, center):
+        cx, cy = center
+        def green(rgb):
+            b, g, r = rgb
+            return g > 95 and g - r > 45 and g - b > 9
+        return sum(green(sample(cx + x, cy + y)) for x in range(-round(38 * scale), round(38 * scale))
+                   for y in range(-round(10 * scale), round(10 * scale))) > 30
 
-    def toggle(control, name):
-        x, y = toolbar_point(window, control)
-        mouse(window, x, y)
-        time.sleep(0.1)
-        return snapshot(window, name)
-
+    assert secure(normal, toolbar_point(window, "details"))
     for span, mode in ((680, "compact"), (960, "medium")):
         assert user.SetWindowPos(window, None, 0, 0, round(span * scale), round(460 * scale), flags)
         time.sleep(0.2)
         pixel = snapshot(window, "viewer-" + mode)
         check_frame(window)
-        label = status(pixel, 10 if mode == "compact" else 54)
-        def secure(rgb):
-            b, g, r = rgb
-            return g > 95 and g - r > 45 and g - b > 9
-        assert sum(map(secure, label)) > 60, "Missing security status"
-        assert any(map(secure, status(normal, 54)))
-        switched = toggle("theme", "alternate-" + mode)
+        assert secure(pixel, toolbar_point(window, "details")), "Missing security status"
+        menu_items(window, "app", select=502 if system_dark() else 503)
+        switched = snapshot(window, "alternate-" + mode)
         assert switched(8, 8) != pixel(8, 8)
-        assert sum(map(secure, status(switched, 10 if mode == "compact" else 54))) > 60
-        assert toggle("theme", "restored-" + mode)(8, 8) == pixel(8, 8)
-        host_x = round(80 * scale)
-        send(window, 0x2a0, 2, screen_point(window, host_x, round(20 * scale)))  # WM_NCMOUSEHOVER
+        assert secure(switched, toolbar_point(window, "details"))
+        menu_items(window, "app", select=501)
+        assert snapshot(window, "restored-" + mode)(8, 8) == pixel(8, 8)
+
+        host_x = round(120 * scale)
+        send(window, 0x2a0, 2, screen_point(window, host_x, round(16 * scale)))  # WM_NCMOUSEHOVER
         time.sleep(0.1)
         details = snapshot(window, "details-" + mode)
-        assert details(host_x, round(68 * scale)) != pixel(host_x, round(68 * scale))
+        bar = 98 if mode == "compact" else 54
+        y = round((bar + 15) * scale)
+        assert details(host_x, y) != pixel(host_x, y)
         send(window, 0x2a2, 0, 0)  # WM_NCMOUSELEAVE
-        x, y = toolbar_point(window, "original")
-        sample = (x, y - round(12 * scale))
-        original = toggle("original", "original-" + mode)
-        assert original(*sample) != pixel(*sample), "1:1 should select actual size"
-        smaller = toggle("smaller", "smaller-" + mode)
-        assert smaller(*sample) == pixel(*sample), "Zoom out should leave actual size"
-        bigger = toggle("bigger", "bigger-" + mode)
-        assert bigger(*sample) == original(*sample), "Zooming back to 100% should light up 1:1"
-        fit = toggle("fit", "fit-" + mode)
-        assert fit(*sample) == pixel(*sample)
-        x, y = toolbar_point(window, "read_only")
-        sample = (x, y - round(12 * scale))
-        locked = toggle("read_only", "readonly-" + mode)
-        assert locked(*sample) != pixel(*sample), "View only needs a visible state"
+
+        # Test the actual Local zoom menu, including the radio indicator after each change.
+        assert 41 in menu_items(window, "zoom", checked=True)
+        for choice, selected, name in ((42, {42}, "original"), (43, set(), "smaller"),
+                                       (44, {42}, "bigger"), (41, {41}, "fit")):
+            menu_items(window, "zoom", select=choice)
+            assert menu_items(window, "zoom", checked=True) == selected, name
+            snapshot(window, name + "-" + mode)
+
+        side_row(window, "view")
+        time.sleep(0.15)
+        key(window, 0x1b)
+        locked = snapshot(window, "readonly-" + mode)
+        assert any(locked(x, y) != pixel(x, y) for x in range(round(88 * scale), round(275 * scale))
+                   for y in range(round(6 * scale), round(26 * scale))), "View only must be visible"
         x, y = toolbar_point(window, "full")
-        point = (y << 16) | x
-        send(window, 0x2a1, 0, point)  # WM_MOUSEHOVER
+        send(window, 0x2a1, 0, (y << 16) | x)  # WM_MOUSEHOVER
         time.sleep(0.1)
         tip = snapshot(window, "tooltip-" + mode)
-        assert tip(x, round(64 * scale)) != locked(x, round(64 * scale))
+        assert tip(x, round((bar + 12) * scale)) != locked(x, round((bar + 12) * scale))
         send(window, 0x2a3, 0, 0)  # WM_MOUSELEAVE
         key(window, 0x79)
         dialog = open_settings(window)
@@ -533,23 +731,23 @@ def system_dark():
         return False
 
 
-def check_language_icon(window):
-    # Compare only the button. A translated form with the same globe fails this check.
-    x, y = home_point(window, "language")
-    radius = round(14 * size(window)[0] / 840)
-
-    def icon(name):
-        send(window, 0x2a3, 0, 0)  # WM_MOUSELEAVE
-        time.sleep(0.28)
+def check_language(window):
+    def title(name):
+        time.sleep(0.12)
         pixel = snapshot(window, name)
-        return b"".join(pixel(i, j) for i in range(x - radius, x + radius)
-                        for j in range(y - radius, y + radius))
+        scale = size(window)[0] / 840
+        return b"".join(pixel(round(x * scale), round(y * scale))
+                        for x in range(34, 175) for y in range(92, 125))
 
-    original = icon("language-first")
-    home_click(window, "language")
-    assert icon("language-other") != original, "The language button must show the target language"
-    home_click(window, "language")
-    assert icon("language-back") == original, "Switching back must restore the first target"
+    assert menu_items(window, "language", checked=True, dark=system_dark()) == {508}, "Start with the Windows language"
+    assert menu_items(window, "language") - {0} == {508, 509, 510}
+    original = title("language-first")
+    switch_language(window)
+    assert title("language-other") != original
+    assert menu_items(window, "language", checked=True) in ({509}, {510})
+    switch_language(window)
+    assert menu_items(window, "language", checked=True) == {508}
+    assert title("language-back") == original
 
 
 def check_appearance(window, prefs):
@@ -558,30 +756,19 @@ def check_appearance(window, prefs):
     name = "dark" if dark else "light"
     first = snapshot(window, "connect-" + name)
     assert (first(8, 8)[2] < 100) == dark, "Default theme should match Windows apps"
-    assert menu_items(window, "theme", checked=True, dark=dark) == {1}
-    home_click(window, "theme")
+    assert menu_items(window, "settings") - {0} == {501, 502, 503, 507, 87}
+    assert menu_items(window, "settings", checked=True, dark=dark) == {501}
+    theme = 502 if dark else 503
+    menu_items(window, "settings", select=theme)
     time.sleep(0.15)
     other = snapshot(window, "connect-" + ("light" if dark else "dark"))
     for x, y in ((6, 6), (350, 189), (460, 106), (310, 535)):
         assert (other(round(x * scale), round(y * scale))[2] < 100) != dark
-    assert menu_items(window, "theme", checked=True, dark=not dark) == {2 if dark else 3}
-    home_click(window, "theme")
-    assert menu_items(window, "motion", checked=True, dark=dark) == {1}
-    home_click(window, "motion")
-    mode = menu_items(window, "motion", checked=True)
-    assert mode in ({2}, {3})
-    home_click(window, "motion")
-    assert menu_items(window, "motion", checked=True) == {2, 3} - mode
+    assert menu_items(window, "settings", checked=True, dark=not dark) == {theme}
+    menu_items(window, "settings", select=501)
+    assert menu_items(window, "settings", checked=True) == {501}
     assert "Theme=" in prefs.read_text(encoding="ascii")
-    x, y = home_point(window, "theme")
-    time.sleep(0.2)  # Let Windows restore the pointer after the popup has closed.
-    send(window, 0x2a1, 0, (y << 16) | x)
-    tip = snapshot(window, "theme-tip")
-    assert tip(x, round(76 * scale)) != first(x, round(76 * scale))
-    send(window, 0x2a3, 0, 0)
-    for control in ("theme", "motion"):
-        menu_items(window, control, restore_system=True)
-        assert menu_items(window, control, checked=True) == {1}
+    assert "Motion=" not in prefs.read_text(encoding="ascii")
     send(window, 0x1a, 0, 0)  # WM_SETTINGCHANGE
     assert snapshot(window, "follow-system")(8, 8) == first(8, 8)
 
@@ -598,15 +785,19 @@ def exercise(proc, server, settings):
     snapshot(window, "connect-frame", frame=True)
     check_frame(window, home=True)
     check_grouped_fields(window)
-    check_language_icon(window)
+    check_language(window)
     normal = footer(window, "connect")
-    assert menu_items(window, "motion") == {1, 2, 3}
+    assert {511, 512, 513} <= menu_items(window, "help")
+    assert 87 in menu_items(window, "settings")
     prefs = Path(settings) / "CorgiDesk" / "preferences.ini"
     check_appearance(window, prefs)
+    home_click(window, "chime")
+    assert "Chimes=1" in prefs.read_text(encoding="ascii"), "An unconfigured profile must start quiet"
     home_click(window, "chime")
     assert prefs.is_file() and "Chimes=0" in prefs.read_text(encoding="ascii")
     time.sleep(0.15)
     snapshot(window, "sound-muted")
+    check_short_form(window)
     check_profile_keys(window)
     fill(field(101), "127.0.0.1:" + str(server.getsockname()[1]))
     fill(field(103), "fixture-password")
@@ -631,7 +822,7 @@ def exercise(proc, server, settings):
     home_click(window, "read_only")
     time.sleep(0.2)
     snapshot(window, "options-other")
-    home_click(window, "performance")
+    home_click(window, "standard")
     home_click(window, "read_only")
     time.sleep(0.1)
     home_click(window, "clipboard")
@@ -653,14 +844,20 @@ def exercise(proc, server, settings):
         check_window_actions(window)
         compact_toolbar(window, snapshot(window, "viewer"))
         key(window, 0x79)  # View only prevents image transfers on an encrypted desktop.
-        mouse(window, *toolbar_point(window, "transfer"))
+        locked = menu_items(window, "transfer", layout=True)
+        assert locked[:6] == [(69, False), (70, True), (None, False), (None, False),
+                              (None, False), (71, True)], locked
+        assert (0, False) in locked[6:], "Explain disabled transfers"
+        menu_items(window, "transfer", select=70)
+        wait_for_keyboard(window)
         time.sleep(0.12)
-        restricted = snapshot(window, "transfer-restricted")
+        restricted = snapshot(window, "empty-tasks")
         w, h = size(window)
         dpi = user.GetDpiForWindow(window) / 96
         y = h - round(60 * dpi)
         assert restricted(w // 2, y) != restricted(w // 2 + round(220 * dpi), y), "Keep notices compact"
         key(window, 0x79)
+        restore_sharing(window)
         clipboard_settings(window)
         clipboard_request(window, peer)
         key(window, 0x7A)  # F11
@@ -714,7 +911,7 @@ def exercise(proc, server, settings):
     wait_for(lambda: user.IsWindowVisible(field(101)))
     assert value_of(window) == "CorgiDesk"
     check_frame(window, home=True)
-    _, y = home_point(window, "language")
+    _, y = home_point(window, "help")
     x = size(window)[0] - round(22 * size(window)[0] / 840)
     send(window, 0xa1, 20, screen_point(window, x, y))
     send(window, WM_LBUTTONUP, 0, (y << 16) | x)

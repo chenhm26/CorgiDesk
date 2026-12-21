@@ -10,6 +10,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <stop_token>
 #include <thread>
 
 namespace fit {
@@ -56,6 +57,7 @@ struct Picture {
     bool available{}, canSelect{}, canScale{}, lossless{};
 };
 
+struct SocketAddresses;
 class ClipboardFiles;
 struct UploadPlan;
 
@@ -74,6 +76,8 @@ public:
     void character(uint32_t codepoint);
     void shortcut(size_t index);
     void openAppleMenu();
+    void lockScreen();
+    std::atomic<unsigned> locksSent{};
     void release();
     void refresh();
     Picture picture();
@@ -88,7 +92,8 @@ public:
     void image(std::string png = {});
     void macFilePath();
     void downloadFile(std::string path, std::wstring destination,
-                      std::shared_ptr<ClipboardFiles> cache = {}, std::shared_ptr<FileReceipt> receipt = {});
+                      std::shared_ptr<ClipboardFiles> cache = {}, std::shared_ptr<FileReceipt> receipt = {},
+                      std::stop_source stopOnInput = std::stop_source{std::nostopstate});
     void uploadFile(std::wstring source, std::string directory = "~/Downloads",
                     std::shared_ptr<const UploadPlan> plan = {}, std::shared_ptr<FileReceipt> receipt = {});
     FileProgress fileProgress();
@@ -98,6 +103,8 @@ public:
     ConnectionProgress connectionProgress();
     void framePublished();
 
+    // Published by the first frame. Neither address changes during a session.
+    const SocketAddresses* addresses() const { return updates ? connected.get() : nullptr; }
     bool done() const { return finished.load(); }
     Failure failure() const { return done() ? reason : Failure::None; }
     std::string detail() const { return done() ? message : ""; }
@@ -114,7 +121,7 @@ public:
 
 private:
     class Connection;
-    enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character, Shortcut,
+    enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character, Shortcut, LockScreen,
                         Release, Refresh, ClipOff, Pull, Copy, Push,
                         Scroll, Mode, Suspend, SelectScreen, Limit, Quality, Bandwidth, Image, Path, Upload, Download };
     struct Command {
@@ -131,6 +138,7 @@ private:
         std::shared_ptr<ClipboardFiles> cache{};
         std::shared_ptr<const UploadPlan> plan{};
         std::shared_ptr<FileReceipt> receipt{};
+        std::stop_source stopOnInput{std::nostopstate};
     };
     void enqueue(Command command);
     void enter(Phase phase);
@@ -148,6 +156,7 @@ private:
     std::optional<ClipResult> clipboard;
     FileProgress progress;
     ConnectionProgress timing;
+    std::unique_ptr<SocketAddresses> connected;
     void* wake{};
     std::atomic<bool> stopping{}, finished{};
     Failure reason = Failure::None;

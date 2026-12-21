@@ -17,11 +17,11 @@ int Window::captionWidth() const {
 int Window::frameHit(POINT p) const {
     if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) return HTNOWHERE;
     if (p.y >= px(strip() + (viewing ? barHeight : headerHeight))) return HTCLIENT;
-    if (viewing && !IsZoomed(hwnd) && p.y < px(5)) {
+    if (viewing && !fullscreen && !IsZoomed(hwnd) && p.y < px(5)) {
         if (p.x < px(8)) return HTTOPLEFT;
         return p.x >= width - px(8) ? HTTOPRIGHT : HTTOP;
     }
-    if (!tabbed || p.y < px(strip())) {
+    if (!strip() || p.y < px(strip())) {
         const int span = captionWidth();
         if (p.x >= width - px(span)) return HTCLOSE;
         if (viewing && p.x >= width - px(span * 2)) return HTMAXBUTTON;
@@ -33,7 +33,7 @@ int Window::frameHit(POINT p) const {
 
 void Window::drawCaption() {
     const float span = float(captionWidth());
-    const float h = tabbed ? strip() : viewing ? barHeight : headerHeight;
+    const float h = strip() ? strip() : viewing ? barHeight : headerHeight;
     float right = width / scale;
     auto draw = [&](Id id, int part, wchar_t symbol) {
         right -= span;
@@ -41,7 +41,10 @@ void Window::drawCaption() {
         bool hot = captionHot == part && (!captionDown || captionDown == part);
         if (hot) {
             Color bg = ui.hover;
-            if (part == HTCLOSE) {
+            if (ui.highContrast) {
+                bg = ui.primary;
+                ink = ui.primaryInk;
+            } else if (part == HTCLOSE) {
                 bg = captionDown ? 0xAA1F32 : 0xCC2E41;
                 ink = 0xFFFFFF;
             }
@@ -53,7 +56,7 @@ void Window::drawCaption() {
     draw(CloseIcon, HTCLOSE, L'\uE8BB');
     if (viewing) draw(MaximizeIcon, HTMAXBUTTON, IsZoomed(hwnd) ? L'\uE923' : L'\uE922');
     draw(MinimizeIcon, HTMINBUTTON, L'\uE921');
-    if (tabbed) canvas.line(right - 8, 12, right - 8, 32, ui.separator);
+    if (strip()) canvas.line(right - 8, 12, right - 8, 32, ui.separator);
     else if (!viewing) canvas.line(right - 10, 25, right - 10, 47, ui.separator);
 }
 
@@ -93,7 +96,7 @@ std::optional<LRESULT> Window::frameMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCMOUSEHOVER: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd, &p);
-        if (viewing && !captionDown && p.y >= px(strip()) && p.x < titleEnd * scale && frameHit(p) == HTCAPTION) {
+        if (viewing && !captionDown && p.y < px(strip() ? strip() : barHeight) && p.x < titleEnd * scale && frameHit(p) == HTCAPTION) {
             hoverCaption(HTCAPTION);
             showDetails = true;
             redraw();
@@ -110,7 +113,6 @@ std::optional<LRESULT> Window::frameMessage(UINT msg, WPARAM wp, LPARAM lp) {
             captionDown = int(wp);
             hoverCaption(captionDown);
             SetCapture(hwnd);
-            redraw();
             redraw();
             return 0;
         }

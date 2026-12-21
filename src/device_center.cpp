@@ -55,12 +55,22 @@ bool Window::clearHistory() {
     return !historyError;
 }
 
+void Window::removeRecent(std::wstring target) {
+    historyError = !history.forget(target);
+    if (!historyError) {
+        refreshSavedData(target);
+        if (History::same(History::normalize(getText(address)), target)) SetWindowTextW(address, L"");
+    }
+    filterDevices();
+}
+
 void Window::forgetDevice(const Device& item) {
     auto target = item.address;
     if (!confirmDelete(tr(L"忘记此 Mac", L"Forget this Mac"),
         tr(L"移除此设备、收藏和关联历史，已连接的桌面仍可使用。\r\n",
            L"Remove this device, favorite and history. Open sessions stay connected.\r\n") + fullAddress(target),
         tr(L"忘记", L"Forget"))) return;
+    workspace.wakeAddresses.forget(target);
     bool removedDevice = devices.forget(target);
     bool removedHistory = history.forget(target);
     if (!removedDevice || !removedHistory)
@@ -70,17 +80,34 @@ void Window::forgetDevice(const Device& item) {
     filterDevices();
 }
 
-void Window::showDevices(Id page) {
+void Window::cancelLookup() {
     lookup.reset();
+    checking.clear();
+}
+
+void Window::leaveDevices() {
+    if (devicePage && devicePage != Nearby) {
+        workspace.lastDevicePage = devicePage;
+        workspace.lastOffset = rowOffset;
+        workspace.lastSearch = getText(search);
+    }
+    cancelLookup();
     nearby.clear();
     KillTimer(hwnd, lookupTimer);
+}
+
+void Window::showDevices(Id page, bool restore) {
+    leaveDevices();
+    if (restore && workspace.lastDevicePage) page = Id(workspace.lastDevicePage);
     historyOpen = false;
     devicePage = page;
+    homeScroll = 0;
     focus = hover = pressed = Empty;
     rowOffset = 0;
     buttons.clear();
     error.clear();
-    SetWindowTextW(search, L"");
+    SetWindowTextW(search, restore ? workspace.lastSearch.c_str() : L"");
+    if (restore) rowOffset = workspace.lastOffset;
     showPassword(false);
     layoutFields();
     if (page) {
@@ -91,7 +118,7 @@ void Window::showDevices(Id page) {
         filterDevices();
         SetFocus(search);
         SetTimer(hwnd, lookupTimer, 400, nullptr);
-        if (page == Nearby) checkDevices();
+        if (selected) checkDevices();
     } else {
         rows.clear();
         SetFocus(address);
@@ -124,11 +151,24 @@ void Window::filterDevices() {
     redraw();
 }
 
+Window* Window::deviceSession(std::wstring_view endpoint) const {
+    Window* match = nullptr;
+    for (const auto& tab : workspace.windows) {
+        if (!tab->hwnd || !tab->session || !History::same(History::normalize(tab->host), endpoint)) continue;
+        if (tab->viewing && !tab->inputPaused()) return tab.get();
+        if (!match || tab->viewing) match = tab.get();
+    }
+    return match;
+}
+
 void Window::checkDevices() {
+    if (!devicePage || !selected || (lookup && devicePage != Nearby)) return;
     error.clear();
-    lookup = std::make_unique<Lookup>();
-    checkNetwork = workspace.network.current();
+    auto generation = workspace.network.current();
+    if (!generation || generation != checkNetwork) checks.clear();
+    checkNetwork = generation;
     if (devicePage == Nearby) {
+        lookup = std::make_unique<Lookup>();
         nearby.clear();
         filterDevices();
         if (!lookup->browse()) {
@@ -136,17 +176,26 @@ void Window::checkDevices() {
             error = tr(L"无法启动附近查找，请手填地址。", L"Discovery unavailable. Enter an address manually.");
         }
     } else {
-        std::vector<std::wstring> targets;
-        for (size_t i = rowOffset; i < std::min(rows.size(), rowOffset + 4); ++i)
-            targets.push_back(rows[i].address);
-        lookup->check(std::move(targets));
+        for (size_t i = rowOffset; i < std::min(rows.size(), rowOffset + 4); ++i) {
+            const auto& target = rows[i].address;
+            if (deviceSession(target) ||
+                std::ranges::any_of(checking, [&](auto& other) { return History::same(other, target); })) continue;
+            std::erase_if(checks, [&](auto& check) { return History::same(check.address, target); });
+            checking.push_back(target);
+        }
+        if (checking.empty()) return;
+        lookup = std::make_unique<Lookup>();
+        lookup->check(checking);
+        // A completed local check must not turn the second click of a double-click into another request.
+        SetTimer(hwnd, lookupTimer, 400, nullptr);
     }
 }
 
 void Window::pollDevices() {
     if (checkNetwork != workspace.network.current()) {
-        lookup.reset();
+        cancelLookup();
         checks.clear();
+        workspace.wakeAddresses.changed(workspace.network.current());
         nearby.clear();
         checkNetwork = workspace.network.current();
         filterDevices();
@@ -168,13 +217,15 @@ void Window::pollDevices() {
             filterDevices();
         }
         for (auto& check : state->checks) {
+            std::erase_if(checking, [&](auto& item) { return History::same(item, check.address); });
+            if (deviceSession(check.address)) continue;
             std::erase_if(checks, [&](auto& old) { return History::same(old.address, check.address); });
             checks.push_back(std::move(check));
         }
         state->checks.clear();
         done = state->done;
     }
-    if (done) lookup.reset();
+    if (done) cancelLookup();
     redraw();
 }
 
@@ -185,6 +236,64 @@ void Window::rememberCheck(bool reachable) {
     auto target = History::normalize(host);
     std::erase_if(checks, [&](auto& old) { return History::same(old.address, target); });
     checks.push_back({target, reachable, std::time(nullptr)});
+}
+
+Device Window::formDevice() const {
+    Device item;
+    item.address = History::normalize(getText(address));
+    item.username = getText(username);
+    item.profile = profile;
+    item.viewOnly = readOnly;
+    item.macKeys = macKeys;
+    item.highPerformance = highPerformance;
+    return item;
+}
+
+void Window::restoreDevice() {
+    auto target = History::normalize(getText(address));
+    if (!presetTarget.empty() && !History::same(presetTarget, target)) {
+        profile = Profile::Balanced;
+        highPerformance = readOnly = false;
+        macKeys = true;
+        presetTarget.clear();
+    }
+    if (target.empty()) return;
+    if (auto saved = devices.find(target)) {
+        profile = saved->profile;
+        highPerformance = saved->highPerformance;
+        readOnly = saved->viewOnly;
+        macKeys = saved->macKeys;
+        if (!rememberAccount && !saved->username.empty()) SetWindowTextW(username, saved->username.c_str());
+        presetTarget = target;
+    } else if (auto live = deviceSession(target); live && live->viewing && !live->sharesEndpoint() &&
+               live->loginNetwork && live->loginNetwork == workspace.network.current() &&
+               (!rememberAccount || getText(username) == live->sessionUser)) {
+        // Show the current access level without copying a username, password or sharing grant.
+        highPerformance = live->highPerformance;
+        readOnly = live->readOnly;
+        presetTarget = target;
+    }
+    if (readOnly) shareClipboard = false;
+}
+
+Window* Window::reusableSession(const Device& item, bool sharing) const {
+    auto endpoint = parseEndpoint(item.address);
+    auto network = workspace.network.current();
+    if (!endpoint || !network) return nullptr;
+    Window* match = nullptr;
+    for (const auto& owner : workspace.windows) {
+        auto& w = *owner;
+        if (&w == this || !w.hwnd || !w.session || !History::same(item.address, History::normalize(w.host))) continue;
+        // With no account on the form only a unique session is unambiguous.
+        if (item.username.empty() && w.sharesEndpoint()) return nullptr;
+        SessionTarget request{*endpoint, item.username.empty() ? w.sessionUser : item.username,
+                              item.highPerformance, item.viewOnly, sharing, network, macKeys && copyKeys};
+        SessionTarget live{*endpoint, w.sessionUser, w.highPerformance, w.readOnly, w.clip.enabled, w.loginNetwork, w.macKeys && w.clip.shortcuts};
+        if (!differences(live, request, w.viewing && !w.inputPaused() && IsWindowEnabled(w.hwnd)).empty()) continue;
+        if (match) return nullptr;
+        match = &w;
+    }
+    return match;
 }
 
 void Window::selectDevice(const Device& item) {
@@ -204,11 +313,13 @@ void Window::selectDevice(const Device& item) {
         if (panel.show(hwnd) != IDOK) return;
     }
     showDevices(Empty);
+    if (!previousTarget) previousTarget = parseEndpoint(item.address);
     SetWindowTextW(address, item.address.c_str());
     SetWindowTextW(username, item.username.c_str());
     rememberAccount = rememberAddress && !item.username.empty() && history.usernameFor(item.address) == item.username;
     if (discovered) rememberAddress = rememberAccount = false;
     clearPassword();
+    presetTarget = item.address;
     profile = item.profile;
     highPerformance = item.highPerformance;
     readOnly = item.viewOnly;
@@ -216,6 +327,34 @@ void Window::selectDevice(const Device& item) {
     shareClipboard = false;
     SetFocus(item.username.empty() ? username : password);
     redraw();
+}
+
+static int pickOption(HWND dialog, int button, const std::vector<std::wstring>& labels, int selected = -1) {
+    auto menu = CreatePopupMenu();
+    if (!menu) return -1;
+    for (size_t i = 0; i < labels.size(); ++i)
+        AppendMenuW(menu, MF_STRING | (int(i) == selected ? MF_CHECKED : 0), i + 1, labels[i].c_str());
+    RECT bounds{};
+    GetWindowRect(GetDlgItem(dialog, button), &bounds);
+    int chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, bounds.left, bounds.bottom, 0, dialog, nullptr);
+    DestroyMenu(menu);
+    return chosen - 1;
+}
+
+const wchar_t* Window::hardwareSource(const std::vector<WakeAddress>& candidates) const {
+    if (candidates.size() > 1) return tr(L"地址冲突，请选择或输入", L"Conflicting addresses. Choose or type one");
+    if (candidates.empty()) return tr(L"未识别，可手填", L"Not detected. Enter manually");
+    return candidates.front().manual ? tr(L"本次指定", L"Manually set") : tr(L"自动识别", L"Detected");
+}
+
+std::wstring Window::chooseHardware(HWND dialog, int button, const std::vector<WakeAddress>& candidates) const {
+    std::vector<std::wstring> labels;
+    for (auto& entry : candidates)
+        labels.push_back(entry.value + (entry.manual ? tr(L"  ·  本次指定", L"  ·  Manual") :
+                                                       tr(L"  ·  自动识别", L"  ·  Detected")));
+    int chosen = pickOption(dialog, button, labels);
+    if (chosen < 0 || size_t(chosen) >= candidates.size()) return {};
+    return candidates[chosen].value;
 }
 
 void Window::editDevice(Device item, bool existing) {
@@ -227,7 +366,15 @@ void Window::editDevice(Device item, bool existing) {
                item.profile == Profile::Bandwidth ? tr(L"默认画质 · 省流量  ›", L"Default quality · Low bandwidth  ›") :
                tr(L"默认画质 · 均衡  ›", L"Default quality · Balanced  ›");
     };
-    bool ready = false;
+    const auto network = workspace.network.current();
+    auto candidates = workspace.wakeAddresses.get(network, item.address);
+    bool ready = false, hardwareEdited = false;
+    auto labelHardware = [&](HWND dialog) {
+        std::wstring label = tr(L"唤醒用网卡地址 · ", L"Wake MAC · ");
+        label += hardwareSource(candidates);
+        SetDlgItemTextW(dialog, 816, label.c_str());
+        ShowWindow(GetDlgItem(dialog, 818), candidates.size() > 1 ? SW_SHOWNA : SW_HIDE);
+    };
     editor.initialize = [&](HWND dialog) {
         auto set = [&](int id, const wchar_t* value) { SetDlgItemTextW(dialog, id, value); };
         set(811, tr(L"设备别名", L"Name"));
@@ -250,20 +397,51 @@ void Window::editDevice(Device item, bool existing) {
         flag(808, tr(L"左 Ctrl 映射为 Command", L"Left Ctrl as Command"), item.macKeys);
         flag(809, tr(L"高性能虚拟屏（预览）", L"High performance (preview)"), item.highPerformance);
         set(810, quality());
-        set(405, tr(L"在此电脑加密保存以上资料和最近成功时间，直到手动删除。\r\n不保存密码或共享授权。最近连接单独管理。",
-                    L"Encrypted here with the last successful connection time until deleted. No password or sharing permission. Recent history is separate."));
+        labelHardware(dialog);
+        if (candidates.size() == 1) set(815, candidates.front().value.c_str());
+        set(818, tr(L"选择地址…", L"Choose…"));
+        set(817, tr(L"清除", L"Clear"));
+        set(405, tr(L"网卡地址仅在本次运行、当前网络内有效，切网或退出后清除。\r\n设备资料及最近成功时间在本机加密保存。不保存密码和共享授权。",
+                    L"Wake MAC stays in memory until exit or a network change. Device details and last use are encrypted locally. No password or sharing permission is saved."));
         set(IDOK, tr(L"保存", L"Save"));
         set(IDCANCEL, tr(L"取消", L"Cancel"));
         ready = true;
+    };
+    editor.tick = [&](HWND dialog) {
+        if (network == workspace.network.current()) return;
+        workspace.wakeAddresses.changed(workspace.network.current());
+        error = tr(L"网络已变化，请重新编辑。", L"Network changed. Reopen the editor.");
+        EndDialog(dialog, IDCANCEL);
     };
     editor.command = [&](HWND dialog, int id, int event) {
         if (id == 803 && ready && event == EN_CHANGE) {
             SetDlgItemTextW(dialog, 804, L"");
             CheckDlgButton(dialog, 805, BST_UNCHECKED);
+            SetDlgItemTextW(dialog, 815, L"");
+            candidates.clear();
+            hardwareEdited = false;
+            labelHardware(dialog);
+            return true;
+        }
+        if (id == 815 && ready && event == EN_CHANGE) {
+            hardwareEdited = true;
+            SetDlgItemTextW(dialog, 816, GetWindowTextLengthW(GetDlgItem(dialog, 815)) ?
+                tr(L"唤醒用网卡地址 · 本次指定", L"Wake MAC · Manual") :
+                tr(L"保存后，本次运行不再自动填回", L"Save to stop autofill for this run"));
+            return true;
+        }
+        if (id == 817 || id == 818) {
+            auto value = id == 818 ? chooseHardware(dialog, 818, candidates) : L"";
+            if (id == 818 && value.empty()) return true;
+            SetDlgItemTextW(dialog, 815, value.c_str());
+            hardwareEdited = true;
             return true;
         }
         if (id == 810) {
-            item.profile = Profile((int(item.profile) + 1) % 3);
+            int choice = pickOption(dialog, 810, {tr(L"均衡", L"Balanced"), tr(L"省流量", L"Low bandwidth"),
+                                                tr(L"局域网", L"Local network")}, int(item.profile));
+            if (choice < 0 || choice > 2) return true;
+            item.profile = Profile(choice);
             SetDlgItemTextW(dialog, 810, quality());
             return true;
         }
@@ -278,7 +456,24 @@ void Window::editDevice(Device item, bool existing) {
         item.viewOnly = checked(807);
         item.macKeys = checked(808);
         item.highPerformance = checked(809);
-        if (!item.address.empty() && devices.save(item, previous)) return false;
+        auto hardware = value(815);
+        if (hardwareEdited && !hardware.empty() && (!network || !wakePacket(hardware))) {
+            editor.invalidPath = true;
+            SetDlgItemTextW(dialog, 405, !network ?
+                tr(L"无法确认当前网络，请清空网卡地址。", L"Network unavailable. Clear the wake MAC to save.") :
+                tr(L"网卡地址无效。可输入 02:12:34:56:78:9A 或 02123456789A。", L"Invalid MAC. Try 02:12:34:56:78:9A or 02123456789A."));
+            SetFocus(GetDlgItem(dialog, 815));
+            return true;
+        }
+        if (network != workspace.network.current()) {
+            editor.tick(dialog);
+            return true;
+        }
+        if (!item.address.empty() && devices.save(item, previous)) {
+            if (existing && !History::same(previous, item.address)) workspace.wakeAddresses.forget(previous);
+            if (hardwareEdited) workspace.wakeAddresses.assign(network, item.address, hardware);
+            return false;
+        }
         editor.invalidPath = true;
         SetDlgItemTextW(dialog, 405, tr(L"无法保存。请检查地址、用户名长度、重复设备和文件权限。",
             L"Cannot save. Check the address, username length, duplicates and file permissions."));
@@ -291,7 +486,7 @@ void Window::editDevice(Device item, bool existing) {
         deviceError = false;
         refreshSavedData();
         if (devicePage) {
-            if (existing && History::same(History::normalize(getText(address)), previous))
+            if (existing && !History::same(previous, item.address) && History::same(History::normalize(getText(address)), previous))
                 SetWindowTextW(address, L"");
             filterDevices();
         } else selectDevice(item);
@@ -300,15 +495,9 @@ void Window::editDevice(Device item, bool existing) {
 }
 
 void Window::deviceAction(Id id) {
-    if (id == DevicesHome) return showDevices(MyDevices);
+    if (id == DevicesHome) return showDevices(MyDevices, true);
     if (id == SaveDevice) {
-        Device item;
-        item.address = History::normalize(getText(address));
-        item.username = getText(username);
-        item.profile = profile;
-        item.viewOnly = readOnly;
-        item.macKeys = macKeys;
-        item.highPerformance = highPerformance;
+        auto item = formDevice();
         auto saved = devices.find(item.address);
         if (saved) {
             item.alias = saved->alias;
@@ -321,20 +510,38 @@ void Window::deviceAction(Id id) {
     if (!devicePage) return;
     if (id == Search) SetFocus(search);
     else if (id == DeviceBack) return showDevices(Empty);
-    else if (id >= Favorites && id <= Nearby) return showDevices(id);
+    else if (id >= Favorites && id <= Nearby) {
+        if (id != devicePage) showDevices(id);
+        return;
+    }
     else if (id == NewConnection) return selectDevice(Device{});
     else if (id == CheckDevices) checkDevices();
     else if (id == ClearHistory) {
         if (clearHistory()) filterDevices();
     } else if (id == NextPage || id == PreviousPage) {
+        auto previous = rowOffset;
         if (id == NextPage && rowOffset + 4 < rows.size()) rowOffset += 4;
         if (id == PreviousPage && rowOffset >= 4) rowOffset -= 4;
+        if (previous == rowOffset) return;
         filterDevices();
+        if (devicePage != Nearby) {
+            cancelLookup();
+            checkDevices();
+        }
     } else if (id >= DeviceRow && id < DeviceEnd) {
         auto index = rowOffset + (id - DeviceRow) % 4;
         if (index >= rows.size()) return;
         auto item = rows[index];
-        if (id < StarRow) return selectDevice(item);
+        if (id < StarRow) {
+            if (devicePage != Nearby) {
+                if (auto match = reusableSession(item, false)) {
+                    clearPassword();
+                    return match->activateTab();
+                }
+            }
+            return selectDevice(item);
+        }
+        if (id >= WakeRow) return wakeDevice(item);
         auto saved = devices.find(item.address);
         if (saved) item = *saved;
         if (id < EditRow) {
@@ -350,6 +557,8 @@ void Window::deviceAction(Id id) {
             auto menu = CreatePopupMenu();
             if (!menu) return;
             AppendMenuW(menu, MF_STRING, 1, tr(L"连接排查与 Mac 设置", L"Connection help and setup"));
+            AppendMenuW(menu, MF_STRING, 5, tr(L"唤醒…", L"Wake…"));
+            if (devicePage != Nearby || (saved && !item.group.empty())) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             if (devicePage == DeviceHistory)
                 AppendMenuW(menu, MF_STRING, 2, tr(L"仅移除这条历史", L"Remove from recent"));
             if (saved && !item.group.empty())
@@ -357,13 +566,9 @@ void Window::deviceAction(Id id) {
             if (devicePage != Nearby)
                 AppendMenuW(menu, MF_STRING, 4, tr(L"忘记此 Mac…", L"Forget this Mac…"));
             auto choice = trackMenu(menu, id);
+            if (choice == 5) return wakeDevice(item);
             if (choice == 1) showGuide();
-            if (choice == 2) {
-                historyError = !history.forget(item.address);
-                if (!historyError) refreshSavedData(item.address);
-                if (!historyError && History::same(History::normalize(getText(address)), item.address))
-                    SetWindowTextW(address, L"");
-            }
+            if (choice == 2) return removeRecent(item.address);
             if (choice == 3 && confirmDelete(tr(L"删除分组", L"Delete group"), item.group +
                 tr(L"\r\n保留分组内的所有设备，移回未分组。", L"\r\nKeep all its devices without a group."),
                 tr(L"删除分组", L"Delete group")) && !devices.removeGroup(item.group))
@@ -384,15 +589,17 @@ void Window::drawDevices() {
             c.fill(r, primary ? (hot ? ui.primaryHot : ui.primary) : ui.hover, 7);
         const bool active = id == devicePage;
         const bool rowAction = id >= EditRow && id < DeviceEnd;
-        const auto color = primary ? white : id == ClearHistory ? ui.danger :
+        const auto color = id == CheckDevices && lookup && devicePage != Nearby ? ui.disabled :
+                           primary ? ui.primaryInk : id == ClearHistory ? ui.danger :
                            active || hot || id == CheckDevices ? ui.accent : ui.muted;
         c.center(text, r, rowAction ? 13 : 14, color, primary || active);
         if (active) {
             const float span = c.textWidth(text, 14, true) + 8;
             c.fill(box((r.left + r.right - span) / 2, r.bottom - 1, span, 3), ui.primary, 1);
         }
-        homeButton(id, r);
+        if (id != CheckDevices || !lookup || devicePage == Nearby) homeButton(id, r, 7, text);
     };
+    auto first = beginHomeBody();
     auto field = box(32, 88, 380, 38);
     c.outline(field, GetFocus() == search ? ui.accent : ui.border, 8);
     c.symbol(L'\uE721', box(40, 88, 25, 38), 15, ui.muted);
@@ -400,7 +607,6 @@ void Window::drawDevices() {
     bool finding = devicePage == Nearby;
     link(CheckDevices, box(424, 88, 154, 38), finding ? tr(L"重新查找", L"Find again") :
          lookup ? tr(L"正在检查…", L"Checking…") : tr(L"刷新本页状态", L"Check this page"));
-    link(NewConnection, box(624, 88, 184, 38), tr(L"＋  新建连接", L"＋  New connection"), true);
     c.line(32, 175, 808, 175, ui.separator);
     link(Favorites, box(32, 140, 102, 33), tr(L"收藏", L"Favorites"));
     link(MyDevices, box(140, 140, 116, 33), tr(L"我的设备", L"My devices"));
@@ -434,43 +640,62 @@ void Window::drawDevices() {
         c.symbol(favorite ? L'\uE735' : L'\uE734', starBox, 18, favorite || hover == star ? ui.accent : ui.muted);
         homeButton(star, starBox);
         auto name = item.alias.empty() ? fullAddress(item.address) : item.alias;
-        c.label(name, box(84, y + 6, 282, 26), 15, ui.ink, true);
+        c.label(name, box(84, y + 6, 208, 26), 15, ui.ink, true);
         auto line = item.alias.empty() ? item.group : fullAddress(item.address);
         if (!item.alias.empty() && !item.group.empty()) line += L"  ·  " + item.group;
         if (line.empty()) line = tr(L"未分组", L"Ungrouped");
-        c.label(line, box(84, y + 32, 294, 24), 13, ui.muted);
+        c.label(line, box(84, y + 32, 208, 24), 13, ui.muted);
         std::wstring status = tr(L"未检查", L"Unchecked");
         auto color = ui.muted;
+        bool unreachable = false;
         for (auto& check : checks) {
             if (!History::same(check.address, item.address)) continue;
-            status = check.reachable ? tr(L"刚刚可达", L"Reachable") : tr(L"暂不可达", L"Unreachable");
+            if (finding) break;
+            unreachable = !check.reachable;
+            status = check.reachable ? tr(L"端口可达", L"Port reachable") : tr(L"暂不可达", L"Unreachable");
             status += L"  ·  " + stamp(check.checked, false);
             color = check.reachable ? ui.secure : ui.warning;
         }
-        for (auto& tab : workspace.windows) {
-            if (!tab->hwnd || !tab->session || !History::same(History::normalize(tab->host), item.address)) continue;
+        if (std::ranges::any_of(checking, [&](auto& address) { return History::same(address, item.address); })) {
+            status = tr(L"检查中…", L"Checking…");
+            color = ui.accent;
+        }
+        auto tab = deviceSession(item.address);
+        if (tab) {
             bool live = tab->viewing && !tab->inputPaused();
             status = live ? tr(L"已连接", L"Connected") : tab->viewing ? tr(L"已暂停", L"Paused") :
                      tr(L"连接中", L"Connecting");
+            if (live && tab->readOnly) status = tr(L"已连接 · 只读", L"Connected · View only");
             color = live ? ui.secure : ui.accent;
-            if (live) break;
         }
         const float statusY = item.lastUsed ? y + 7 : y + 20;
-        c.dot(392, statusY + 12, 3, color);
-        c.label(status, box(402, statusY, 190, 24), 13, color, color != ui.muted);
+        c.dot(303, statusY + 12, 3, color);
+        c.label(status, box(312, statusY, 168, 24), 13, color, color != ui.muted);
         if (item.lastUsed)
-            c.label(tr(L"最近 ", L"Last ") + stamp(item.lastUsed, true), box(402, y + 32, 192, 24), 12, ui.muted);
-        homeButton(row, box(78, y + 2, 518, 60));
+            c.label(tr(L"最近 ", L"Last ") + stamp(item.lastUsed, true), box(312, y + 32, 172, 24), 12, ui.muted);
+        homeButton(row, box(78, y + 2, 394, 60), 7, status);
+        auto hints = workspace.wakeAddresses.get(workspace.network.current(), item.address);
+        if (unreachable && !tab) {
+            auto wake = box(482, y + (hints.empty() ? 14 : 5), 106, 36);
+            link(Id(WakeRow + offset), wake, tr(L"唤醒…", L"Wake…"));
+        }
+        if (!hints.empty()) {
+            auto name = hints.size() > 1 ? tr(L"地址待核对", L"Check MAC") :
+                        hints.front().manual ? tr(L"本次指定", L"Manual MAC") : tr(L"自动识别", L"Detected");
+            c.center(name, box(482, y + (unreachable && !tab ? 36 : 20), 106, 24), 12, ui.muted);
+        }
         auto connect = box(599, y + 14, 72, 36);
         c.fill(connect, hover == row ? ui.surface : ui.wash, 7);
-        c.center(tr(L"连接", L"Connect"), connect, 13, ui.accent, true);
+        bool reuse = !finding && tab && reusableSession(item, false);
+        c.center(reuse ? tr(L"返回会话", L"Return") : tr(L"连接…", L"Connect…"), connect, 13, ui.accent, true);
         buttons.push_back({row, connect});
         link(Id(EditRow + offset), box(676, y + 14, 62, 36),
-             saved ? tr(L"编辑", L"Edit") : tr(L"保存", L"Save"));
+             saved ? tr(L"编辑…", L"Edit…") : tr(L"保存…", L"Save…"));
         link(Id(MoreRow + offset), box(740, y + 14, 60, 36), tr(L"更多", L"More"));
     }
+    endHomeBody(first);
     std::wstring hint = finding ? tr(L"仅本轮有效，请核对设备身份。离开后清除结果。", L"Check identity on your Mac. Leaving clears these results.") :
-        tr(L"连接前可核对目标和权限。刷新仅检查本页端口。", L"Refresh checks only the ports listed on this page.");
+        tr(L"进页仅检查一次端口。暂不可达不代表已关机。", L"One port check on entry. Unreachable doesn’t mean off.");
     if (deviceError || historyError) hint = tr(L"资料读取失败，仍可临时连接。", L"Cannot read saved data. You can still connect.");
     if (!error.empty()) hint = error;
     c.label(hint, box(32, 481, 434, 63), 13, error.empty() && !deviceError && !historyError ? ui.muted : ui.danger);

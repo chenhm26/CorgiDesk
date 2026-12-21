@@ -88,6 +88,7 @@ void Window::createFields() {
     username = create(Username);
     password = create(Password);
     search = create(Search);
+    nameFields();
     layoutFields();
 }
 
@@ -96,11 +97,22 @@ void Window::layoutFields() {
     font = CreateFontW(-px(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                        DEFAULT_PITCH, L"Segoe UI");
+    auto move = [&](HWND edit, int x, int y, int w) {
+        int top = px(strip() + y - homeScroll);
+        // Constrain the native child itself. A window region alone is ignored by
+        // redirected child paints (for example task previews and PrintWindow).
+        int bottom = top + px(22);
+        if (homeOverflow && !viewing) {
+            top = std::max(top, px(strip() + headerHeight));
+            bottom = std::min(bottom, px(strip() + 474 - homeOverflow));
+        }
+        MoveWindow(edit, px(x), top, w, std::max(0, bottom - top), TRUE);
+    };
     auto place = [&](HWND edit, int row, int right, const wchar_t* cue) {
         SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue));
-        int middle = strip() + fieldTop + row * fieldStep + fieldHeight / 2;
-        MoveWindow(edit, px(valueLeft), px(middle - 10), px(right) - px(valueLeft), px(22), TRUE);
+        int middle = fieldTop + row * fieldStep + fieldHeight / 2;
+        move(edit, valueLeft, middle - 10, px(right) - px(valueLeft));
         EnableWindow(edit, !session);
         ShowWindow(edit, viewing || devicePage ? SW_HIDE : SW_SHOWNA);
     };
@@ -110,7 +122,7 @@ void Window::layoutFields() {
     SendMessageW(search, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     SendMessageW(search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(
         tr(L"搜索别名、分组或地址", L"Search name, group or address")));
-    MoveWindow(search, px(68), px(97 + strip()), px(326), px(22), TRUE);
+    move(search, 68, 97, px(326));
     ShowWindow(search, devicePage ? SW_SHOWNA : SW_HIDE);
     showPassword(reveal);
     if (old) DeleteObject(old);
@@ -118,11 +130,12 @@ void Window::layoutFields() {
 
 void Window::positionHome() {
     RECT area = workArea(hwnd);
-    float dpiScale = GetDpiForWindow(hwnd) / 96.f;
+    float dpiScale = windowDpi(hwnd) / 96.f;
     float available = float(area.bottom - area.top) - 48 * dpiScale;
     float availableWidth = float(area.right - area.left) - 20 * dpiScale;
-    scale = std::min({dpiScale, available / (homeHeight + strip()), availableWidth / homeWidth});
-    RECT r{0, 0, px(homeWidth), px(homeHeight + strip())};
+    // Keep the header and primary action fixed. Only the body scrolls on short displays.
+    scale = std::min({dpiScale * textScale, availableWidth / homeWidth, available / (320 + strip())});
+    RECT r{0, 0, px(homeWidth), std::min(px(homeHeight + strip()), int(available))};
     AdjustWindowRectExForDpi(&r, homeStyle, FALSE, 0, GetDpiForWindow(hwnd));
     int w = r.right - r.left, h = r.bottom; // The title is part of the client area.
     int x = (area.left + area.right - w) / 2;
@@ -143,7 +156,15 @@ void Window::setSize(int w, int h) {
     hover = Empty;
     showDetails = false;
     captionHot = 0;
-    if (viewing) view.resize(w, std::max(0, h - top()));
+    if (viewing) view.resize(viewportWidth(), std::max(0, h - top()));
+    else if (address && h > 0) {
+        int overflow = std::clamp(homeHeight + strip() - int(std::lround(h / scale)), 0, 234);
+        if (overflow != homeOverflow) {
+            homeOverflow = overflow;
+            homeScroll = std::min(homeScroll, overflow);
+            layoutFields();
+        }
+    }
     if (composing) positionIme();
     redraw();
 }
@@ -285,6 +306,7 @@ void Window::historyAction(Id id) {
         size_t i = id - (remove ? RemoveRow : RecentRow);
         if (i >= entries.size()) return;
         if (!remove) {
+            if (!previousTarget) previousTarget = parseEndpoint(entries[i].address);
             SetWindowTextW(address, entries[i].address.c_str());
             setHistory(false);
             SetFocus(rememberAccount ? password : username);
@@ -319,9 +341,15 @@ bool Window::reviewTarget(bool connecting) {
     text += profile == Profile::Bandwidth ? tr(L" · 省流量", L" · Low bandwidth") :
             profile == Profile::Local ? tr(L" · 局域网", L" · Local network") : tr(L" · 均衡", L" · Balanced");
     text += readOnly ? tr(L" · 只读", L" · View only") : tr(L" · 可控制", L" · Control");
-    text += readOnly ? tr(L"\r\n暂停剪贴板和文件传输", L"\r\nClipboard and file transfers paused") :
+    text += readOnly ? tr(L"\r\n剪贴板和文件共享关闭", L"\r\nClipboard and file sharing off") :
             shareClipboard ? tr(L"\r\n开启剪贴板和文件传输", L"\r\nClipboard and file transfers on") :
                              tr(L"\r\n关闭剪贴板和文件传输", L"\r\nClipboard and file transfers off");
+    text += tr(L"\r\n\r\n仅转发 TCP 或带宽较低时，建议标准模式加省流量。标准模式无声音。"
+               L"高性能预览另需双向 UDP，实体屏可能暂时黑屏。\r\n"
+               L"没有直达线路时，请先连接可信 VPN 或联系管理员。无公网中继，请勿把共享端口开放到公网。",
+               L"\r\n\r\nFor TCP-only or slow links use Standard and Low bandwidth. Standard has no audio. "
+               L"High Performance preview needs two-way UDP and may blank the physical screen.\r\n"
+               L"No route or relay? Use a trusted VPN or ask your administrator. Keep the sharing port off the public Internet.");
     Dialog panel{Dialog::Target, chinese, tr(L"核对连接目标", L"Check connection target")};
     panel.initialize = [&](HWND dialog) {
         SetDlgItemTextW(dialog, 401, tr(L"无法核验 Mac 身份。请核对完整地址、端口和账号。",
@@ -340,6 +368,10 @@ bool Window::reviewTarget(bool connecting) {
 void Window::beginSession() {
     if (historyOpen || devicePage) return;
     error.clear();
+    if (auto match = reusableSession(formDevice(), shareClipboard)) {
+        clearPassword();
+        return match->activateTab();
+    }
     host = getText(address);
     auto endpoint = parseEndpoint(host);
     auto user = utf8(getText(username));
@@ -352,12 +384,23 @@ void Window::beginSession() {
         error = tr(L"请填写 Mac 短用户名，最长 63 字节。", L"Enter the Mac short name (up to 63 bytes).");
         SetFocus(username);
     } else {
-        // Long names are clipped by the single-line fields. Review the entire
-        // destination before reading the password and starting network I/O.
-        if ((canvas.textWidth(host, 15) > formRight - valueLeft - 28 ||
+        const auto network = workspace.network.current();
+        const auto account = getText(username);
+        // Recheck both the target and the network across nested modal loops.
+        if (((previousTarget && previousTarget != endpoint) || network != loginNetwork || !network ||
+             canvas.textWidth(host, 15) > formRight - valueLeft - 28 ||
              canvas.textWidth(getText(username), 15) > formRight - valueLeft - 28) &&
             !reviewTarget(true)) return redraw();
+        auto changed = [&] {
+            if (network == workspace.network.current() && getText(address) == host &&
+                getText(username) == account) return false;
+            clearPassword();
+            error = tr(L"目标或网络已变化，请重新核对。", L"Target or network changed. Check again.");
+            return true;
+        };
+        if (changed()) return redraw();
         if (!checkDuplicate(*endpoint)) return redraw();
+        if (changed()) return redraw();
         auto secret = getText(password);
         auto pass = utf8(secret);
         SecureZeroMemory(secret.data(), secret.size() * sizeof(wchar_t));
@@ -368,8 +411,10 @@ void Window::beginSession() {
             SetFocus(password);
         } else {
             clearPassword();
-            sessionUser = getText(username);
-            loginNetwork = workspace.network.current();
+            sessionUser = account;
+            previousTarget = endpoint;
+            presetTarget = History::normalize(host);
+            loginNetwork = network;
             lastReport.reset();
             focus = Empty;
             SetFocus(hwnd);
@@ -435,12 +480,21 @@ void Window::showViewer() {
     viewing = true;
     startClipboard();
     restorePicture();
-    scale = GetDpiForWindow(hwnd) / 96.f;
+    if (session->mediaActive && session->muted && notice.empty())
+        clipNotice(tr(L"Mac 已静音，可在「会话设置」开启声音", L"Mac audio muted. Turn it on in Session settings."));
+    scale = windowDpi(hwnd) / 96.f;
     hover = pressed = focus = Empty;
     buttons.clear();
     GetWindowRect(hwnd, &previousHome);
     layoutFields();
     rememberCheck(true);
+    if (session->encrypted && loginNetwork && loginNetwork == workspace.network.current()) {
+        if (auto peer = session->addresses()) {
+            auto hardware = wakeHardware(*peer);
+            if (!hardware.empty() && loginNetwork == workspace.network.current())
+                workspace.wakeAddresses.observe(loginNetwork, host, hardware);
+        }
+    }
     sessionAlias.clear();
     if (devices.load() && devices.find(host)) {
         if (!devices.connected(host, std::time(nullptr)))
@@ -459,6 +513,7 @@ void Window::showViewer() {
     hostSuffix = endpointLabel.substr(first);
     suffixWidth = canvas.textWidth(hostSuffix, 14, true);
     SetWindowLongPtrW(hwnd, GWL_STYLE, selected ? viewerStyle : viewerStyle & ~WS_VISIBLE);
+    updateSystemMenu();
     RECT area = workArea(hwnd);
     int w = std::min(px(1280), int((area.right - area.left) * 0.91));
     int h = std::min(px(850), int((area.bottom - area.top) * 0.90));
@@ -497,7 +552,7 @@ void Window::setFullscreen(bool enter) {
     if (fullscreen == enter) return;
     resetInput();
     fullscreen = enter;
-    revealBar = false;
+    revealBar = enter && (sideOpen || focus != Empty);
     hover = pressed = Empty;
     buttons.clear();
     if (enter) {
@@ -511,6 +566,7 @@ void Window::setFullscreen(bool enter) {
                      SWP_FRAMECHANGED | SWP_NOACTIVATE);
     } else {
         SetWindowLongPtrW(hwnd, GWL_STYLE, viewerStyle);
+        updateSystemMenu();
         SetWindowPlacement(hwnd, &placement);
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -582,6 +638,7 @@ void Window::disconnect(Failure reason) {
     cancelTransfer();
     clip = {};
     shareClipboard = false;
+    copyKeys = true;
     forceQuitViaMenu = false;
     notice.clear();
     if (fullscreen) setFullscreen(false);
@@ -591,7 +648,10 @@ void Window::disconnect(Failure reason) {
         dismissViewerDialogs();
         viewing = false;
     }
-    windowsIme = false;
+    windowsIme = sideOpen = false;
+    sideFocus = Empty;
+    sideItems.clear();
+    readOnlySwitch = {};
     session.reset();
     changeCursor(nullptr);
     canvas.forgetDesktop();
@@ -600,12 +660,16 @@ void Window::disconnect(Failure reason) {
         if (selected && IsZoomed(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetWindowLongPtrW(hwnd, GWL_STYLE, (selected ? homeStyle | WS_VISIBLE : homeStyle) |
                          (IsIconic(hwnd) ? WS_MINIMIZE : 0));
+        GetSystemMenu(hwnd, TRUE);
         SetWindowTextW(hwnd, L"CorgiDesk");
         positionHome();
     }
     hover = pressed = focus = Empty;
     buttons.clear();
     error = lastReport ? explain(reason, lastReport->progress.phase) : L"";
+    if (lastReport && (lockOnLeave || lockRequested))
+        error = tr(L"连接中断，无法确认锁屏结果。请在 Mac 上核对。", L"Connection lost. Lock not confirmed. Check the Mac.");
+    lockOnLeave = lockRequested = false;
     playIcon(Brand);
     playIcon(Status);
     tickMotion();
@@ -617,16 +681,16 @@ void Window::disconnect(Failure reason) {
 
 void Window::paint(HDC print) {
     if (width <= 0 || height <= 0 || IsIconic(hwnd)) return;
-    if (print) canvas.preparePrint(print, width, height);
+    if (print) canvas.preparePrint(print, {0, 0, width, height});
     else canvas.prepare(hwnd, width, height);
-    // A print or a minimized window may already have consumed the dirty regions.
     // Re-enable control only after a normal paint of the refreshed desktop.
     bool resuming = viewing && awaitingRefresh && !session->interrupted && interruptions == session->interruptions;
     bool updated = viewing && canvas.upload(session->frames, view);
     if (viewing && restoreZoom && canvas.desktopSize().x) {
-        view.zoom(restoreZoom, {width / 2, (height - top()) / 2});
-        restoreZoom = 0;
+        view.zoom(restoreZoom, {viewportWidth() / 2, (height - top()) / 2});
+        if (!print) restoreZoom = 0;
     }
+    focusLabel.clear();
     canvas.begin(viewing ? ui.letterbox : ui.surface);
     if (viewing) canvas.drawDesktop(view, top());
     buttons.clear();
@@ -635,7 +699,7 @@ void Window::paint(HDC print) {
     if (!viewing) drawHome();
     else if (!fullscreen || revealBar) drawBar();
     canvas.ui(scale);
-    if (tabbed && (!fullscreen || revealBar)) {
+    if (strip() && (!fullscreen || revealBar)) {
         for (auto& button : buttons) {
             button.rect.top += strip();
             button.rect.bottom += strip();
@@ -643,27 +707,42 @@ void Window::paint(HDC print) {
         drawTabs();
     }
     if (!fullscreen) drawCaption();
+    else if (!revealBar && viewing && readOnly) {
+        auto text = shortcutHint(tr(L"只读", L"View only"), shortcut::ViewOnly);
+        float span = canvas.textWidth(text, 13, true) + 28;
+        auto badge = box(width / scale - span - 10, 8, span, 28);
+        canvas.fill(badge, ui.warningFill, 7);
+        canvas.outline(badge, ui.warning, 7);
+        canvas.center(text, badge, 13, ui.warning, true);
+    }
+    if (viewing && sideOpen) drawSidebar();
+    if (viewing && focus != Empty && sideFocus == Empty) drawToolbarFocus();
+    else if (viewing && showTip) drawTip(hover);
     if (viewing && inputPaused()) {
-        auto panel = box((width / scale - 430) / 2, toolsBottom() / scale + 18, 430, 66);
+        float span = std::min(430.f, visibleWidth() / scale - 16.f);
+        auto panel = box((visibleWidth() / scale - span) / 2, toolsBottom() / scale + 18, span, 66);
         canvas.fill(panel, ui.surface, 10);
         canvas.outline(panel, ui.warning, 10);
         canvas.center(tr(L"连接不稳定，操作已暂停", L"Connection unstable. Input paused."),
-                      box(panel.left, panel.top + 7, 430, 26), 15, ui.warning, true);
+                      box(panel.left, panel.top + 7, span, 26), 15, ui.warning, true);
         canvas.center(tr(L"等待刷新画面。恢复后请核对刚才的操作。", L"Waiting for a new picture. Check your last action on return."),
-                      box(panel.left, panel.top + 33, 430, 24), 13, ui.muted);
+                      box(panel.left, panel.top + 33, span, 24), 13, ui.muted);
     }
     if (viewing && !fileQueue.empty() && (scan || richTransfer)) drawFileMeter();
     else if (viewing && !notice.empty()) {
-        float w = std::min(noticeWidth, width / scale - 20.f);
+        float w = std::min(noticeWidth, visibleWidth() / scale - 20.f);
         float rise = 10 * (1 - easeOut(GetTickCount64(), noticeEnd, 160));
-        auto r = box((width / scale - w) / 2, height / scale - 66 + rise, w, 40);
+        const bool wrap = noticeWidth > w;
+        float h = wrap ? 78.f : 40.f;
+        auto r = box((visibleWidth() / scale - w) / 2, height / scale - 26 - h + rise, w, h);
         canvas.fill(r, ui.surface, 9);
         canvas.outline(r, ui.border, 9);
-        canvas.center(notice, r, 14, ui.ink, true);
+        if (wrap) canvas.paragraph(notice, box(r.left + 14, r.top, w - 28, h), 14, ui.ink, true, DWRITE_TEXT_ALIGNMENT_CENTER);
+        else canvas.center(notice, r, 14, ui.ink, true);
     }
     HRESULT result = canvas.finish();
     if (print) {
-        canvas.reset();
+        if (updated || resuming) redraw();
         if (FAILED(result)) throw result;
     } else if (result == D2DERR_RECREATE_TARGET) {
         canvas.reset();
@@ -671,6 +750,7 @@ void Window::paint(HDC print) {
     } else if (FAILED(result)) throw result;
     else {
         if (updated) ++presented;
+        announceFocus(focusInfo());
         if (resuming && !session->interrupted && interruptions == session->interruptions && !session->done()) {
             awaitingRefresh = false;
             DragAcceptFiles(hwnd, canTransferFiles());
@@ -692,12 +772,19 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
     case WM_CREATE:
-        scale = GetDpiForWindow(hwnd) / 96.f;
+        scale = windowDpi(hwnd) / 96.f;
         createFields();
         updateAppearance();
         playIcon(Brand);
         playIcon(Status);
         return 0;
+    case WM_SYSCOMMAND:
+        if (viewing && (wp & 0xfff0) == focusTools) {
+            focusToolbar();
+            return 0;
+        }
+        break;
+    case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
         updateAppearance();
@@ -735,6 +822,8 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp && publishedFiles) releaseWindowsFiles(hwnd);
         break;
     case WM_DESTROY:
+        announceFocus({});
+        nameFields(true);
         lookup.reset();
         cancelTransfer();
         publishedFiles.reset();
@@ -784,6 +873,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         return reinterpret_cast<LRESULT>(background(reinterpret_cast<HDC>(wp), ui.surface));
     case WM_COMMAND:
         if (LOWORD(wp) == Search && HIWORD(wp) == EN_CHANGE) {
+            if (devicePage != Nearby) cancelLookup();
             rowOffset = 0;
             filterDevices();
             return 0;
@@ -796,20 +886,30 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         // Both manual edits and selecting a recent address send EN_CHANGE.
         if ((LOWORD(wp) == Address || LOWORD(wp) == Username) && HIWORD(wp) == EN_CHANGE && !session) {
             if (LOWORD(wp) == Address) {
-                if (targetPort) shareClipboard = false;
+                if (targetPort) {
+                    shareClipboard = false;
+                    copyKeys = true;
+                }
                 auto endpoint = parseEndpoint(getText(address));
                 targetPort = endpoint ? endpoint->port : 0;
             } else {
-                if (hasAccount && password) clearPassword();
+                if (hasAccount && password) {
+                    clearPassword();
+                    shareClipboard = false;
+                }
                 hasAccount = GetWindowTextLengthW(username) != 0;
             }
             resume.reset();
             lastReport.reset();
             unfinishedTransfer = false;
         }
-        if (LOWORD(wp) == Address && HIWORD(wp) == EN_CHANGE && password && !session)
+        if (LOWORD(wp) == Address && HIWORD(wp) == EN_CHANGE && password && !session) {
             restoreAccount();
+            restoreDevice();
+        }
+        if (HIWORD(wp) == EN_CHANGE && (LOWORD(wp) == Username || LOWORD(wp) == Address)) redraw();
         if (historyOpen && HIWORD(wp) == EN_SETFOCUS) setHistory(false);
+        if (HIWORD(wp) == EN_SETFOCUS && !viewing) revealHome(Id(LOWORD(wp)));
         if (!viewing && LOWORD(wp) == IDOK) action(Connect);
         if (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS) redraw();
         return 0;
@@ -821,12 +921,18 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         BeginPaint(hwnd, &ps);
         const bool print = redirected && redirected(hwnd);
         if (print) {
+            // Retain the window target and its bitmap while drawing into the
+            // caller's DC. Recreating the GPU target per capture can grow memory.
+            auto screen = canvas;
+            auto viewport = view;
             try {
                 paint(ps.hdc);
             } catch (HRESULT) {
-                canvas.reset();
+                redraw();
                 OutputDebugStringW(L"CorgiDesk could not print its client area.\n");
             }
+            canvas = std::move(screen);
+            view = viewport;
         }
         EndPaint(hwnd, &ps);
         if (!print) paint();
@@ -834,13 +940,19 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DROPFILES: {
         auto drop = reinterpret_cast<HDROP>(wp);
-        if (current() && canTransferFiles()) nativeTransfer(65, drop);
+        POINT at{};
+        if (current() && canTransferFiles() &&
+            (!sideOpen || (DragQueryPoint(drop, &at) && !inSidebar({int(at.x), int(at.y)})))) nativeTransfer(65, drop);
         DragFinish(drop);
         return 0;
     }
     case scanEvent: uploadScanned(wp); return 0;
     case sessionEvent: checkSession(); return 0;
     case WM_TIMER:
+        if (wp == updateTimer) {
+            if (workspace.updates.poll() || !workspace.updates.busy()) watchUpdates();
+            return 0;
+        }
         if (wp == lookupTimer) {
             if (devicePage) pollDevices();
             return 0;
@@ -892,7 +1004,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_IME_STARTCOMPOSITION:
         if (viewing && windowsIme) {
-            if (readOnly || inputPaused() || GetFocus() != hwnd) return 0;
+            if (focus != Empty || sideFocus != Empty || readOnly || inputPaused() || GetFocus() != hwnd) return 0;
             resetInput();
             composing = true;
             positionIme();
@@ -913,7 +1025,12 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         composing = false;
         highSurrogate = 0;
         break;
+    case WM_SETFOCUS:
+        redraw();
+        break;
     case WM_KILLFOCUS:
+        announceFocus({});
+        toolbarPointer.reset();
         if (viewing) resetInput();
         else redraw();
         return 0;
@@ -921,7 +1038,8 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         if (mask || panning || pressed != Empty) resetInput();
         break; // Let Windows dismiss an open toolbar menu on WM_CANCELMODE.
     case WM_MOUSELEAVE:
-        toolbarPointer.reset();
+        // The candidate UI can interrupt hover without a pointer move. trackImePointer
+        // compares the next actual position and button state before cancelling text.
         showTip = false;
         if (hover != Empty) { hover = Empty; redraw(); }
         return 0;
@@ -943,6 +1061,8 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd, &p);
         if (viewing && current()) wheel(msg, {int(p.x), int(p.y)}, wp);
+        else if (!viewing && homeOverflow && msg == WM_MOUSEWHEEL)
+            scrollHome(homeScroll - 48 * GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA);
         return 0;
     }
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP: {
@@ -987,8 +1107,22 @@ int Window::run(HINSTANCE app, int show) {
     if (!RegisterClassW(&wc)) return 2;
     Workspace workspace;
     workspace.app = app;
+    const auto module = update::executablePath();
+    auto running = CreateFileW(module.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     auto& first = workspace.windows.emplace_back(std::make_unique<Window>(workspace));
-    if (!first->create(show, true)) return 2;
+    if (!first->create(show, true)) {
+        if (running != INVALID_HANDLE_VALUE) CloseHandle(running);
+        return 2;
+    }
+    auto& updates = workspace.updates;
+    auto mode = first->preferences.empty() ? 0 :
+        GetPrivateProfileIntW(L"Interface", L"Updates", 0, first->preferences.c_str());
+    if (mode == update::Center::OnStartup || mode == update::Center::Automatic) {
+        updates.mode = update::Center::Mode(mode);
+        updates.start(false, true);
+        first->watchUpdates();
+    }
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         // The outer loop owns the objects until all nested modal calls unwind.
@@ -1000,11 +1134,24 @@ int Window::run(HINSTANCE app, int show) {
             (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP) && owner->keyboard(msg)) continue;
         if (owner && owner->viewing && msg.hwnd == root)
             recoverViewerKey(msg, owner->windowsIme, workspace.shortcuts[shortcut::ViewOnly]);
-        if (!owner || !owner->viewing || (owner->windowsIme && !owner->readOnly && !owner->inputPaused() &&
+        if (!owner || !owner->viewing || (owner->windowsIme && owner->focus == Empty && owner->sideFocus == Empty && !owner->readOnly && !owner->inputPaused() &&
                           msg.hwnd == root && msg.message == WM_KEYDOWN && msg.wParam == VK_PROCESSKEY))
             TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (running != INVALID_HANDLE_VALUE) CloseHandle(running);
+    // Only normal, user-initiated closure of the final window may install.
+    // All session workers and transfers have been stopped by WM_DESTROY.
+    if (workspace.normalExit && !msg.wParam && updates.step == update::Center::Ready &&
+        std::ranges::none_of(workspace.windows, [](auto& w) { return w->hwnd || w->session; })) {
+        try {
+            update::install(updates.package, CORGIDESK_VERSION);
+        } catch (update::Error reason) {
+            MessageBoxW(nullptr, update::problem(reason, workspace.exitChinese), L"CorgiDesk", MB_ICONWARNING);
+        } catch (const std::exception&) {
+            MessageBoxW(nullptr, update::problem(update::Error::Write, workspace.exitChinese), L"CorgiDesk", MB_ICONWARNING);
+        }
+    } else updates.cancel();
     return int(msg.wParam);
 }
 
@@ -1015,16 +1162,20 @@ bool Window::create(int show, bool first) {
         return false;
     positionHome();
     layoutFields();
+    if (workspace.updates.busy()) SetTimer(hwnd, updateTimer, 500, nullptr);
+    else if (workspace.updates.snoozed()) SetTimer(hwnd, updateTimer, 60000, nullptr);
     if (!first) {
         historyError = !reloadHistory();
         deviceError = !devices.load();
         return true;
     }
     ShowWindow(hwnd, show == SW_SHOWMAXIMIZED ? SW_SHOWNORMAL : show);
-    loadHistory();
-    if (!historyError && !history.entries().empty())
-        SetWindowTextW(address, history.entries().front().address.c_str());
     deviceError = !devices.load();
+    loadHistory();
+    if (!historyError && !history.entries().empty()) {
+        previousTarget = parseEndpoint(history.entries().front().address);
+        SetWindowTextW(address, history.entries().front().address.c_str());
+    }
     if (!devices.entries().empty()) showDevices(MyDevices);
     else if (!history.entries().empty()) showDevices(DeviceHistory);
     else if (deviceError) error = tr(L"无法读取设备资料，原文件已保留。仍可临时连接。",

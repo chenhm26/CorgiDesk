@@ -54,6 +54,15 @@ def layout(w, h, factor):
     return update(rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data))
 
 
+def display_layout(screen, w, h, factor=1):
+    data = pack(">5HIIH", 5, w, h, w, h, screen, 4, 3)
+    # Two adjacent 1080p displays and a mirror of the main one.
+    for number, flags, left in [(14, 1, 0), (42, 0, 1920), (43, 2, 0)]:
+        bounds = (0, left, 1080, left + 1920)
+        data += pack(">ddI8HI16x", 1, factor, number, *bounds, *bounds, flags)
+    return rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data)
+
+
 def pushing(w, h, interval=0):
     return pack(">BBHI4H", 9, 0, 1, interval, 0, 0, w, h)
 
@@ -185,20 +194,18 @@ def exercise(conn, mode, folder):
     if mode == "transfer":
         from apple_transfer import transfer
         channel = Records(conn)
-        assert handshake(conn, "mac", 16, 8, commands={18, 31, 33, 34}, channel=channel)
+        assert handshake(conn, "mac", 16, 8, commands={8, 18, 23, 31, 33, 34}, channel=channel)
         assert setup(channel, mode)
-        channel.send_record(update(rect(0, 0, 16, 8, 0, bytes(512))))
+        stream = zlib.compressobj()
+        data = stream.compress(bytes(512)) + stream.flush(zlib.Z_SYNC_FLUSH)
+        channel.send_record(update(display_layout(14, 16, 8), rect(0, 0, 16, 8, 6, counted(data))))
         assert read(channel, 10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
         return transfer(channel, Path(folder))
     if mode == "display":
         conn = desktop(conn, mode, {8, 9, 13, 33})
 
         def show(screen, w, h, factor):
-            data = pack(">5HIIH", 5, w, h, w, h, screen, 4, 3)
-            for number, flags in [(14, 1), (42, 0), (43, 2)]:
-                data += pack(">ddI8H I16x", 1, factor, number, 0, 0, 1080, 1920,
-                             0, 0, 1080, 1920, flags)
-            conn.sendall(update(rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data),
+            conn.sendall(update(display_layout(screen, w, h, factor),
                                 rect(0, 0, 8, 8, 0, bytes(256))))
             if screen == 42 and w == 1920:
                 assert read(conn, 10) == pack(">Bxd", 8, 2 / 3)

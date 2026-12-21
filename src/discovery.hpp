@@ -7,6 +7,36 @@
 namespace fit {
 
 std::optional<Device> nearbyDevice(std::wstring service, std::wstring host, uint16_t port);
+using WakePacket = std::array<uint8_t, 102>;
+std::optional<WakePacket> wakePacket(std::wstring_view hardware);
+bool sendWakePacket(const WakePacket& packet);
+std::wstring wakeHardware(const SocketAddresses& socket);
+std::wstring normalizeHardware(std::wstring_view hardware);
+
+struct WakeAddress {
+    std::wstring value;
+    bool manual{};
+};
+
+// Owned by this instance only. No hardware addresses enter the saved Device model.
+class WakeAddresses {
+public:
+    void changed(uint64_t network);
+    void forget(std::wstring_view endpoint);
+    void observe(uint64_t network, std::wstring_view endpoint, std::wstring_view hardware);
+    void assign(uint64_t network, std::wstring_view endpoint, std::wstring_view hardware);
+    std::vector<WakeAddress> get(uint64_t network, std::wstring_view endpoint);
+private:
+    struct Entry {
+        std::wstring endpoint;
+        std::vector<WakeAddress> addresses;
+        bool suppressed{};
+    };
+    Entry& entry(const std::wstring& key);
+    uint64_t generation{};
+    std::vector<Entry> entries;
+};
+
 
 class NetworkWatch {
 public:

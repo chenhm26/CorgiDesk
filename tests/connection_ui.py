@@ -39,6 +39,7 @@ def exercise(proc, server):
     review = owned_dialog(window, 402)
     text = value_of(user.GetDlgItem(review, 402))
     assert long_target in text and account in text and password not in text
+    assert "VPN" in text and "TCP" in text and "UDP" in text, text
     send(user.GetDlgItem(review, 2), 0xf5, 0, 0)
     wait_for(lambda: not user.IsWindow(review))
     assert user.IsWindowEnabled(field(101))
@@ -83,6 +84,20 @@ def exercise(proc, server):
     assert not send(field(103), 0x0e, 0, 0)
     snapshot(window, "account-error")
     assert "AUTH" in open_panel(104, 527, "auth-details")
+    # A different short endpoint still requires review after a login attempt.
+    other = "127.0.0.1:5902" if target != "127.0.0.1:5902" else "127.0.0.1:5903"
+    fill(field(101), other)
+    fill(field(102), account)
+    fill(field(103), password)
+    user.PostMessageW(window, 0x111, 1, 0)
+    review = owned_dialog(window, 402)
+    assert other in value_of(user.GetDlgItem(review, 402))
+    # A nested message loop must not allow authenticating a different target.
+    fill(field(101), target)
+    send(user.GetDlgItem(review, 1), 0xf5, 0, 0)
+    wait_for(lambda: not user.IsWindow(review))
+    assert user.IsWindowEnabled(field(103)) and not value_of(field(103))
+    fill(field(102), account)
     home_click(window, "language")
     home_click(window, "clipboard")
 
@@ -99,18 +114,18 @@ def exercise(proc, server):
             assert bool(user.GetWindowLongW(window, -20) & 0x10) == (attempt == 0)
             if not attempt:
                 key(window, 0x78)  # F9
-                menu_items(window, "mac", select=2)
+                menu_items(window, "quality", select=2)
                 encodings(peer, "full")
                 assert read(peer, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 16)
                 peer.send_record(FRAME)
                 time.sleep(1.1)
-                text = open_panel(64, 38, "live-details", viewer=True)
+                text = open_panel(110, 38, "live-details", viewer=True)
                 assert "16 × 16" in text and "100%" in text and "fps" in text
                 key(window, 0x79)  # Keep View only across the network failure.
             else:
                 encodings(peer, "full")
                 assert read(peer, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 16)
-                assert "100%" in open_panel(64, 38, "reconnected-details", viewer=True)
+                assert "100%" in open_panel(110, 38, "reconnected-details", viewer=True)
                 key(window, 0x25)  # Must not reach the Mac while still in View only.
                 key(window, 0x79)
                 assert not (user.GetWindowLongW(window, -20) & 0x10)
@@ -118,7 +133,7 @@ def exercise(proc, server):
                 assert message(peer) == ("key", 1, 0xffc3)
                 assert message(peer) == ("key", 0, 0xffc3)
                 # Leave details open when the Mac ends the session.
-                details = click_panel(64, 38, True)
+                details = click_panel(110, 38, True)
                 peer.send_record(pack(">BBHHH", 20, 0, 4, 1, 1))
                 assert not peer.recv(1)
                 wait_for(lambda: not user.IsWindow(details))

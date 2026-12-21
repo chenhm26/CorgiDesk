@@ -2,12 +2,14 @@
 
 #include "theme.hpp"
 #include "session.hpp"
+#include "codec_status.hpp"
 #include "history.hpp"
 #include "discovery.hpp"
 #include "local_files.hpp"
 #include "motion.hpp"
 #include "transfer_tasks.hpp"
 #include "keyboard.hpp"
+#include "update_center.hpp"
 
 #include <memory>
 #include <optional>
@@ -27,10 +29,17 @@ class Window;
 struct Workspace {
     HINSTANCE app{};
     NetworkWatch network;
+    WakeAddresses wakeAddresses;
+    int lastDevicePage{};
+    size_t lastOffset{};
+    std::wstring lastSearch;
+    update::Center updates;
+    bool normalExit{}, exitChinese{};
     std::vector<std::unique_ptr<Window>> windows;
     std::vector<std::shared_ptr<TransferBatch>> transfers;
     ShortcutKeys shortcuts = defaultShortcuts;
     unsigned nextGroup = 1;
+    UINT languageMode{};
 };
 
 class Window {
@@ -42,36 +51,40 @@ public:
 
 private:
     enum Id : int {
-        Empty, Connect = IDOK, Address = 101, Username, Password, Language,
-        Reveal, RememberAddress, RememberAccount, About, Privacy, Balanced, Bandwidth, Local, MacKeys, ViewOnly, Smaller, Bigger, Fit,
-        Original, Full, Disconnect, Refresh, PictureMenu, TransferMenu, HighPerformance, Clipboard,
+        Empty, Connect = IDOK, Address = 101, Username, Password,
+        Reveal, RememberAddress, RememberAccount, Balanced, Bandwidth, Local, MacKeys, ViewOnly, Smaller, Bigger, Fit,
+        Original, Full, Disconnect, Refresh, Sidebar, TransferMenu, HighPerformance, Clipboard,
         Guide, Recent, CloseRecent, ClearRecent,
         RecentRow, RemoveRow = RecentRow + History::limit, RecentEnd = RemoveRow + History::limit,
-        FilePanel, CancelFiles, BackToReview, UseFolder, Chimes, Motion, Theme, ReviewTarget, Details, Standard,
-        Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, Tasks,
+        FilePanel, CancelFiles, BackToReview, UseFolder, ReviewTarget, Details, Standard,
+        Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, Tasks, DisconnectOptions,
+        Settings, Help, Language, StandardMode, CtrlInfo, CopyKeys,
         Search = 200, DevicesHome, SaveDevice, Favorites, MyDevices, DeviceHistory, Nearby,
         NewConnection, CheckDevices, PreviousPage, NextPage, DeviceBack, ClearHistory,
         DeviceRow, StarRow = DeviceRow + 4, EditRow = StarRow + 4, MoreRow = EditRow + 4,
-        DeviceEnd = MoreRow + 4, AddTab, CloseTab, MoveTab, TabList, TabRow, TabEnd = TabRow + 8, IconCount
+        WakeRow = MoreRow + 4, DeviceEnd = WakeRow + 4, AddTab, CloseTab, MoveTab, TabList, TabRow, TabEnd = TabRow + 8,
+        SideClose, SideSharing, SideZoom, SideQuality, SideResolution, SideDisplays, SideAudio,
+        SideIme, SideShortcuts, SideText, SideRemote, SideApp, SideHelp, IconCount
     };
-    struct Hit { Id id; Rect rect; };
+    struct Hit { Id id; Rect rect; bool inBody{}; };
     static constexpr int homeWidth = 840, homeHeight = 554, headerHeight = 72, barHeight = 54;
     static constexpr int mediumBar = 940, wideBar = 1180;
     static constexpr int fieldTop = 170, fieldHeight = 38, fieldStep = 78, valueLeft = 74, formRight = 402;
     static constexpr UINT sessionEvent = WM_APP + 50, scanEvent = WM_APP + 52, reviewEvent = WM_APP + 53;
-    static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4, lookupTimer = 5;
+    static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4, lookupTimer = 5, updateTimer = 6;
     static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT dispatch(UINT msg, WPARAM wp, LPARAM lp);
     const wchar_t* tr(const wchar_t* zh, const wchar_t* en) const { return chinese ? zh : en; }
     int px(int design) const { return int(std::lround(design * scale)); }
-    int strip() const { return tabbed ? 44 : 0; }
+    int strip() const { return tabbed || (viewing && width < px(mediumBar)) ? 44 : 0; }
     int top() const { return fullscreen ? 0 : px(barHeight + strip()); }
     int toolsBottom() const { return fullscreen && !revealBar ? 0 : px(barHeight + strip()); }
     Workspace& workspace;
     unsigned group{};
     bool selected{}, tabbed{}, revealBar{}, pendingReview{};
     bool create(int show, bool first);
-    void newTab();
+    void newTab(bool devicesHome = false);
+    void openDevices();
     std::vector<Window*> tabs() const;
     bool current() const;
     void leaveDesktop();
@@ -80,6 +93,12 @@ private:
     void drawTabs();
     void tabAction(Id id);
     bool confirmClose(bool all);
+    void disconnectMenu();
+    void toggleLockOnLeave();
+    void requestDisconnect(bool lock);
+    bool remoteAction(bool restart);
+    bool lockBeforeLeaving();
+    bool lockOnLeave{}, lockRequested{};
     void closeTab(bool all);
     void closeWindow();
     bool checkDuplicate(const Endpoint& target);
@@ -98,58 +117,88 @@ private:
     int captionHot{}, captionDown{};
     bool showDetails{};
     void updateAppearance();
-    void appearanceMenu(Id id);
-    void setAppearance(Id id, UINT mode);
+    void appMenu(Id anchor);
+    void applySetting(int choice);
+    void setTheme(UINT mode);
     void savePreference(const wchar_t* key, int value);
     void tickMotion();
     void animateUntil(uint64_t end);
     void playIcon(Id id);
     float iconAmount(Id id, bool active = false, bool down = false);
     void drawBrand(Rect bounds);
-    void slideSwitch(int row, bool before);
     void toggleChimes();
     void playChime(bool connected) const;
     const std::wstring preferences = localFile(L"preferences.ini", false);
-    bool chimes = preferences.empty() || GetPrivateProfileIntW(L"Interface", L"Chimes", 1, preferences.c_str());
-    UINT motionMode = preferences.empty() ? 0 : GetPrivateProfileIntW(L"Interface", L"Motion", 0, preferences.c_str());
+    bool chimes = !preferences.empty() && GetPrivateProfileIntW(L"Interface", L"Chimes", 0, preferences.c_str());
     UINT themeMode = preferences.empty() ? 0 : GetPrivateProfileIntW(L"Interface", L"Theme", 0, preferences.c_str());
     Palette ui = lightTheme;
     bool systemDark{};
-    bool motion{}, systemMotion{};
-    Slide switches[4];
+    bool motion{};
+    Slide readOnlySwitch;
     IconMotion icons[IconCount]{};
     uint64_t frameTime{};
     uint64_t movingUntil{}, hoverEnd{}, noticeEnd{};
     void createFields();
     void layoutFields();
+    float textScale = 1;
+    int homeOverflow{}, homeScroll{};
+    void scrollHome(int offset);
+    void revealHome(Id id);
+    size_t beginHomeBody();
+    void endHomeBody(size_t first);
     void positionHome();
     void setSize(int w, int h);
     void setFullscreen(bool enter);
     void toggleReadOnly();
     void paint(HDC print = nullptr);
     void drawHome();
-    void homeButton(Id id, Rect r, float radius = 7);
+    void homeButton(Id id, Rect r, float radius = 7, std::wstring_view name = {});
+    struct FocusInfo {
+        std::wstring name;
+        long role{}, state{};
+        bool operator==(const FocusInfo&) const = default;
+    };
+    std::wstring focusLabel;
+    FocusInfo spoken;
+    FocusInfo focusInfo() const;
+    void announceFocus(FocusInfo next);
+    void nameFields(bool clear = false);
+    std::wstring toolName(Id id) const;
     void drawLogin();
+    void drawConnectionModes();
+    void drawPicturePresets();
     void drawPreferences();
     void drawHistory();
     static std::wstring getText(HWND edit);
     void drawDevices();
-    void showDevices(Id page);
+    void showDevices(Id page, bool restore = false);
+    void leaveDevices();
+    void cancelLookup();
+    Window* deviceSession(std::wstring_view endpoint) const;
     void filterDevices();
     void deviceAction(Id id);
+    Device formDevice() const;
+    void restoreDevice();
+    Window* reusableSession(const Device& item, bool sharing) const;
     void selectDevice(const Device& item);
     void editDevice(Device item, bool existing);
     void forgetDevice(const Device& item);
+    void removeRecent(std::wstring target);
     void checkDevices();
+    void wakeDevice(const Device& item);
+    std::wstring chooseHardware(HWND dialog, int button, const std::vector<WakeAddress>& candidates) const;
+    const wchar_t* hardwareSource(const std::vector<WakeAddress>& candidates) const;
     void pollDevices();
     bool confirmDelete(const std::wstring& title, const std::wstring& text, const wchar_t* accept);
     bool clearHistory();
     void rememberCheck(bool reachable);
-    uint64_t loginNetwork{}, checkNetwork{};
+    uint64_t loginNetwork = workspace.network.current(), checkNetwork{};
+    std::optional<Endpoint> previousTarget;
     Devices devices{localFile(L"devices.dat", true)};
     std::unique_ptr<Lookup> lookup;
     std::vector<Device> nearby, rows;
     std::vector<Reachability> checks;
+    std::vector<std::wstring> checking;
     Id devicePage = Empty;
     size_t rowOffset{};
     HWND search{};
@@ -164,11 +213,20 @@ private:
     void historyAction(Id id);
     void toggleRemember(Id id);
     void showNotice(bool about);
+    void showUpdates();
+    void watchUpdates();
+    bool canUpdateNow() const;
+    bool confirmCleanup(bool all);
     void showGuide();
     void restoreAccount();
     void showPassword(bool visible);
     void clearPassword();
     void drawBar();
+    static constexpr UINT focusTools = 0x2100;
+    void updateSystemMenu();
+    void focusToolbar();
+    bool toolbarKey(UINT key, bool down, bool repeat);
+    void drawToolbarFocus();
     void drawTip(Id id);
     void changeFocus(bool backwards);
     void redraw() { if (hwnd) InvalidateRect(hwnd, nullptr, FALSE); }
@@ -176,11 +234,34 @@ private:
     void setHover(Point location);
     Id hit(Point location) const;
     void action(Id id);
-    HMENU activeMenu{};
-    bool measureMenu(MEASUREITEMSTRUCT& item) const;
+    Id activeMenu{};
+    std::vector<std::pair<HMENU, UINT>> menuRows;
+    bool measureMenu(MEASUREITEMSTRUCT& item);
     bool drawMenu(const DRAWITEMSTRUCT& item) const;
     int trackMenu(HMENU menu, Id anchor);
-    void pictureMenu();
+    struct SideItem {
+        Id id;
+        std::wstring label, value, note;
+        int y, height;
+        bool enabled;
+    };
+    bool sideOpen{};
+    Id sideFocus = Empty;
+    int sideScroll{}, sideLimit{}, sideWheel{};
+    std::vector<SideItem> sideItems;
+    int panelWidth() const;
+    int visibleWidth() const { return width - panelWidth(); }
+    int viewportWidth() const { return width >= px(mediumBar) ? visibleWidth() : width; }
+    bool inSidebar(Point p) const { return sideOpen && p.x >= visibleWidth() && p.y >= toolsBottom(); }
+    void setSidebar(bool open);
+    void layoutSidebar();
+    void drawSidebar();
+    void scrollSidebar(int offset);
+    bool sidebarKey(UINT key, bool down, bool repeat);
+    void sideAction(Id id);
+    void sessionMenu(Id id);
+    void drawDeviceButton(float height);
+    void drawSingleTitle(float end, bool separate);
     std::wstring shortcutName(ShortcutKey key) const;
     std::wstring shortcutHint(const wchar_t* label, shortcut::Action id) const;
     UINT shortcutModifiers{}, panKey{};
@@ -191,6 +272,7 @@ private:
     void sendMacShortcut(size_t id, bool viaAppleMenu);
     void showShortcuts();
     void composeText();
+    int chooseTransfer(bool busy);
     void transferMenu();
     const wchar_t* transferRestriction() const;
     void beginSession();
@@ -199,10 +281,11 @@ private:
         ConnectionProgress progress;
         Failure failure{};
         Profile profile{};
-        bool highPerformance{}, interrupted{}, soundError{};
+        bool highPerformance{}, interrupted{};
         Point dimensions{};
         int zoom{};
-        std::wstring rate, codec;
+        std::wstring rate;
+        CodecStatus codec;
     };
     struct Resume {
         Profile profile, activeProfile;
@@ -226,6 +309,7 @@ private:
     void disconnect(Failure reason = Failure::None);
     const wchar_t* phaseName(Phase phase) const;
     const wchar_t* explain(Failure reason, Phase phase) const;
+    CodecStatus currentCodec() const;
     void statistics();
     void pointer(UINT msg, Point p, WPARAM flags);
     void wheel(UINT msg, Point p, WPARAM flags);
@@ -294,6 +378,7 @@ private:
     std::shared_ptr<TransferBatch> activeBatch;
     TransferItems fileQueue;
     size_t fileIndex{};
+    std::stop_source stopDownloadOnInput{std::nostopstate};
     void nativeResult(ClipResult result, bool toClipboard = false);
     bool richTransfer{};
     void clipNotice(const wchar_t* text);
@@ -321,6 +406,7 @@ private:
     std::vector<std::string> finderNames;
     std::wstring host, error, stats, rate, codec;
     uint16_t targetPort{};
+    std::wstring presetTarget;
     float hostWidth{}, endpointWidth{}, suffixWidth{}, rateWidth{}, codecWidth{}, titleEnd{};
     std::wstring hostSuffix;
     std::vector<Hit> buttons;
@@ -329,6 +415,7 @@ private:
     bool highPerformance{};
     bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
     bool rememberAddress{}, rememberAccount{}, hasAccount{}, reveal{}, readOnly{}, macKeys = true, shareClipboard{};
+    bool explainCtrl{}, copyKeys = true;
     bool forceQuitViaMenu{};
     bool viewing{}, fullscreen{}, panning{}, showTip{};
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};

@@ -73,20 +73,26 @@ configure_file(assets/CorgiDesk.rc.in "${resources}/CorgiDesk.rc" @ONLY)
 set_property(SOURCE "${resources}/CorgiDesk.rc" PROPERTY OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/assets/CorgiDesk.ico" "${resources}/CorgiDesk.manifest"
     "${CMAKE_SOURCE_DIR}/PRIVACY.md" "${CMAKE_SOURCE_DIR}/PRIVACY.en.md"
+    "${CMAKE_SOURCE_DIR}/SIGNING.md" "${CMAKE_SOURCE_DIR}/CHANGELOG.md"
     "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/licenses/remotex-MIT.txt"
     "${CMAKE_SOURCE_DIR}/licenses/winpthreads.txt" "${ucrt}/share/licenses/webview2-loader/LICENSE"
     "${ucrt}/share/licenses/zlib/LICENSE"
     "${CMAKE_SOURCE_DIR}/assets/connected.wav" "${CMAKE_SOURCE_DIR}/assets/disconnected.wav")
-add_library(discovery STATIC src/discovery.cpp)
+add_library(discovery STATIC src/discovery.cpp src/wake_route.cpp)
 corgidesk_target(discovery)
 target_compile_definitions(discovery PRIVATE UNICODE _UNICODE)
 target_link_libraries(discovery PUBLIC session recent PRIVATE iphlpapi dnsapi)
-add_library(viewer OBJECT src/window.cpp src/connection_details.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/input.cpp src/viewer_clip.cpp
-        src/frame.cpp src/feedback.cpp src/dialog.cpp src/guide.cpp src/privacy.cpp src/device_center.cpp src/tabs.cpp
-        src/native_transfer.cpp src/task_list.cpp src/native_image.cpp src/shortcuts.cpp)
+add_library(updates STATIC src/update_feed.cpp src/update_verify.cpp src/update_install.cpp src/update_http.cpp)
+corgidesk_target(updates)
+target_compile_definitions(updates PRIVATE GMP_STATICLIB NTDDI_VERSION=0x0A000002)
+target_link_libraries(updates PUBLIC session PRIVATE runtimeobject version winhttp)
+add_library(viewer OBJECT src/window.cpp src/connection_details.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/sidebar.cpp src/input.cpp src/viewer_clip.cpp
+        src/frame.cpp src/accessibility.cpp src/feedback.cpp src/dialog.cpp src/guide.cpp src/privacy.cpp src/device_center.cpp src/tabs.cpp
+        src/native_transfer.cpp src/task_list.cpp src/native_image.cpp src/shortcuts.cpp src/remote_actions.cpp
+        src/update_center.cpp src/update_ui.cpp)
 corgidesk_target(viewer)
 target_compile_definitions(viewer PRIVATE UNICODE _UNICODE CORGIDESK_VERSION=L"${CORGIDESK_VERSION}")
-target_link_libraries(viewer PUBLIC discovery d2d1 dwrite comctl32 windowscodecs ole32 comdlg32 winmm dwmapi uxtheme imm32)
+target_link_libraries(viewer PUBLIC discovery updates d2d1 dwrite comctl32 windowscodecs ole32 comdlg32 winmm dwmapi uxtheme imm32)
 # WinLibs GCC 16 injects a second non-neutral manifest (binutils bug 34362).
 # Shadow just that object with an empty linker script, scoped to this target.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -96,21 +102,29 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 target_link_options(viewer INTERFACE -municode -Wl,--no-insert-timestamp $<$<CONFIG:Release>:-s>)
 
-function(corgidesk_viewer name clipboard)
-    add_executable(${name} WIN32 ${clipboard} "${resources}/CorgiDesk.rc" "${loader_rc}")
+function(corgidesk_viewer name)
+    add_executable(${name} WIN32 ${ARGN} "${resources}/CorgiDesk.rc" "${loader_rc}")
     corgidesk_target(${name})
     target_include_directories(${name} PRIVATE "${resources}" assets "${CMAKE_SOURCE_DIR}")
     target_compile_definitions(${name} PRIVATE UNICODE _UNICODE CORGIDESK_VERSION=L"${CORGIDESK_VERSION}")
     target_link_libraries(${name} PRIVATE viewer)
 endfunction()
-corgidesk_viewer(CorgiDesk src/windows_clip.cpp)
+corgidesk_viewer(CorgiDesk src/windows_clip.cpp src/wake.cpp src/system_theme.cpp)
 
 if(BUILD_TESTING)
     find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    add_executable(update_test tests/update_test.cpp)
+    corgidesk_target(update_test)
+    target_link_libraries(update_test PRIVATE updates)
+    add_test(NAME signed_updates COMMAND update_test)
     add_executable(discovery_test tests/discovery_test.cpp)
     corgidesk_target(discovery_test)
     target_link_libraries(discovery_test PRIVATE discovery)
     add_test(NAME nearby_services COMMAND discovery_test)
+    add_executable(wake_route_test tests/wake_route_test.cpp)
+    corgidesk_target(wake_route_test)
+    target_link_libraries(wake_route_test PRIVATE discovery)
+    add_test(NAME wake_routes COMMAND wake_route_test)
     add_test(NAME release_version COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/version_test.py" "$<TARGET_FILE:CorgiDesk>")
     add_test(NAME release_safeguards COMMAND "${Python3_EXECUTABLE}"
@@ -177,13 +191,14 @@ if(BUILD_TESTING)
     endforeach()
     option(CORGIDESK_UI_TESTS "Run visible viewer tests on an interactive desktop" OFF)
     if(CORGIDESK_UI_TESTS)
-        corgidesk_viewer(clipboard_fixture tests/memory_clip.cpp)
-        foreach(script paste_ui transfer_ui tasks_ui copy_ui recovery_ui connection_ui ime_ui shortcuts_ui tabs_ui)
+        corgidesk_viewer(clipboard_fixture tests/memory_clip.cpp tests/memory_updates.cpp tests/memory_wake.cpp tests/memory_theme.cpp)
+        foreach(script paste_ui transfer_ui tasks_ui copy_ui recovery_ui connection_ui ime_ui shortcuts_ui tabs_ui remote_ui updates_ui wake_ui reuse_ui layout_ui)
             add_test(NAME ${script} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                      "$<TARGET_FILE:clipboard_fixture>" "${CMAKE_BINARY_DIR}/captures")
             set_tests_properties(${script} PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
         endforeach()
-        foreach(script ui_smoke stream clipboard_ui history_ui devices_ui saved_data_ui apple_ui media_ui)
+        set_tests_properties(wake_ui PROPERTIES TIMEOUT 60)
+        foreach(script ui_smoke stream clipboard_ui history_ui devices_ui device_states_ui saved_data_ui apple_ui media_ui sidebar_ui)
             add_test(NAME ${script}
                      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                              "$<TARGET_FILE:CorgiDesk>" "${CMAKE_BINARY_DIR}/captures")

@@ -1,4 +1,4 @@
-CorgiDesk privacy notice · 18 December 2026
+CorgiDesk privacy notice · 21 December 2026
 
 You can connect without saving anything. CorgiDesk never saves your login password or uploads your history, screen, keystrokes or clipboard contents to the developer.
 
@@ -8,7 +8,13 @@ Both options start off for a new Mac. With Remember address enabled, CorgiDesk s
 
 Windows DPAPI encrypts up to 10 entries for the current Windows user. The default file is %LOCALAPPDATA%\CorgiDesk\history.txt. If the default folder is absent, CorgiDesk can use an existing compatible data folder without copying or merging entries. After 90 days without a successful connection, an entry is removed the next time you start CorgiDesk, open Recent or update history. Viewing the list does not extend retention.
 
-Theme and motion follow Windows by default. When you change the theme, motion or connection chimes, CorgiDesk saves your choices in preferences.ini in the same folder. This file contains no connection details. Clearing history keeps these preferences. To restore defaults, close CorgiDesk and delete preferences.ini.
+The theme follows Windows by default and connection chimes start off. CorgiDesk saves these two preferences in preferences.ini in the same folder. The file contains no connection details. Clearing history keeps these preferences. To restore defaults, close CorgiDesk and delete preferences.ini. Motion follows Windows and stays off in high contrast. The interface language choice lasts until you exit the app.
+
+Software updates
+
+Checks are manual by default. Opening the panel alone does not start a check. When you check or opt into startup checks, CorgiDesk reads its public GitHub release list over HTTPS. A download or automatic installation also requests the selected manifest, signature and EXE from GitHub and its file service. They can see your public IP and the requested files. Requests omit Mac addresses, accounts, passwords, device lists, history and usage records.
+
+In preferences.ini, Updates under [Interface] stores 0 for manual, 1 for startup checks or 2 for automatic download and installation on exit. Turn off automatic checks in the update panel. Downloads wait in memory. Installation stages the file in the program folder and keeps a backup of the previous EXE. Device profiles and privacy settings are preserved.
 
 Device profiles
 
@@ -16,9 +22,15 @@ When you confirm Save as device, Windows DPAPI encrypts devices.dat in the same 
 
 Clearing history keeps devices and favorites. Use Edit to remove a device username or More → Forget this Mac to remove the profile and its history. Open sessions can continue without restoring deleted data when they end. Deleting the portable program leaves device profiles on this PC.
 
-Find nearby Macs starts local network discovery of Screen Sharing services. Leaving the list discards results. Check this page attempts TCP connections to the listed addresses without sending credentials. An in-memory counter of local address and default route changes helps determine whether a session can be reused. Discovery results, reachability checks and this counter are never saved to the device file.
+When you open Favorites, My devices or Recent in Devices, including at startup, or change pages, CorgiDesk makes one TCP port check for each of up to four visible entries. Existing sessions show their own status. Checks send no credentials and never log in, wake a Mac or repeat on a timer. Choose Check this page to run another check. The destination network can see connection attempts from this PC.
 
-Each tab and detached window has separate permissions. Switching cancels pending pastes and tasks that depend on the clipboard. Confirmed file transfers independent of the clipboard can continue in the original session. Before closing a tab you can keep it connected or stop its transfer.
+Find nearby Macs starts local discovery of Screen Sharing services. Leaving the list clears these results. Changes to local addresses and default routes help determine whether a session can be reused. Discovery results, port status and network change information stay in memory.
+
+After a direct encrypted LAN connection, CorgiDesk looks for the peer’s hardware address in existing Windows route and neighbor records without an extra network scan. A single reliable candidate fills the wake dialog automatically. Conflicting addresses require a choice. Detected addresses and those entered in Edit stay in memory for the current network until exit. You can clear one in Edit. Forgetting a device, detecting a network change or exiting also clears the relevant addresses.
+
+Only Confirm wake sends a single local broadcast on UDP port 9 containing the target hardware address. Other devices on the LAN may receive it. Edits in the wake dialog apply to that request only. The app then checks the sharing port for up to 30 seconds without signing in. Check again only tests the port.
+
+Each tab and detached window has separate permissions. Switching cancels pending pastes and tasks that depend on the clipboard. Confirmed file transfers independent of the clipboard can continue in the original session. Before closing a tab you can keep it connected or stop its transfer. Lock on leaving lasts for one session. Confirming a lock or opening the Apple menu sends keystrokes to the Mac you control.
 
 Review and deletion
 
@@ -32,11 +44,11 @@ CorgiDesk uses the system resolver for hostnames and your credentials to sign in
 
 In Standard mode, if traffic stops, CorgiDesk requests a small picture over the same encrypted connection to check for a response. The optional Windows IME sends committed characters as keystrokes without clipboard sharing. This option resets on disconnect.
 
-Shortcut assignments apply to the current session only. Send text requires sharing. The preview stays on this PC. Confirming replaces the Mac clipboard and pastes only after verification while the viewer is still focused. Cancelling the paste does not restore the previous Mac clipboard.
+Custom shortcuts apply across tabs until you exit CorgiDesk. Send text requires sharing. The preview stays on this PC. Confirming replaces the Mac clipboard and pastes only after verification while the viewer is still focused. Cancelling the paste does not restore the previous Mac clipboard.
 
 Connection details can show versions, steps, mode, error category and performance numbers. Copy summary replaces the Windows clipboard with the previewed text. CorgiDesk never sends this summary automatically. Display settings for reconnection stay in memory in the current window.
 
-Clipboard sharing starts off and resets to off on disconnect. The two devices check for clipboard and file transfer support at connection time without exchanging clipboard contents. You can opt in at sign-in or switch sharing on or off under Clipboard in the viewer toolbar. Copy and paste can transfer content between devices only while sharing is on. Sharing stays off if the Mac does not offer its native clipboard.
+Clipboard and file sharing starts off and applies to one connection. The devices check which transfers they support without exchanging clipboard contents. You can opt in on the connection form or select the sharing status on the viewer toolbar. Enabling sharing alone does not read or send clipboard contents. Sharing stays off when native Mac clipboard support is unavailable. View only immediately stops sharing and related transfers. Returning to control requires a new grant to share again. Opening sharing settings leaves confirmed transfers running.
 
 Images, files and folders require an encrypted session. When you select, drop or paste items, CorgiDesk scans names, paths, sizes and subfolders locally, including hidden items. After you confirm, it sends the destination path, folder structure, names and content to the Mac. Cancellation or disconnection can leave partial items on the Mac.
 
@@ -48,7 +60,7 @@ When you press Left Ctrl+C in Finder, CorgiDesk requests file addresses and cont
 
 For clipboard downloads, CorgiDesk creates a separate Clip- folder in the local data folder described above. It puts the top-level paths on the Windows clipboard once the full batch is ready. Replacing the clipboard or exiting normally clears the cache. Save items copied in Finder stages each file or folder in your chosen directory and renames it on completion. CorgiDesk attempts to clean up incomplete items on cancellation or failure. A crash or files in use can leave cached data behind. Completed saves and pasted copies remain.
 
-High Performance uses encrypted UDP for video and system sound and may blank the physical Mac display. Mute stops local playback. Standard mode receives no audio.
+High performance uses encrypted UDP for video and system sound and may blank the physical Mac display. Each new session starts muted. Muting stops local playback but audio may still arrive. Standard mode receives no audio.
 
 On receiving High Performance audio, the app starts a hidden local WebView2 instance. Only audio is passed to its embedded decoding page, which does not visit external websites. The app temporarily extracts the loader to the local data folder described above and removes it when the audio session closes normally. WebView2 retains runtime data in the WebView2 subfolder. Runtime updates and diagnostics are governed by Microsoft and system settings.
 

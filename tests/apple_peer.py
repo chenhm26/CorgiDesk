@@ -57,9 +57,9 @@ def message(conn):
 
 
 def request(conn):
-    kind, token = message(conn)
-    assert kind == "fetch" and token
-    return token
+    packet = message(conn)
+    assert packet[0] == "fetch" and packet[1], ("Expected clipboard read", packet if packet[0] == "key" else packet[0])
+    return packet[1]
 
 
 def exercise(conn, mode):

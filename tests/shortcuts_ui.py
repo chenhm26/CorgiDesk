@@ -10,7 +10,7 @@ import time
 from apple_peer import COMMANDS, FRAME, archive, message, reply, request
 from loopback import listener, secure_desktop
 from tabs_ui import visible
-from ui_smoke import (WM_KEYDOWN, WM_KEYUP, desktop, fill, find_viewer, key, menu_items, open_settings, owned_dialog,
+from ui_smoke import (WM_KEYDOWN, WM_KEYUP, desktop, fill, find_viewer, key, side_row, check_disabled, open_settings, owned_dialog,
                       quiet_environment, screen_point, send, size, snapshot, user, value_of, wait_for, wait_for_desktop)
 from ui_viewer import launch_viewer
 
@@ -57,7 +57,7 @@ def exercise(proc, server):
         send(handle, 0xf5, 0, 0)
 
     def shortcuts():
-        menu_items(window, "mac", select=80)
+        side_row(window, "shortcuts")
         dialog = owned_dialog(window, 1010)
         # Visibility alone can precede refresh() disabling the Send buttons.
         wait_for(lambda: value_of(user.GetDlgItem(dialog, 1017)))
@@ -93,8 +93,7 @@ def exercise(proc, server):
     with active_desktop(server) as (peer, send_update):
         wait_for_desktop(window)
         time.sleep(0.15)
-        assert 80 in menu_items(window, "mac")
-        assert 81 not in menu_items(window, "mac")
+        check_disabled(window, "text")
         for index, symbols in enumerate([(0xffeb, 0xff09), (0xffeb, 32), (0xffe7, 0xffeb, 0xff1b),
                                          (0xffc5,), (0xffc6,), (0xffc7,), (0xffc8,), (0xffe4, 0xffbf)]):
             dialog = shortcuts()
@@ -220,7 +219,7 @@ def exercise(proc, server):
         key(window, 0x72)
         key(window, 0x71)
         side(1)
-        assert 81 not in menu_items(window, "mac")
+        check_disabled(window, "text")
         dialog = shortcuts()
         assert not user.IsWindowEnabled(user.GetDlgItem(dialog, 1020))
         assert not user.IsWindowEnabled(user.GetDlgItem(dialog, 1027))
@@ -286,7 +285,7 @@ def exercise(proc, server):
         click(dialog, 1)
         sample = "十二月报表 2026\r\n已确认。"
         for result in ("cancel", "mismatch", "inactive", "success"):
-            menu_items(window, "mac", select=81)
+            side_row(window, "text")
             dialog = owned_dialog(window, 402)
             text = user.GetDlgItem(dialog, 402)
             assert not value_of(text)

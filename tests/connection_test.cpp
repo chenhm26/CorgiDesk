@@ -29,6 +29,10 @@ static void checkFrames() {
     source[1] = 0;
     source[6] = 900;
     CHECK(frames.publish(4, 3, source, 4, {{2, 1, 1, 1}}));
+    // Capturing the window must leave the update for the on-screen bitmap.
+    frames.read([](int, int, const uint32_t* data, const auto& rects) {
+        CHECK(data[6] == 900 && rects.size() == 1);
+    }, Frames::Snapshot);
     frames.read([](int, int, const uint32_t* data, const auto& rects) {
         CHECK(data[1] == 200 && data[6] == 900);
         CHECK(rects.size() == 1 && rects[0] == Box(2, 1, 1, 1));

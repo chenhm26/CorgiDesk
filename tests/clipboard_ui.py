@@ -8,7 +8,7 @@ import time
 from ui_viewer import launch_viewer
 from apple_peer import COMMANDS, message, reply, request
 from loopback import listener, secure_desktop
-from ui_smoke import (desktop, fill, find_viewer, home_click, key, open_settings, quiet_environment,
+from ui_smoke import (desktop, fill, find_viewer, home_click, key, open_settings, quiet_environment, restore_sharing,
                       send, snapshot, user, value_of, wait_for, wait_for_desktop, WM_KEYDOWN, WM_KEYUP)
 
 
@@ -17,7 +17,7 @@ def confirm_off(window, peer):
     assert [message(peer), message(peer)] == [("key", 1, 0xffc3), ("key", 0, 0xffc3)]
 
 
-def connect(proc, server, commands, disable=False):
+def connect(proc, server, commands, disable=False, manual=False):
     available = 31 in commands
     enabled = available and not disable
     window = wait_for(lambda: find_viewer(proc.pid))
@@ -26,6 +26,9 @@ def connect(proc, server, commands, disable=False):
     time.sleep(0.12)
     if not disable:
         home_click(window, "clipboard")
+        if manual:
+            home_click(window, "shared_keys")
+            snapshot(window, "manual-sharing")
     fill(field(101), "127.0.0.1:" + str(server.getsockname()[1]))
     fill(field(102), "desktop")
     fill(field(103), "test")
@@ -53,16 +56,24 @@ def connect(proc, server, commands, disable=False):
             send(item(211), 0xf5, 0, 0)
             assert user.IsWindowEnabled(item(205))
         if available:
-            assert send(item(205), 0xf0, 0, 0)
+            assert bool(send(item(205), 0xf0, 0, 0)) == (not manual)
+            if manual:
+                send(item(205), 0xf5, 0, 0)  # Explicitly enable the shortcut for the later copy.
             time.sleep(0.5)
             snapshot(dialog, "clipboard-native")
         send(item(1), 0xf5, 0, 0)
         wait_for(lambda: not user.IsWindow(dialog))
         if available:
             key(window, 0x79)  # read-only
+            dialog = open_settings(window)
+            assert not user.IsWindowEnabled(item(211)) and not send(item(211), 0xf0, 0, 0)
+            send(item(2), 0xf5, 0, 0)
+            wait_for(lambda: not user.IsWindow(dialog))
             key(window, 0x75)
             key(window, 0x76)
             key(window, 0x79)
+            confirm_off(window, peer)
+            restore_sharing(window)
             send(window, WM_KEYDOWN, 0x11, 1)
             key(window, ord("C"))
             send(window, WM_KEYUP, 0x11, 1)
@@ -112,6 +123,7 @@ if __name__ == "__main__":
                     proc.wait()
 
         run(COMMANDS)
+        run(COMMANDS, manual=True)
         run(COMMANDS - {31})
         run(COMMANDS, disable=True)
         assert not (Path(parent) / "CorgiDesk" / "clipboard.ini").exists()

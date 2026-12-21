@@ -58,12 +58,14 @@ public:
         return wake && !pending.empty();
     }
 
+    enum ReadMode { Present, Snapshot };
+
     template<typename Upload>
-    void read(Upload upload) {
+    void read(Upload upload, ReadMode mode = Present) {
         std::lock_guard lock(mutex);
         if (!width) return;
         upload(width, height, pixels.data(), pending);
-        pending.clear();
+        if (mode == Present) pending.clear();
     }
 
 private:

@@ -31,10 +31,14 @@ def transfer(peer, folder):
     def message(cmd, tx, data):
         return b"\x22\0" + field(pack(">HHI", 1, cmd, tx) + data)
 
-    def receive(cmd, data=None):
+    def file_packet():
         kind, n, version, code, tx = unpack(">HIHHI", read(peer, 14))
-        assert (kind, version, code) == (0x2200, 1, cmd)
-        body = read(peer, n - 8)
+        assert (kind, version) == (0x2200, 1)
+        return code, tx, read(peer, n - 8)
+
+    def receive(cmd, data=None):
+        code, tx, body = file_packet()
+        assert code == cmd
         if data is not None:
             assert body == data
         return tx, body
@@ -65,17 +69,60 @@ def transfer(peer, folder):
         raw = bytes([offset // 65536 % 251]) * count
         data = compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
         peer.send_record(message(103, tx, pack(">HI", 1, count) + field(data)))
+    short = folder / "tail.bin"
+    short.write_bytes(bytes(3 * 32768 + 17))
     peer.sendall(message(104, tx, bytes(4)))
     destination = bytes(8) + b"\0\x0b~/Downloads\0"
+    # A delayed probe may arrive after the last short block but before the receipt.
+    probe = pack(">BB4H", 3, 0, 0, 0, 1, 1)
+    tx, _ = receive(2, destination)
+    assert receive(100, summary(short.stat().st_size))[0] == tx
+    assert receive(101)[1].endswith(b"tail.bin\0")
+    for _ in range(3):
+        assert receive(102, field(bytes(32768)))[0] == tx
+    assert read(peer, 10) == probe
+    assert receive(102, field(bytes(17)))[0] == tx
+    assert receive(104, bytes(4))[0] == tx
+    short.unlink()
+    peer.sendall(update(rect(0, 0, 1, 1, 0, bytes(4))) + message(200, tx, bytes(2)))
+    assert read(peer, 10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
     tx, _ = receive(2, destination)
     assert receive(100, summary(total))[0] == tx
     check_dates(folder / "A B.bin")
     assert receive(101, dated(item(b"A B.bin", total)))[0] == tx
+    # Low bandwidth measures a small screen reply, never a file receipt.
     for offset in range(0, total, 32768):
         expected = bytes([offset // 65536 % 251]) * min(total - offset, 32768)
         assert receive(102, field(expected))[0] == tx
+        if offset in (2 * 32768, 5 * 32768):
+            assert read(peer, 10) == probe
+        if offset in (3 * 32768, 6 * 32768):
+            # Allow one extra block. Only the second reply actually changes the pixel.
+            pixel = bytes(4) if offset == 3 * 32768 else b"\x34" * 4
+            peer.send_record(update(rect(0, 0, 1, 1, 0, pixel)))
+            assert read(peer, 10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
     receive(104, bytes(4))
     peer.sendall(message(200, tx, b"\0\0\0\x07A B.bin\0"))
+    # The second upload is cancelled while paced. No stale chunk, success
+    # trailer or replay may precede the next independent download.
+    tx, _ = receive(2, destination)
+    assert receive(100, summary(total))[0] == tx
+    assert receive(101, dated(item(b"A B.bin", total)))[0] == tx
+    blocks = 0
+    while True:
+        code, current, body = file_packet()
+        assert current == tx
+        if code == 5:
+            assert not body and blocks >= 8
+            break
+        assert code == 102 and len(body) == 32772
+        blocks += 1
+        if blocks == 3:
+            # A peer may coalesce the request. Upload must still progress.
+            assert read(peer, 10) == probe
+        if blocks == 4:
+            # Input can bypass the pending probe even with no reply.
+            assert read(peer, 16) == b"".join(pack(">BBxxI", 4, down, 97) for down in (1, 0))
     tx, _ = receive(1, request)
     # A file created after choosing the destination must survive the final rename.
     (folder / "late.bin").write_bytes(b"original")
@@ -108,6 +155,17 @@ def transfer(peer, folder):
     peer.sendall(message(100, tx, summary(3)) + message(101, tx, item(b"A B.bin", 3)) +
                  message(103, tx, pack(">HI", 1, 3) + field(zlib.compress(b"four"))))
     receive(5, b"")
+    # Opted-in saves stop on a real press and a wheel event, not a move or release.
+    tx, _ = receive(1, request)
+    assert read(peer, 12) == pack(">BBHH", 5, 0, 2, 3) * 2
+    assert receive(5, b"")[0] == tx
+    assert read(peer, 12) == b"".join(pack(">BBHH", 5, btn, 2, 3) for btn in (1, 0))
+    tx, _ = receive(1, request)
+    assert receive(5, b"")[0] == tx
+    event = read(peer, 58)
+    assert event[:8] == bytes.fromhex("170000360001000b")
+    assert unpack(">iii", event[26:38]) == (0, 40, 0)
+    assert unpack(">HH", event[-4:]) == (4, 3)
     # Cancel in flight, then interleave the old response with the next operation.
     tx, _ = receive(1, request)
     partial = (message(100, tx, summary(70000)) + message(101, tx, item(b"A B.bin", 70000)) +
@@ -126,6 +184,7 @@ def transfer(peer, folder):
     incoming = item(b"A B.bin", 3)[:-1]
     peer.sendall(message(101, new_tx, incoming[:58] + b"\xff" * 8 + incoming[66:]))
     peer.sendall(message(102, new_tx, field(b"new")) + message(104, new_tx, b""))
+    assert read(peer, 16) == b"".join(pack(">BBxxI", 4, down, 98) for down in (1, 0))
     # One encrypted transaction carries the complete tree in pre-order.
     def entry(name, depth, size=None, kind=None):
         name = name.encode()
@@ -138,7 +197,8 @@ def transfer(peer, folder):
     def tree(files, folders, size):
         return pack(">II5QI", 0, 0, size, size, files, 0, folders, 0)
 
-    tx, _ = receive(1)
+    tx, next_path = receive(1)
+    assert next_path.endswith(b"/Users/test/Project\0"), "Should not start a stopped batch's next item"
     frames = [message(100, tx, tree(3, 3, 10)), message(101, tx, entry("Project", 0)),
               message(101, tx, entry("子目录", 1)), message(101, tx, entry("empty", 2)),
               message(101, tx, entry("a.txt", 2, 5))]

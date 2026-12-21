@@ -27,7 +27,7 @@ void Canvas::reset() {
     screen.Reset();
 }
 
-void Canvas::preparePrint(HDC dc, int width, int height) {
+void Canvas::preparePrint(HDC dc, const RECT& area) {
     // RDP may omit a window's GPU surface from PrintWindow. Render the same
     // scene to the supplied device context without reading the desktop.
     reset();
@@ -35,7 +35,6 @@ void Canvas::preparePrint(HDC dc, int width, int height) {
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
     ComPtr<ID2D1DCRenderTarget> print;
     require(factory->CreateDCRenderTarget(&props, print.GetAddressOf()));
-    RECT area{0, 0, width, height};
     require(print->BindDC(dc, &area));
     target = print;
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -84,7 +83,7 @@ bool Canvas::upload(Frames& frames, Viewport& view) {
             auto area = D2D1::RectU(r.x, r.y, r.x + r.width, r.y + r.height);
             require(bitmap->CopyFromMemory(&area, pixels + r.y * w + r.x, w * 4));
         }
-    });
+    }, screen ? Frames::Present : Frames::Snapshot);
     return updated;
 }
 
@@ -200,6 +199,15 @@ float Canvas::textWidth(std::wstring_view text, int size, bool bold) {
     DWRITE_TEXT_METRICS metrics{};
     require(layout->GetMetrics(&metrics));
     return std::ceil(metrics.width);
+}
+
+void Canvas::paragraph(std::wstring_view text, Rect r, int size, Color color, bool bold, DWRITE_TEXT_ALIGNMENT align) {
+    ComPtr<IDWriteTextLayout> layout;
+    require(fonts->CreateTextLayout(text.data(), UINT32(text.size()), textFormat(text, size, bold),
+                                    r.right - r.left, r.bottom - r.top, layout.GetAddressOf()));
+    require(layout->SetTextAlignment(align));
+    require(layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP));
+    target->DrawTextLayout({r.left, r.top}, layout.Get(), ink(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 void Canvas::label(std::wstring_view text, Rect r, int size, Color c, bool bold,

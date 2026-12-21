@@ -1,6 +1,7 @@
 """Local packaging rehearsal with a disposable GPG home. Requires a Release build and GnuPG."""
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,19 @@ def exercise(build, temp, gpg, env):
 
     check(fingerprint, True)
     check(wrong, False)
+
+    # The public v0.14 download set has no extra source ZIP attachments.
+    public = temp / "public-downloads"
+    public.mkdir()
+    for name in ("CorgiDesk.exe", package.TAG + "-windows-x64.zip", verify_release.MANIFEST,
+                 verify_release.SIGNATURE, verify_release.PUBLIC_KEY):
+        shutil.copyfile(target / name, public / name)
+    command = [sys.executable, str(ROOT / "tools/verify_release.py"), str(public),
+               "--fingerprint", fingerprint, "--public-only"]
+    subprocess.run(command, env=env, check=True)
+    (public / "CorgiDesk.exe").write_bytes(b"modified public executable")
+    rejected_public = subprocess.run(command, env=env, capture_output=True)
+    assert rejected_public.returncode != 0, "Changed public executable accepted"
 
     # Keep VERSION and the input EXE unchanged. Only change a disposable source copy.
     checkout = temp / "checkout"

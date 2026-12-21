@@ -20,6 +20,7 @@ public:
                   std::shared_ptr<ClipboardFiles> cache, std::shared_ptr<FileReceipt> receipt);
     void cancel(Buffer&);
     bool sending() const { return state == State::Sending; }
+    bool receiving() const { return state == State::Summary || state == State::Item || state == State::Data; }
     void sendChunk(Buffer&);
     FileProgress progress() const {
         return {offset, total, state != State::Idle && state != State::Summary, items, itemCount, currentName};

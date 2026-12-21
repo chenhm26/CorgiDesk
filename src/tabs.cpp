@@ -55,22 +55,35 @@ void Window::activateTab() {
         if (w == this || !w->selected) continue;
         if (!IsWindowEnabled(w->hwnd)) return;
         if (w->fullscreen) w->setFullscreen(false);
+        if (viewing && w->viewing) {
+            focus = w->focus != Empty ? Sidebar : Empty;
+            sideOpen = w->sideOpen;
+            sideFocus = sideOpen && w->sideFocus != Empty ? SideClose : Empty;
+            sideScroll = sideWheel = 0;
+            setSize(width, height);
+        }
         if (w->viewing && viewing && !IsIconic(w->hwnd) && !IsZoomed(w->hwnd) && !IsZoomed(hwnd)) {
             RECT bounds{};
             GetWindowRect(w->hwnd, &bounds);
             SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        if (w->devicePage == Nearby) w->showDevices(MyDevices);
+        if (w->devicePage) {
+            w->leaveDevices();
+            if (w->devicePage == Nearby) w->devicePage = MyDevices;
+        }
         w->leaveDesktop();
         w->selected = false;
         ShowWindow(w->hwnd, SW_HIDE);
     }
+    bool entering = !selected;
     selected = true;
-    if (devicePage) {
+    if (devicePage && entering) {
         deviceError = !devices.load();
         historyError = !reloadHistory();
         filterDevices();
+        SetTimer(hwnd, lookupTimer, 400, nullptr);
+        checkDevices();
     }
     ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
     SetActiveWindow(hwnd);
@@ -83,7 +96,15 @@ void Window::activateTab() {
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
-void Window::newTab() {
+void Window::openDevices() {
+    for (auto* other : tabs()) {
+        if (other->devicePage) return other->activateTab();
+    }
+    if (!viewing && !session) return showDevices(MyDevices, true);
+    newTab(true);
+}
+
+void Window::newTab(bool devicesHome) {
     auto item = std::make_unique<Window>(workspace);
     item->group = group;
     item->chinese = chinese;
@@ -98,6 +119,7 @@ void Window::newTab() {
     workspace.windows.push_back(std::move(item));
     updateTabs();
     next->activateTab();
+    if (devicesHome) next->showDevices(MyDevices, true);
 }
 
 bool Window::sharesEndpoint(bool sameAccount) const {
@@ -126,8 +148,7 @@ std::wstring Window::tabDescription() const {
         if (sharesEndpoint(true)) {
             title += highPerformance ? tr(L" · 高性能", L" · High Performance") : tr(L" · 标准", L" · Standard");
             const bool sharing = viewing ? clip.enabled : shareClipboard;
-            title += readOnly ? tr(L" · 共享暂停", L" · Sharing paused") :
-                     sharing ? tr(L" · 共享开启", L" · Sharing on") : tr(L" · 共享关闭", L" · Sharing off");
+            title += !readOnly && sharing ? tr(L" · 共享开启", L" · Sharing on") : tr(L" · 共享关闭", L" · Sharing off");
         }
     }
     return title + L"  ·  " + tabStatus();
@@ -160,14 +181,20 @@ void Window::drawTabs() {
     const float captions = fullscreen ? 0.f : (viewing ? 3.f : 2.f) * captionWidth();
     const float moveX = w - captions - 96;
     const int count = int(groupTabs.size());
-    const int capacity = std::clamp(int((moveX - 60) / 190), 1, 8);
+    const int capacity = std::clamp(int((moveX - 104) / 190), 1, 8);
     const int active = int(std::ranges::find(groupTabs, this) - groupTabs.begin());
     const int start = std::max(0, active - capacity + 1);
     const int shown = std::min(count, capacity);
-    const float span = std::min(264.f, (moveX - 60 - (count > capacity ? 36 : 0)) / shown);
+    const float span = std::min(264.f, (moveX - 104 - (count > capacity ? 36 : 0)) / shown);
     canvas.fill(box(0, 0, w, strip()), ui.panel);
     canvas.line(0, strip() - 1, w, strip() - 1, ui.separator);
 
+    drawDeviceButton(float(strip()));
+    if (!tabbed) {
+        drawnTabs.clear();
+        drawSingleTitle(w - captions - 16, true);
+        return;
+    }
     auto tabButton = [&](Id id, Rect bounds) {
         if (viewing) buttons.push_back({id, bounds});
         else homeButton(id, bounds, 6);
@@ -185,11 +212,12 @@ void Window::drawTabs() {
         auto item = groupTabs[start + i];
         auto id = Id(TabRow + i);
         drawnTabs.push_back(item);
-        const float x = 10 + i * span;
-        auto bounds = box(x, 4, span - 6, 36);
+        const float x = 52 + i * span;
+        auto bounds = box(x, 3, span - 6, 38);
         const bool current = item == this;
-        if (current || hover == id) canvas.fill(bounds, current ? ui.surface : ui.hover, 7);
-        if (current) canvas.fill(box(x + 8, 41, span - 22, 3), ui.primary, 1);
+        if (current || hover == id) canvas.fill(bounds, current ? ui.raised : ui.hover, 6);
+        if (current) canvas.fill(box(x, 41, span - 6, 3), ui.primary, 1);
+        else if (i + 1 < shown) canvas.line(x + span - 3, 11, x + span - 3, 33, ui.border);
         tabButton(id, bounds);
 
         auto title = item->viewing && !item->sessionAlias.empty() ? item->sessionAlias : item->tabTitle();
@@ -198,9 +226,9 @@ void Window::drawTabs() {
         const float end = bounds.right - (current ? 36 : 12);
         const bool steady = item->viewing && !item->inputPaused() && !item->pendingReview && item->fileQueue.empty();
         std::wstring status;
-        if (steady) status = item->tabPermission();
+        if (steady) status = item->readOnly ? tr(L"只读", L"View only") : tr(L"控制中", L"Control");
         else if (item->session || item->lastReport) status = item->tabStatus();
-        const float statusWidth = steady ? (item->chinese ? 38 : 58) : 0;
+        const float statusWidth = steady ? (item->chinese ? 43 : 60) : 0;
         const bool stacked = !status.empty() && (!steady || end - x - statusWidth < 146);
         const float titleWidth = end - x - 12 - (stacked || status.empty() ? 0 : statusWidth + 10);
         auto name = box(x + 12, stacked ? 2 : 4, titleWidth, stacked ? 20 : 36);
@@ -215,15 +243,14 @@ void Window::drawTabs() {
         if (!status.empty()) {
             const bool warning = item->readOnly || item->pendingReview || item->inputPaused();
             auto r = stacked ? box(x + 12, 22, end - x - 12, 18) : box(end - statusWidth, 4, statusWidth, 36);
-            canvas.label(status, r, 12, warning ? ui.warning : item->viewing ? ui.secure : ui.muted);
+            canvas.label(status, r, 12, warning ? ui.warning : !item->fileQueue.empty() ? ui.accent : item->viewing ? ui.secure : ui.muted);
         }
         if (current) tool(CloseTab, box(x + span - 39, 7, 30, 30), L'\uE8BB');
     }
-    tool(AddTab, box(12 + shown * span, 6, 36, 32), L'\uE710');
+    tool(AddTab, box(52 + shown * span, 6, 36, 32), L'\uE710');
     if (count > capacity) tool(TabList, box(moveX - 36, 6, 32, 32), L'\uE70D');
     tool(MoveTab, box(moveX, 6, 78, 32), 0);
-    if (showTip && hover >= AddTab && hover < TabEnd) drawTip(hover);
-    else if (!viewing && GetFocus() == hwnd && focus >= AddTab && focus < TabEnd) drawTip(focus);
+    if (!viewing && GetFocus() == hwnd && focus >= AddTab && focus < TabEnd) drawTip(focus);
 }
 
 void Window::tabAction(Id id) {
@@ -299,7 +326,19 @@ void Window::closeWindow() {
 }
 
 void Window::closeTab(bool all) {
+    // Never send keys to a hidden tab or silently bypass its lock preference.
+    if (all) {
+        for (auto w : tabs()) {
+            if (w != this && w->viewing && w->lockOnLeave) {
+                w->activateTab();
+                w->clipNotice(tr(L"此标签已选离开时锁屏，请单独核对并断开", L"Check this tab and disconnect it separately to lock it."));
+                return;
+            }
+        }
+    }
     if (!confirmClose(all) || !hwnd) return;
+    if (lockOnLeave && !lockBeforeLeaving()) return;
+    if (!confirmCleanup(all)) return;
     auto other = tabs();
     std::erase(other, this);
     if (all) {
@@ -310,14 +349,15 @@ void Window::closeTab(bool all) {
 }
 
 bool Window::checkDuplicate(const Endpoint& target) {
-    SessionTarget request{target, getText(username), highPerformance, readOnly, shareClipboard, workspace.network.current()};
+    SessionTarget request{target, getText(username), highPerformance, readOnly, shareClipboard, workspace.network.current(), macKeys && copyKeys};
     Window* match{};
     std::wstring details;
     auto compare = [&](Window& w) {
         auto ep = parseEndpoint(w.host);
         if (!ep) return std::vector{Difference::Unavailable};
         SessionTarget live{*ep, w.sessionUser, w.highPerformance, w.readOnly,
-                           w.viewing ? w.clip.enabled : w.shareClipboard, w.loginNetwork};
+                           w.viewing ? w.clip.enabled : w.shareClipboard, w.loginNetwork,
+                           w.macKeys && (w.viewing ? w.clip.shortcuts : w.copyKeys)};
         return differences(live, request, w.viewing && !w.inputPaused() && IsWindowEnabled(w.hwnd));
     };
     auto name = [&](Difference difference) {

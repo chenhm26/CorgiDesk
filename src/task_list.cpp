@@ -20,6 +20,7 @@ const wchar_t* taskLabel(TaskState state, bool zh) {
 const wchar_t* taskError(ClipCode code, bool zh) {
     switch (code) {
     case ClipCode::Changed: return zh ? L"已停止或连接中断" : L"Stopped or disconnected";
+    case ClipCode::StoppedForInput: return zh ? L"操作 Mac 时已停止，重试将从头接收" : L"Stopped on input. Retry from the beginning.";
     case ClipCode::Timeout: return zh ? L"传输超时" : L"Timed out";
     case ClipCode::Exists: return zh ? L"名称冲突，请检查目标目录" : L"Name conflict. Check the destination.";
     case ClipCode::SourceChanged: return zh ? L"源已变化，请重新选择" : L"Source changed. Select it again.";
@@ -224,7 +225,10 @@ void Window::retryFiles(std::shared_ptr<TransferBatch> batch, TransferItems item
     uploadDirectory = batch->directory;
     try {
         if (!uploadDirectory.empty()) return scanFiles();
-        if (!clipboardFocus(hwnd)) return clearFileQueue();
+        if (!clipboardFocus(hwnd)) {
+            clearFileQueue();
+            return clipNotice(tr(L"请将远程窗口切回前台，再重试接收", L"Bring the remote window to the front and retry."));
+        }
         clipSequence = clipboardSequence(hwnd);
         allowFinderKey = true;
         requestFinderPath(FinderRequest::Retry);

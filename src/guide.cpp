@@ -23,9 +23,9 @@ void Window::showGuide() {
             L"Sign in as the allowed Mac user. In Terminal, type whoami and press Return.")},
         {tr(L"回到 Windows 连接 Mac", L"Connect from Windows"),
          tr(L"让两台电脑接入同一可信局域网。核对 Mac 地址，填入短用户名和 Mac 登录密码。\r\n"
-            L"首次使用选「均衡」，保持「高性能」关闭，点「连接到 Mac」。",
+            L"首次使用选「标准」和「均衡」，点「连接到 Mac」。",
             L"Use a trusted local network. Check the Mac address and enter the short name and\r\n"
-            L"Mac login password. Choose Balanced, leave High Performance off and click Connect to Mac.")},
+            L"Mac login password. Choose Standard and Balanced, then click Connect to Mac.")},
     };
     Dialog guide{Dialog::Guide, chinese, steps[0].title};
     auto show = [&](HWND dialog) {
@@ -74,7 +74,7 @@ void Dialog::drawGuide(Canvas& c, const Palette& ui) const {
     };
     auto toggle = [&](float x, float y, bool on) {
         c.fill(box(x, y, 38, 22), on ? ui.primary : ui.track, 11);
-        c.dot(x + (on ? 27 : 11), y + 11, 8, white);
+        c.dot(x + (on ? 27 : 11), y + 11, 8, ui.highContrast && !on ? ui.surface : ui.primaryInk);
     };
     const auto sharing = text(L"屏幕共享", L"Screen Sharing");
     if (guidePage == 0) {
@@ -112,7 +112,7 @@ void Dialog::drawGuide(Canvas& c, const Palette& ui) const {
         c.label(text(L"alex   ·   示例用户", L"alex   ·   Example user"), box(96, 270, 325, 38), 14, ui.ink);
         selected(box(52, 318, 37, 34), L"＋");
         c.fill(box(501, 318, 93, 34), ui.primary, 7);
-        c.center(text(L"完成", L"Done"), box(501, 318, 93, 34), 14, white, true);
+        c.center(text(L"完成", L"Done"), box(501, 318, 93, 34), 14, ui.primaryInk, true);
         hint(L"使用 Mac 登录密码即可。无需开启单独的 VNC 密码或允许任何人请求控制。",
              L"Use the Mac login password. Leave the separate VNC password option off.");
     } else if (guidePage == 2) {
@@ -124,7 +124,7 @@ void Dialog::drawGuide(Canvas& c, const Palette& ui) const {
         selected(box(49, 256, 244, 42), L"192.168.1.20");
         c.label(text(L"填入「Mac 地址」", L"Use for Mac address"), box(50, 310, 246, 32), 14, ui.ink);
         c.fill(box(351, 181, 23, 21), ui.primary, 4);
-        c.center(L">_", box(351, 180, 23, 21), 13, white, true);
+        c.center(L">_", box(351, 180, 23, 21), 13, ui.primaryInk, true);
         c.label(text(L"终端", L"Terminal"), box(382, 178, 210, 28), 15, ui.ink, true);
         c.label(L"whoami", box(353, 221, 247, 28), 15, ui.muted);
         selected(box(353, 256, 244, 42), L"alex");
@@ -143,13 +143,14 @@ void Dialog::drawGuide(Canvas& c, const Palette& ui) const {
         field(0, text(L"Mac 地址", L"Mac address"), L"192.168.1.20");
         field(1, text(L"用户名", L"Username"), L"alex");
         field(2, text(L"密码", L"Password"), L"• • • • • • • •");
-        selected(box(342, 194, 252, 38), text(L"均衡", L"Balanced"));
-        c.label(text(L"高性能", L"High Performance"), box(344, 247, 197, 32), 14, ui.ink);
-        toggle(556, 252, false);
+        c.label(text(L"连接模式", L"Connection mode"), box(344, 171, 248, 23), 13, ui.muted);
+        selected(box(342, 194, 252, 36), text(L"标准", L"Standard"));
+        c.label(text(L"画面预设", L"Picture preset"), box(344, 234, 248, 23), 13, ui.muted);
+        selected(box(342, 257, 252, 36), text(L"均衡", L"Balanced"));
         c.fill(box(342, 308, 252, 42), ui.primary, 8);
-        c.center(text(L"连接到 Mac   →", L"Connect to Mac   →"), box(342, 308, 252, 42), 15, white, true);
-        hint(L"进入桌面后，点顶栏「剪贴板」即可按需开启共享。断开后共享恢复关闭。",
-             L"Enable sharing in Clipboard on the viewer toolbar. It resets on disconnect.");
+        c.center(text(L"连接到 Mac   →", L"Connect to Mac   →"), box(342, 308, 252, 42), 15, ui.primaryInk, true);
+        hint(L"点顶栏「共享已关」可开启本次共享。切换只读或断开连接会关闭共享。",
+             L"Click Sharing off to share. View only or disconnecting turns sharing off.");
     }
 }
 

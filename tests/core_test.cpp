@@ -1,6 +1,7 @@
 #include "viewport.hpp"
 #include "endpoint.hpp"
 #include "motion.hpp"
+#include "codec_status.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -141,6 +142,28 @@ void iconFeedback() {
     CHECK(icon.at(1850) == 1);
 }
 
+void audioStatusMatchesEachReport() {
+    CodecStatus live{.encoding = 123, .hardware = true, .mediaActive = true};
+    CHECK(live.label() == L"Apple H.264   GPU");
+    live.audioFrames = 1;
+    const auto playing = live;
+    live.soundError = true;
+    const auto failed = live;
+    live.muted = true;
+    live.soundError = false;
+    CHECK(live.label() == L"Apple H.264   GPU");
+    live.muted = false;
+    CHECK(live.label() == L"Apple H.264 + AAC   GPU");
+    CHECK(failed.soundError && failed.label() == L"Apple H.264   GPU");
+    CHECK(!playing.soundError && playing.label() == L"Apple H.264 + AAC   GPU");
+    live.hardware = false;
+    live.encoding = 100;
+    CHECK(live.label() == L"Apple HEVC + AAC   CPU");
+    live.mediaActive = false;
+    live.encoding = 1011;
+    CHECK(live.label() == L"Apple DCT   CPU");
+}
+
 int main() {
     try {
         fitsEveryPixel();
@@ -151,6 +174,7 @@ int main() {
         parsesEndpoints();
         switchMotion();
         iconFeedback();
+        audioStatusMatchesEachReport();
         std::cout << "Viewport and endpoint tests passed\n";
     } catch (const std::exception& ex) {
         std::cerr << "Failed: " << ex.what() << '\n';

@@ -1,8 +1,10 @@
 """Exercise history in an isolated user folder with private loopback servers."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
+import select
+import socket
 import sys
 import tempfile
 import time
@@ -10,7 +12,8 @@ import time
 from ui_viewer import launch_viewer
 from loopback import handshake, listener, secure_desktop
 from ui_smoke import (check_dialog, check_grouped_fields, desktop, fill, find_viewer, home_click, home_point, key,
-                      menu_items, owned_dialog, quiet_environment, send, snapshot, user, value_of, wait_for,
+                      menu_items, owned_dialog, paint_controls, quiet_environment, send, size, snapshot, user,
+                      value_of, wait_for, system_dark,
                       WM_LBUTTONDOWN, WM_LBUTTONUP)
 
 
@@ -51,10 +54,15 @@ def viewer(folder, upgrade=None, keep_center=False):
             snapshot(dialog, "legacy")
             send(user.GetDlgItem(dialog, upgrade), 0xf5, 0, 0)
             wait_for(lambda: user.IsWindowEnabled(window))
-        time.sleep(0.15)
-        if not keep_center and user.IsWindowVisible(user.GetDlgItem(window, 200)):
-            key(window, 0x1b)  # Leave the new home page before testing the original form.
-            wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
+        if keep_center:
+            # The connection form is created before the saved devices load.
+            wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 200)))
+        else:
+            time.sleep(0.15)
+            if user.IsWindowVisible(user.GetDlgItem(window, 200)):
+                key(window, 0x1b)  # Leave the new home page before testing the original form.
+                wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
+        paint_controls(window)
         yield window
         send(window, 0x10, 0, 0)
         assert proc.wait(timeout=4) == 0
@@ -75,13 +83,36 @@ def endpoint(server):
     return host if port == 5900 else f"{host}:{port}"
 
 
-def login(window, server, ok=True, mode="denied"):
+def reserved(stack, ipv6=False):
+    # Startup now checks visible endpoints. Never send probes to fictional names or non-test hosts.
+    sock = stack.enter_context(closing(socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET)))
+    sock.bind(("::1" if ipv6 else "127.0.0.1", 0))
+    return f"[::1]:{sock.getsockname()[1]}" if ipv6 else endpoint(sock)
+
+
+def accept_login(server):
+    # A saved-device status check closes immediately. Only a login waits for our RFB banner.
+    while True:
+        peer, _ = server.accept()
+        if not select.select([peer], [], [], 0.06)[0]:
+            return peer
+        with peer:
+            assert not peer.recv(1), "A port check must not send credentials"
+
+
+def login(window, server, ok=True, mode="denied", changed=False):
     password = user.GetDlgItem(window, 103)
     assert value_of(user.GetDlgItem(window, 101)) == endpoint(server)
     username = value_of(user.GetDlgItem(window, 102)).encode()
     fill(password, "fixture-secret")
-    send(window, 0x111, 1, 0)
-    with closing(server.accept()[0]) as peer:
+    if changed:
+        user.PostMessageW(window, 0x111, 1, 0)
+        review = owned_dialog(window, 402)
+        assert "127.0.0.1:" + str(server.getsockname()[1]) in value_of(user.GetDlgItem(review, 402))
+        send(user.GetDlgItem(review, 1), 0xf5, 0, 0)
+    else:
+        send(window, 0x111, 1, 0)
+    with closing(accept_login(server)) as peer:
         if ok:
             channel = secure_desktop(peer, "mac", 3840, 2160, username=username, password=b"fixture-secret")
             channel.sendall(desktop())
@@ -93,16 +124,19 @@ def login(window, server, ok=True, mode="denied"):
     assert send(password, 0x0e, 0, 0) == 0  # WM_GETTEXTLENGTH
 
 
-def connect(window, server, ok, remember=False):
+def connect(window, server, ok, remember=False, changed=False):
     fill(user.GetDlgItem(window, 101), endpoint(server))
     fill(user.GetDlgItem(window, 102), "desktop")
     if remember:
         click(window, "save_address")
-    login(window, server, ok)
+    login(window, server, ok, changed=changed)
     return endpoint(server)
 
 
 def dialog_click(window, control):
+    if control in ("about", "privacy"):
+        menu_items(window, "help", select=513 if control == "about" else 512)
+        return
     x, y = home_point(window, control)
     point = (y << 16) | x
     user.PostMessageW(window, WM_LBUTTONDOWN, 1, point)
@@ -124,6 +158,8 @@ def setup_guide(window, language):
     for page, word in enumerate(words):
         wait_for(lambda: word in value_of(instructions))
         assert bool(user.IsWindowEnabled(back)) == (page > 0)
+        if page == 3:
+            assert ("标准" if language == "zh" else "Standard") in value_of(instructions)
         if page == 1:
             send(back, 0xf5, 0, 0)
             assert words[0] in value_of(instructions)
@@ -216,8 +252,9 @@ def clear(window, accept):
     time.sleep(0.1)
 
 
-def pressed_language(window, name):
-    x, y = home_point(window, "language")
+def pressed_settings(window, name):
+    x, y = home_point(window, "settings")
+    x -= round(19 * size(window)[0] / 840)
     send(window, WM_LBUTTONDOWN, 1, (y << 16) | x)
     try:
         time.sleep(0.25)
@@ -234,20 +271,18 @@ def preferences(folder):
     path.parent.mkdir()
     path.write_text("[Interface]\nMotion=1\nChimes=0\nTheme=1\n", encoding="ascii")
     with viewer(folder) as win:
-        assert menu_items(win, "motion", checked=True) == {2}
-        assert menu_items(win, "theme", checked=True) == {2}
+        assert menu_items(win, "settings", checked=True) == {502}
         assert snapshot(win, "light-start")(8, 8)[2] > 225
-        animated = pressed_language(win, "press-animated")
-        click(win, "motion")
-        assert menu_items(win, "motion", checked=True) == {3}
-        assert animated != pressed_language(win, "press-static")
-        click(win, "motion")
-        click(win, "theme")
+        pressed = pressed_settings(win, "legacy-motion-on")
+    path.write_text("[Interface]\nMotion=2\nChimes=0\nTheme=1\n", encoding="ascii")
+    with viewer(folder) as win:
+        send(win, 0x1a, 0, 0)  # WM_SETTINGCHANGE
+        assert pressed_settings(win, "legacy-motion-off") == pressed, "Only Windows controls motion"
+        menu_items(win, "settings", select=503)
         click(win, "chime")
         assert "Chimes=1" in path.read_text(encoding="ascii")
     with viewer(folder) as win:
-        assert menu_items(win, "motion", checked=True) == {2}
-        assert menu_items(win, "theme", checked=True) == {3}
+        assert menu_items(win, "settings", checked=True) == {503, 507}
         assert snapshot(win, "dark-start")(8, 8)[2] < 100
         click(win, "chime")
         assert "Chimes=0" in path.read_text(encoding="ascii")
@@ -274,7 +309,7 @@ def accounts(folder, one, two):
         fill(username, "bob")
         click(win, "save_address")
         click(win, "save_username")
-        login(win, two)
+        login(win, two, changed=True)
 
     saved = [second + "\tbob", first + "\talice"]
     assert records(path) == saved
@@ -338,7 +373,7 @@ def accounts(folder, one, two):
         assert not value_of(user.GetDlgItem(win, 102))
 
 
-def exercise(folder):
+def exercise(folder, stack):
     # Keep using the same profile directory, including after Clear all.
     path = Path(folder) / "FrameFit" / "history.txt"
     path.parent.mkdir()
@@ -353,8 +388,8 @@ def exercise(folder):
         assert not path.exists()
         first = connect(win, server, True, remember=True)
         assert records(path) == [first]
-        second = connect(win, other, True, remember=True)
-        connect(win, server, True)
+        second = connect(win, other, True, remember=True, changed=True)
+        connect(win, server, True, changed=True)
         assert records(path) == [first, second]
 
     with viewer(folder) as win:
@@ -392,7 +427,7 @@ def exercise(folder):
         first_language = privacy(win)
         about(win, first_language)
         setup_guide(win, first_language)
-        click(win, "theme")
+        menu_items(win, "settings", select=502 if system_dark() else 503)
         click(win, "language")
         check_grouped_fields(win)
         snapshot(win, "connect-other")
@@ -402,8 +437,8 @@ def exercise(folder):
         setup_guide(win, second_language)
         assert not path.exists()
 
-    # Only fictional addresses appear in the screenshot fixture.
-    path.write_text("mac-mini.local\talex\nstudio.local:5901\ttaylor\n192.0.2.15\n[2001:db8::42]:5910\n",
+    examples = [reserved(stack, ipv6=(i == 3)) for i in range(9)]
+    path.write_text(f"{examples[0]}\talex\n{examples[1]}\ttaylor\n{examples[2]}\n{examples[3]}\n",
                     encoding="utf-16")
     original = path.read_bytes()
     with viewer(folder, upgrade=2) as win, closing(listener()) as server:  # Cancel
@@ -421,20 +456,20 @@ def exercise(folder):
         snapshot(win, "history")
         key(win, 0x28)
         key(win, 0x0d)
-        assert value_of(user.GetDlgItem(win, 101)) == "studio.local:5901"
+        assert value_of(user.GetDlgItem(win, 101)) == examples[1]
         assert value_of(user.GetDlgItem(win, 102)) == "taylor"
         click(win, "reveal")
         user.PostMessageW(user.GetDlgItem(win, 101), 0x100, 0x28, 1)
         wait_for(lambda: send(user.GetDlgItem(win, 103), 0xd2, 0, 0) != 0)
         key(win, 0x28)
         key(win, 0x2e)  # Delete the second address.
-        assert all("studio.local:5901" not in line for line in records(path))
+        assert all(examples[1] not in line for line in records(path))
         assert not value_of(user.GetDlgItem(win, 101))
         assert not value_of(user.GetDlgItem(win, 102))
         key(win, 0x1b)
 
     assert not (Path(folder) / "CorgiDesk").exists()
-    path.write_text("".join(f"studio-{i}.local:5910\tscreen{i}\n" for i in range(9)) +
+    path.write_text("".join(f"{examples[i]}\tscreen{i}\n" for i in range(9)) +
                     "remote-screen-sharing-office.example.test:5912\tlong-username\n", encoding="utf-16")
     with viewer(folder, upgrade=6) as win:
         click(win, "language")
@@ -448,10 +483,10 @@ def exercise(folder):
     # Prefer the most recent existing profile, never fall back after a user clears a list.
     previous = Path(folder) / "KoalaDesk" / "history.txt"
     previous.parent.mkdir()
-    previous.write_text("my-corgi.local\talex\n", encoding="utf-16")
+    previous.write_text(f"{examples[0]}\talex\n", encoding="utf-16")
     with viewer(folder, upgrade=6) as win:
-        assert value_of(user.GetDlgItem(win, 101)) == "my-corgi.local"
-        assert records(previous) == ["my-corgi.local\talex"]
+        assert value_of(user.GetDlgItem(win, 101)) == examples[0]
+        assert records(previous) == [f"{examples[0]}\talex"]
     with viewer(folder) as win:
         assert value_of(user.GetDlgItem(win, 102)) == "alex"
     assert not (Path(folder) / "CorgiDesk").exists()
@@ -459,7 +494,7 @@ def exercise(folder):
     with viewer(folder) as win:
         assert not value_of(user.GetDlgItem(win, 101))
         assert records(path)
-        assert records(previous) == ["my-corgi.local\talex"]
+        assert records(previous) == [f"{examples[0]}\talex"]
 
 
 if __name__ == "__main__":
@@ -467,6 +502,6 @@ if __name__ == "__main__":
         preferences(settings)
     with tempfile.TemporaryDirectory() as settings, closing(listener()) as one, closing(listener()) as two:
         accounts(settings, one, two)
-    with tempfile.TemporaryDirectory() as settings:
-        exercise(settings)
+    with tempfile.TemporaryDirectory() as settings, ExitStack() as stack:
+        exercise(settings, stack)
     print("Opt-in, DPAPI, immediate deletion, plaintext import and bilingual privacy notice passed")

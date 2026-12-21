@@ -8,6 +8,91 @@
 
 namespace fit {
 
+std::optional<WakePacket> wakePacket(std::wstring_view hardware) {
+    const int stride = hardware.size() == 12 ? 2 : 3;
+    if (stride == 3 && (hardware.size() != 17 || (hardware[2] != L':' && hardware[2] != L'-'))) return {};
+    auto hex = [](wchar_t c) {
+        if (c >= L'0' && c <= L'9') return int(c - L'0');
+        if (c >= L'A' && c <= L'F') return int(c - L'A') + 10;
+        if (c >= L'a' && c <= L'f') return int(c - L'a') + 10;
+        return -1;
+    };
+    WakePacket packet{};
+    std::fill_n(packet.begin(), 6, 0xff);
+    bool nonzero = false;
+    for (int i = 0; i < 6; ++i) {
+        if (stride == 3 && i && hardware[stride * i - 1] != hardware[2]) return {};
+        int a = hex(hardware[stride * i]), b = hex(hardware[stride * i + 1]);
+        if (a < 0 || b < 0) return {};
+        nonzero |= a || b;
+        for (int j = 1; j <= 16; ++j) packet[j * 6 + i] = uint8_t(a * 16 + b);
+    }
+    if (!nonzero || (packet[6] & 1)) return {}; // Refuse multicast and broadcast addresses.
+    return packet;
+}
+
+std::wstring normalizeHardware(std::wstring_view hardware) {
+    auto packet = wakePacket(hardware);
+    if (!packet) return {};
+    constexpr wchar_t digits[] = L"0123456789ABCDEF";
+    std::wstring value;
+    for (size_t i = 6; i < 12; ++i) {
+        if (i > 6) value += L':';
+        value += digits[(*packet)[i] >> 4];
+        value += digits[(*packet)[i] & 15];
+    }
+    return value;
+}
+
+void WakeAddresses::changed(uint64_t network) {
+    if (network == generation) return;
+    generation = network;
+    // Keep an explicit opt-out for this run, never the old network's addresses.
+    std::erase_if(entries, [](const Entry& item) { return !item.suppressed; });
+}
+
+void WakeAddresses::forget(std::wstring_view endpoint) {
+    auto key = History::normalize(endpoint);
+    std::erase_if(entries, [&](const Entry& item) { return History::same(key, item.endpoint); });
+}
+
+WakeAddresses::Entry& WakeAddresses::entry(const std::wstring& key) {
+    for (auto& item : entries)
+        if (History::same(key, item.endpoint)) return item;
+    return entries.emplace_back(Entry{key, {}});
+}
+
+void WakeAddresses::observe(uint64_t network, std::wstring_view endpoint, std::wstring_view hardware) {
+    changed(network);
+    auto key = History::normalize(endpoint);
+    auto value = normalizeHardware(hardware);
+    if (!network || key.empty() || value.empty()) return;
+    auto& item = entry(key);
+    if (item.suppressed) return;
+    for (const auto& known : item.addresses)
+        if (known.value == value) return;
+    item.addresses.push_back({std::move(value), false});
+}
+
+void WakeAddresses::assign(uint64_t network, std::wstring_view endpoint, std::wstring_view hardware) {
+    changed(network);
+    auto key = History::normalize(endpoint);
+    auto value = normalizeHardware(hardware);
+    if (!network || key.empty() || (value.empty() && !hardware.empty())) return;
+    auto& item = entry(key);
+    item.addresses.clear();
+    item.suppressed = value.empty();
+    if (!item.suppressed) item.addresses.push_back({std::move(value), true});
+}
+
+std::vector<WakeAddress> WakeAddresses::get(uint64_t network, std::wstring_view endpoint) {
+    changed(network);
+    auto key = History::normalize(endpoint);
+    for (const auto& item : entries)
+        if (History::same(key, item.endpoint)) return item.addresses;
+    return {};
+}
+
 static void WINAPI addressChanged(void* context, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) {
     ++*static_cast<std::atomic<uint64_t>*>(context);
 }

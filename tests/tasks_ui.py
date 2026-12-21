@@ -11,8 +11,8 @@ import zlib
 from apple_desktop import setup
 from apple_records import Records
 from loopback import handshake, listener, read, rect, update
-from ui_smoke import (fill, find_viewer, home_click, menu_items, owned_dialog, quiet_environment, send, snapshot,
-                      transfer_dialog, user, value_of, wait_for, wait_for_desktop)
+from ui_smoke import (confirm_retry_exit, fill, find_viewer, home_click, key, menu_items, owned_dialog, quiet_environment,
+                      send, size, snapshot, transfer_dialog, user, value_of, wait_for, wait_for_desktop, wait_for_keyboard)
 from ui_viewer import launch_viewer
 
 
@@ -115,7 +115,9 @@ def exercise(proc, server, root):
     with closing(connect()):
         assert {69, 70} <= menu_items(window, "transfer")
         menu_items(window, "transfer", select=65)
-        button(transfer_dialog(window), 1)
+        review = transfer_dialog(window)
+        assert not user.IsWindowVisible(user.GetDlgItem(review, 413))
+        button(review, 1)
         conn.send_record(record(200, upload(one), b"\0\0"))
         upload(two)  # disconnect before receipt
     with closing(connect("another")):
@@ -212,7 +214,7 @@ def exercise(proc, server, root):
         local = root / "save"
         local.mkdir()
         (local / two).write_bytes(b"original")
-        paths = ["/Users/test/" + two, "/Users/test/十二月报表"]
+        paths = ["/Users/test/" + two, "/Users/test/十二月报表", "/Users/test/waiting.bin"]
 
         def select_for_download(selection, path_text=None):
             menu_items(window, "transfer", select=69)
@@ -232,6 +234,15 @@ def exercise(proc, server, root):
         wait_for(lambda: not user.IsWindow(conflict))
         review = transfer_dialog(window)
         assert str(local / "文件 (2).txt") in value_of(user.GetDlgItem(review, 402))
+        switch = user.GetDlgItem(review, 413)
+        assert switch and user.IsWindowVisible(switch) and not send(switch, 0xf0, 0, 0)
+        for page in (411, 412):
+            assert not user.IsWindowVisible(user.GetDlgItem(review, page)), "Unexpected empty paging button"
+        hint = value_of(user.GetDlgItem(review, 414))
+        assert "从头" in hint or "from scratch" in hint, hint
+        button(review, 413)
+        wait_for(lambda: send(switch, 0xf0, 0, 0))
+        snapshot(review, "stop-on-input")
         button(review, 1)
 
         def download(path):
@@ -255,11 +266,37 @@ def exercise(proc, server, root):
         conn.send_record(record(104, download(paths[0])))
         tx = download(paths[1])
         wait_for(lambda: list(local.glob("*.part")))
-        menu_items(window, "transfer", select=64)
-        assert message(5)[0] == tx
+        width, height = size(window)
+        send(window, 0x200, 0, (height // 2 << 16) | (width // 2))
+        picture()  # Passive motion must not cancel or send the next request.
+        wait_for_keyboard(window)
+        key(window, ord("A"))
+        assert message(5) == (tx, b"")
+        assert packet(16) == b"".join(pack(">BBxxI", 4, down, 97) for down in (1, 0))
+        # Late data must neither commit the interrupted folder nor advance the batch.
+        conn.send_record(record(102, tx, field(b"x")) + record(104, tx))
+        picture()
         wait_for(lambda: not list(local.glob("*.part")))
         assert (local / two).read_bytes() == b"original"
         assert (local / "文件 (2).txt").read_bytes() == b""
+        assert not (local / "十二月报表").exists() and not (local / "waiting.bin").exists()
+        dialog = tasks()
+        summary = value_of(user.GetDlgItem(dialog, 401))
+        assert "剩余 2" in summary or "Remaining 2" in summary, summary
+        assert "waiting.bin" in select(dialog, 2) and user.IsWindowEnabled(user.GetDlgItem(dialog, 1))
+        details = select(dialog, 1)
+        assert "操作 Mac" in details or "input" in details, details
+        # A retry without focus cannot copy paths. A different selection cannot start a transfer.
+        assert user.SetPropW(window, "CorgiDeskTestInactive", 1)
+        button(dialog, 1)
+        wait_for(lambda: not user.IsWindow(dialog))
+        picture()
+        assert user.RemovePropW(window, "CorgiDeskTestInactive")
+        dialog = tasks()
+        select(dialog, 1)
+        button(dialog, 1)
+        finder(paths[2])
+        picture()
 
         def retry_folder():
             dialog = tasks()
@@ -268,15 +305,23 @@ def exercise(proc, server, root):
                 assert str(path) in details, "Missing staging path before retry"
             button(dialog, 1)
             finder(paths[1])
-            button(transfer_dialog(window), 1)
+            review = transfer_dialog(window)
+            assert not send(user.GetDlgItem(review, 413), 0xf0, 0, 0)
+            button(review, 1)
             return download(paths[1])
 
         # A file created by another program prevents cleanup. Each failed
         # attempt must stay visible even when a later attempt succeeds.
         leftovers = []
-        for _ in range(2):
+        for attempt in range(2):
             tx = retry_folder()
             staging = wait_for(lambda: next((p for p in local.glob("*.part") if (p / "empty").is_dir()), None))
+            if not attempt:
+                # The opt-in is per confirmation. The default keeps receiving during input.
+                wait_for_keyboard(window)
+                key(window, ord("B"))
+                assert packet(16) == b"".join(pack(">BBxxI", 4, down, 98) for down in (1, 0))
+                picture()
             (staging / "external.txt").write_bytes(b"keep")
             menu_items(window, "transfer", select=64)
             assert message(5)[0] == tx
@@ -347,7 +392,7 @@ def exercise(proc, server, root):
         conn.send_record(record(200, upload(numbered), b"\0\0"))
         picture()
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
-    send(window, 0x10, 0, 0)
+    confirm_retry_exit(window)
     assert proc.wait(timeout=5) == 0
 
 

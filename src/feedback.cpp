@@ -1,60 +1,139 @@
 #include "window.hpp"
 
 #include <mmsystem.h>
+#include <algorithm>
+#include <roapi.h>
+#include <winstring.h>
+#ifdef __MINGW32__
+// The same duplicate boolean specialization as in update_feed.cpp.
+#define ____FIReference_1_boolean_INTERFACE_DEFINED__
+#endif
+#include <windows.ui.viewmanagement.h>
 
 namespace fit {
 
+// Prefer the Windows text setting. A missing WinRT service must not prevent sign-in.
+static float systemTextScale() {
+    if (FAILED(RoInitialize(RO_INIT_SINGLETHREADED))) return 1;
+    double factor = 1;
+    {
+        HSTRING name{};
+        HSTRING_HEADER header{};
+        constexpr wchar_t type[] = L"Windows.UI.ViewManagement.UISettings";
+        ComPtr<IInspectable> object;
+        ComPtr<ABI::Windows::UI::ViewManagement::IUISettings2> settings;
+        if (SUCCEEDED(WindowsCreateStringReference(type, UINT32(std::size(type) - 1), &header, &name)) &&
+            SUCCEEDED(RoActivateInstance(name, &object)) && SUCCEEDED(object.As(&settings))) {
+            if (FAILED(settings->get_TextScaleFactor(&factor))) factor = 1;
+        }
+    }
+    RoUninitialize();
+    return float(std::clamp(factor, 1., 2.25));
+}
+
+Palette windowsPalette(bool dark) {
+    HIGHCONTRASTW contrast{sizeof(contrast), 0, nullptr};
+    if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) ||
+        !(contrast.dwFlags & HCF_HIGHCONTRASTON)) return dark ? darkTheme : lightTheme;
+    auto color = [](int id) {
+        COLORREF c = GetSysColor(id);
+        return Color(RGB(GetBValue(c), GetGValue(c), GetRValue(c)));
+    };
+    return contrastPalette(color(COLOR_WINDOW), color(COLOR_WINDOWTEXT), color(COLOR_HIGHLIGHT),
+                           color(COLOR_HIGHLIGHTTEXT), color(COLOR_GRAYTEXT));
+}
+
 void Window::updateAppearance() {
+    const float factor = systemTextScale();
+    if (factor != textScale) {
+        textScale = factor;
+        if (!viewing && width > 0) {
+            positionHome();
+            layoutFields();
+        }
+    }
     DWORD light = 1, size = sizeof(light);
     systemDark = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                               L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && !light;
     if (themeMode > 2) themeMode = 0;
     const bool dark = themeMode == 0 ? systemDark : themeMode == 2;
-    if (ui.dark != dark) {
-        ui = dark ? darkTheme : lightTheme;
+    const auto palette = windowPalette(dark);
+    if (ui != palette) {
+        ui = palette;
         RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         if (auto popup = GetWindow(hwnd, GW_ENABLEDPOPUP); popup && popup != hwnd)
             PostMessageW(popup, refreshPalette, 0, 0);
     }
     BOOL enabled = TRUE;
-    HIGHCONTRASTW contrast{sizeof(contrast), 0, nullptr};
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
-    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);
-    if (motionMode > 2) motionMode = 0;
-    systemMotion = enabled && !(contrast.dwFlags & HCF_HIGHCONTRASTON);
-    motion = motionMode == 0 ? systemMotion : motionMode == 1;
+    motion = enabled && !ui.highContrast;
     if (!motion) {
         movingUntil = hoverEnd = noticeEnd = 0;
-        for (auto& slide : switches) slide = {};
+        readOnlySwitch = {};
         for (auto& icon : icons) icon = {};
     }
     tickMotion();
 }
 
-void Window::setAppearance(Id id, UINT mode) {
-    if (id == Theme) themeMode = mode;
-    else motionMode = mode;
-    savePreference(id == Theme ? L"Theme" : L"Motion", mode);
-    updateAppearance();
+void Window::setTheme(UINT mode) {
+    savePreference(L"Theme", mode);
+    for (auto& w : workspace.windows) {
+        if (!w->hwnd) continue;
+        w->themeMode = mode;
+        w->updateAppearance();
+        w->redraw();
+    }
 }
 
-void Window::appearanceMenu(Id id) {
+void Window::appMenu(Id anchor) {
     auto menu = CreatePopupMenu();
     if (!menu) return;
-    if (id == Theme) {
-        AppendMenuW(menu, MF_STRING, 1, systemDark ? tr(L"跟随系统（深色）", L"Use system setting (dark)")
-                                                  : tr(L"跟随系统（浅色）", L"Use system setting (light)"));
-        AppendMenuW(menu, MF_STRING, 2, tr(L"浅色", L"Light"));
-        AppendMenuW(menu, MF_STRING, 3, tr(L"深色", L"Dark"));
-    } else {
-        AppendMenuW(menu, MF_STRING, 1, systemMotion ? tr(L"跟随系统（开）", L"Use system setting (on)")
-                                                    : tr(L"跟随系统（关）", L"Use system setting (off)"));
-        AppendMenuW(menu, MF_STRING, 2, tr(L"开启动效", L"Motion on"));
-        AppendMenuW(menu, MF_STRING, 3, tr(L"关闭动效", L"Motion off"));
+    if (anchor == Help || anchor == SideHelp) {
+        AppendMenuW(menu, MF_STRING, 511, tr(L"新手教程…", L"Setup guide…"));
+        AppendMenuW(menu, MF_STRING, 512, tr(L"隐私说明…", L"Privacy…"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, 513, tr(L"关于 CorgiDesk…", L"About CorgiDesk…"));
+    } else if (anchor == Settings || anchor == SideApp) {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0,
+                    ui.highContrast ? tr(L"正在使用系统高对比度", L"System high contrast is active") : tr(L"主题", L"Theme"));
+        AppendMenuW(menu, MF_STRING, 501, systemDark ? tr(L"跟随系统（深色）", L"System (dark)") :
+                                                     tr(L"跟随系统（浅色）", L"System (light)"));
+        AppendMenuW(menu, MF_STRING, 502, tr(L"浅色", L"Light"));
+        AppendMenuW(menu, MF_STRING, 503, tr(L"深色", L"Dark"));
+        CheckMenuRadioItem(menu, 501, 503, themeMode + 501, MF_BYCOMMAND);
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | (chimes ? MF_CHECKED : 0), 507, tr(L"连接提示音", L"Connection chimes"));
+        AppendMenuW(menu, MF_STRING, 87, tr(L"版本更新…", L"Updates…"));
     }
-    CheckMenuRadioItem(menu, 1, 3, (id == Theme ? themeMode : motionMode) + 1, MF_BYCOMMAND);
-    int choice = trackMenu(menu, id);
-    if (choice >= 1 && choice <= 3) setAppearance(id, choice - 1);
+    if (anchor == Language || anchor == SideApp) {
+        if (anchor == SideApp) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, tr(L"界面语言 · 本次运行", L"Language · Until exit"));
+        AppendMenuW(menu, MF_STRING, 508, tr(L"跟随系统", L"System language"));
+        AppendMenuW(menu, MF_STRING, 509, L"简体中文");
+        AppendMenuW(menu, MF_STRING, 510, L"English");
+        CheckMenuRadioItem(menu, 508, 510, workspace.languageMode + 508, MF_BYCOMMAND);
+    }
+    auto choice = trackMenu(menu, anchor);
+    if (sideOpen && (choice == 87 || (choice >= 511 && choice <= 513))) setSidebar(false);
+    applySetting(choice);
+}
+
+void Window::applySetting(int choice) {
+    if (choice >= 501 && choice <= 503) setTheme(choice - 501);
+    else if (choice == 507) toggleChimes();
+    else if (choice >= 508 && choice <= 510) {
+        workspace.languageMode = choice - 508;
+        for (auto& w : workspace.windows) {
+            if (!w->hwnd) continue;
+            w->chinese = choice == 508 ? PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE : choice == 509;
+            w->nameFields();
+            if (w->viewing) w->updateSystemMenu();
+            w->layoutFields();
+            w->redraw();
+        }
+    } else if (choice == 511) showGuide();
+    else if (choice == 512 || choice == 513) showNotice(choice == 513);
+    else if (choice == 87) showUpdates();
 }
 
 void Window::tickMotion() {
@@ -90,12 +169,6 @@ void Window::drawBrand(Rect bounds) {
     canvas.icon(bounds, iconAmount(Brand), -6, [&] { canvas.drawAppIcon(bounds); });
 }
 
-void Window::slideSwitch(int row, bool before) {
-    if (!motion) return;
-    switches[row].start(before, GetTickCount64());
-    animateUntil(switches[row].end);
-}
-
 void Window::playChime(bool connected) const {
     if (!chimes) return;
     // Two short, original tones. Remote Mac audio uses a separate waveOut stream.
@@ -108,7 +181,10 @@ void Window::toggleChimes() {
     chimes = !chimes;
     if (!chimes) PlaySoundW(nullptr, nullptr, 0);
     savePreference(L"Chimes", chimes);
-    redraw();
+    for (auto& w : workspace.windows) {
+        w->chimes = chimes;
+        w->redraw();
+    }
 }
 
 void Window::savePreference(const wchar_t* key, int value) {

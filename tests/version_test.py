@@ -30,7 +30,8 @@ def check(executable):
         raise AssertionError("The packager accepted an executable with a different version")
     base, _, beta = version.partition("-beta.")
     assert f'version="{base}.{beta or 65535}"'.encode() in executable.read_bytes()
-    for filename in ("README.md", "README.en.md"):
+    # Build examples follow VERSION. The homepages point to the last published download.
+    for filename in ("USER_GUIDE.md", "USER_GUIDE.en.md"):
         assert package.TAG in (ROOT / filename).read_text(encoding="utf-8")
 
 
