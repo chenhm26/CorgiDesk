@@ -33,3 +33,10 @@ Use a trusted LAN or VPN. Check the Mac’s address before signing in. CorgiDesk
 [Privacy](PRIVACY.en.md) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues) · [Security](SECURITY.md) · [Build from source](USER_GUIDE.en.md#build-from-source) · [GPL-2.0-or-later](LICENSE)
 
 Friends: [LINUX DO](https://linux.do/)
+
+## Community & Feedback
+
+- Questions / feature requests / device compatibility reports: [GitHub Discussions](https://github.com/chenhm26/CorgiDesk/discussions)
+- Bug reports: [GitHub Issues](https://github.com/chenhm26/CorgiDesk/issues) (please include your Windows/macOS versions and steps to reproduce)
+
+When reporting device compatibility, please include your Mac model and macOS version.
