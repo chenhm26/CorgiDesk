@@ -2,7 +2,7 @@
 
 # CorgiDesk
 
-[简体中文](README.zh-CN.md) · [Setup with screenshots](MAC_SETUP.en.md) · [User guide](USER_GUIDE.en.md)
+[简体中文](README.zh-CN.md) · [Setup with screenshots](MAC_SETUP.en.md) · [User guide](USER_GUIDE.en.md) · [QQ group (Chinese)](https://qm.qq.com/q/b7mGGfanEk) `1138890813`
 
 **Control your Mac from Windows.** Open each Mac in its own tab and transfer files in either direction. CorgiDesk uses macOS Screen Sharing, so there’s nothing to install on the Mac.
 

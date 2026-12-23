@@ -2,7 +2,7 @@
 
 # CorgiDesk · 柯基远程桌面
 
-[English](README.md) · [图文连接教程](MAC_SETUP.md) · [使用手册](USER_GUIDE.md)
+[English](README.md) · [图文连接教程](MAC_SETUP.md) · [使用手册](USER_GUIDE.md) · [加入 QQ 交流群](https://qm.qq.com/q/b7mGGfanEk)（群号 `1138890813`）
 
 **从 Windows 远程控制 Mac。** 你可以用标签页切换多台 Mac，双向传输文件和文件夹。Mac 端只需开启系统自带的「屏幕共享」，无需安装软件。
 
