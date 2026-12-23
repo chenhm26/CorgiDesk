@@ -33,3 +33,10 @@
 [隐私说明](PRIVACY.md) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues) · [安全反馈](SECURITY.md) · [从源码构建](USER_GUIDE.md#从源码构建) · [GPL-2.0-or-later](LICENSE)
 
 友情链接：[LINUX DO](https://linux.do/)
+
+## 社区与反馈
+
+- 使用求助 / 功能建议 / 设备兼容反馈：[GitHub Discussions](https://github.com/chenhm26/CorgiDesk/discussions)
+- Bug 报告：[GitHub Issues](https://github.com/chenhm26/CorgiDesk/issues)（请附 Windows/macOS 版本和复现步骤）
+
+反馈设备兼容情况时请注明 Mac 机型与 macOS 版本，帮助完善兼容性验收。
