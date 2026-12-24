@@ -17,7 +17,8 @@ The whole Mac desktop fits in the window when you connect. Switch to one-to-one 
 - **Review the destination.** After an address, port or network change, check the Mac and account before signing in. Encryption cannot establish the Mac’s identity. If unsure, cancel and ask your administrator. Use Standard with data saving on slow or TCP-only links. High Performance also needs two-way UDP. Switching back to Standard requires a new sign-in.
 - **Wake a sleeping Mac.** Enable [Wake for network access](https://support.apple.com/guide/mac-help/share-your-mac-resources-when-its-in-sleep-mh27905/mac). Select **Wake…** for an unreachable device or open **More**. A direct encrypted LAN session can identify the adapter from existing Windows records. A single reliable address fills the dialog automatically. Check conflicting entries yourself. Edit or clear the address in **Edit**. Changing networks or exiting clears it.
 - **Confirm the broadcast.** Switching apps keeps the dialog open. **Confirm wake** broadcasts once on this LAN, then checks the port for up to 30 seconds. **Check again** tests only the port. A Mac can go back to sleep after the port responds. Verify the target and connect soon. The packet may fail to reach a powered-off Mac or cross network boundaries.
-- **Lock before leaving.** In control mode, **Session settings → Remote actions → Request screen lock** sends the [lock shortcut](https://support.apple.com/en-us/102650). By default, disconnecting leaves the screen as it is. Use the arrow next to Disconnect to request a lock or ask before disconnecting. Check the remote screen. The app cannot guarantee a lock if the connection fails.
+- **Lock before leaving.** CorgiDesk does not request a lock by default. In control mode, **Session settings → Remote actions → Request screen lock** sends the [lock shortcut](https://support.apple.com/en-us/102650). The arrow next to **Disconnect** offers **Request lock, then disconnect…** and **Ask to lock before disconnecting**. Check the remote screen before you leave. You can’t send a lock request in **View only** or after the connection drops.
+- **Check again after disconnecting.** Verify separately that the Mac is still locked, even if you saw the lock screen. On the [Mac we tested](COMPATIBILITY.md#english), the lock indicator cleared both when we disconnected and when macOS ended Screen Sharing.
 - **Restart.** Save your work, finish transfers and check your permission first. If you rely on a VPN or relay running on this Mac, have another way to connect. Someone may need to sign in on site. **Session settings → Remote actions → Open Apple menu to restart…** tries to open the menu. Select Restart and confirm on the remote desktop. Click the Apple logo if necessary.
 
 ### Updates and rollback
@@ -33,7 +34,7 @@ To roll back, close all instances, move the current EXE aside and **copy** `Corg
 On your Mac, open System Settings → General → Sharing, enable [Screen Sharing](https://support.apple.com/guide/mac-help/mh11848/mac) and allow the Mac account you plan to use.
 
 1. Extract the Windows package and run `CorgiDesk.exe` on a recent x64 Windows 10 or 11 installation.
-2. Enter a hostname, IP address or endpoint such as `mac-mini.local`, `192.168.1.20:5900` or `[::1]:5901`. The default TCP port is 5900.
+2. On a trusted LAN, choose **Find nearby Macs**. Select the Mac and check the address and port. Discovered Macs start in **View only**. Clear it if you need control. You can also enter `mac-mini.local`, `192.168.1.20:5900` or `[::1]:5901`. The default TCP port is 5900.
 3. Enter your Mac short name and login password on the left. Choose a display profile and session options on the right. Use **Low bandwidth** on a slow network or **View only** to prevent remote input. Click **Connect to Mac**. While waiting, click **Cancel connection** or press Esc.
 4. Press **F8** to fit the window, **F9** for original pixels, **F10** to toggle view only and **F11** to toggle full screen. Esc leaves full screen. Ctrl + wheel zooms between 5% and 400%. Hold the middle button and drag to pan an oversized desktop. Left Ctrl sends Command by default.
 
@@ -51,17 +52,38 @@ Press **Alt + Space** and choose **Focus Toolbar** from the Windows system menu.
 
 ## Connection progress and recovery
 
+- **Test connection** reads the service greeting at the selected address without credentials or a history entry. Cancel at any time. Check the Mac yourself. Only a real connection can test account access or High Performance UDP. Test again after an address or network change.
 - Click **Check target** to review the full address, port, account and permissions. Long entries open this review before sign-in. Follow five steps from lookup to the first usable desktop. Input is enabled once the picture is ready.
 - Click **Encrypted** or **Connection details** after a failure to see timings and error categories. **Copy summary** replaces your Windows clipboard with the preview text. It excludes addresses, accounts and desktop contents.
 - After 5 seconds without data, Standard mode requests one pixel over the existing connection. Input pauses after 3 seconds without a reply. It resumes only after a full refresh. The viewer disconnects if recovery takes 15 seconds from the request. High Performance has separate timeouts.
 - Input during a pause is discarded. Check earlier actions and incomplete files before retrying. To reconnect, enter your password again and choose sharing permissions. The window keeps view-only restrictions and tries to restore the display settings for the same destination.
 - On a Mac that supports remote scaling, use **Session settings → Remote quality → Low bandwidth** to reduce traffic temporarily. Small text may look softer. Choose **Restore native clarity and remove upload cap** to lift the limit during an upload.
 
-The Mac input method is the default. In Standard mode, choose **Session settings → Input method → Windows IME** to send committed characters as keystrokes with clipboard sharing off. The candidate list follows the last click in the desktop. The exact Mac text caret is unavailable. Press F10 while composing to cancel and enter view-only mode. Choose Mac input method in the same menu to switch back. It resets on disconnect.
+### Before leaving
+
+Enter a Mac address, then open **Help → Before leaving**. **Test Screen Sharing** checks the service response without sending credentials. During a session, open **Session settings → Help** for the same checklist and a link to connection details.
+
+While you can still reach the Mac in person, try connecting from another network, reconnecting after locking the screen and waking the Mac from sleep. Check startup networking, disk unlock and backup access. Tick only the items you have verified. The checks stay in this tab until you change the address or network or close the tab. CorgiDesk leaves the Mac’s power, lock and network settings alone.
+
+### Blank screen or no control
+
+Open **Help → Blank screen or no control**. For a blank or frozen screen, click **Refresh screen** to check whether a new picture arrives and Windows redraws it. You can also check the audio status in High Performance. A new picture may still be blank. Avoid clicking until you can see the desktop. For control issues, check view-only mode and focus. In control mode you can also release stuck keys and mouse buttons.
+
+### Input method
+
+The Mac input method is the default. In Standard or High Performance mode, choose **Session settings → Input method → Windows IME** to send committed characters as keystrokes with clipboard sharing off. The candidate list follows the last click in the desktop. The exact Mac text caret is unavailable. Press F10 while composing to cancel and enter view-only mode. Choose Mac input method in the same menu to switch back. It resets on disconnect.
 
 Moving the pointer to the toolbar or tabs cancels unfinished Pinyin. Select a candidate first to keep your text, or press Esc to cancel before clicking.
 
-Some Mac apps ignore emoji sent as keystrokes. If the character is missing from the document, choose [**Edit → Emoji & Symbols**](https://support.apple.com/guide/mac-help/mchlp1560/mac) in the remote Mac app to insert it. This requires control access. Only when the Mac reports Unicode Hex Input as the active layout does the viewer try Option with hexadecimal digits for supplementary characters. Results vary by app and input source. The viewer leaves the Mac keyboard settings unchanged.
+**Typing emoji or rare characters**　Some Mac apps may drop characters such as 🙂 and 𠮷 sent as Windows IME keystrokes. Check the document before retrying to avoid duplicates.
+
+- **For frequent use**, turn off view only, enable sharing for the session, then choose **Session settings → Input method → Windows IME · Paste special characters**. Ordinary Chinese text still uses keystrokes. When a selection includes one of these characters, CorgiDesk puts **the entire text confirmed in that selection** on the Mac clipboard. It sends Command+V once after verifying the text. The Mac app must allow pasting.
+- **For a single correction**, turn on sharing, select the text to replace on the Mac and choose **Session settings → Send text**. Check the preview and choose **Send and paste**.
+- **With sharing off**, use [**Edit → Emoji & Symbols**](https://support.apple.com/guide/mac-help/mchlp1560/mac) in the Mac app to insert the missing character.
+
+Both paste options replace the Mac clipboard. **Avoid passwords and other sensitive text.** Keep the same window and insertion point while waiting. Canceling or switching windows does not restore the previous clipboard, so check your document before retrying. **Paste special characters** starts off. Select it again after turning sharing off, switching to view only or disconnecting.
+
+Only when the Mac reports Unicode Hex Input as the active layout does the viewer try Option with hexadecimal digits for supplementary characters. Results vary by app and input source. The viewer leaves the Mac keyboard settings unchanged.
 
 ## Appearance and feedback
 
@@ -107,17 +129,29 @@ After startup, press Esc in Devices to return to the form with the most recent a
 
 [Recent connections shown in Chinese](docs/history.png)
 
-## Share text with a Mac
+## Mouse, touchpad and keyboard
+
+In **Session settings → Mouse and touchpad**, adjust speed and direction separately for a mouse and a touchpad. Speeds range from 0.5× to 3×. **Test scrolling locally** shows the detected device and scrolls sample text on this PC. Unrecognized touchpads use mouse settings. These preferences apply to all tabs and survive restarts.
+
+**Scale pointer with Windows** adjusts the Mac pointer and its hotspot for this PC’s display scaling. It starts on. Turn it off if the Mac pointer already looks large enough.
 
 **Shortcuts** · Open **Session settings → Shortcuts** to change the Windows bindings for 24 actions under **Send to Mac**, **Display and control**, and **Tabs and clipboard**. This guide lists the defaults. The eight Mac actions start as **Menu only**. Click **Send** to run one immediately. View-only mode allows editing but disables sending.
 
 **Open the Force Quit window** · The default sends Command + Option + Esc. If the chooser does not appear, click the Apple menu on the Mac and choose **Force Quit…**. Press Esc to cancel.
 
-To use your existing binding, try **Focus menu bar** first. If the Apple logo highlights, press Esc, then open **Session settings → Shortcuts**, turn on **Use Apple menu for Force Quit** and click **Apply**. Your key or mouse binding and the row’s **Send** button now send Control + F2 followed by ↓. Choose **Force Quit…** yourself when the menu opens. If the Mac has disabled menu bar focus, ↓ may go to the active app. The switch resets on disconnect.
+To use your existing binding, try **Focus menu bar** first. If the Apple logo highlights, press Esc, then open **Session settings → Shortcuts**, turn on **Use Apple menu for Force Quit** and save. Your key or mouse binding and the row’s **Send** button now send Control + F2 followed by ↓. Choose **Force Quit…** yourself when the menu opens. If the Mac has disabled menu bar focus, ↓ may go to the active app. The switch resets on disconnect.
 
-Click a binding, then press a key or combination, click a middle or side button, or turn the wheel over that field. You can add Ctrl, Alt or Shift. Left and right clicks require a modifier. Press Esc to cancel recording. For example, record Ctrl + Shift + K for Spotlight and click **Apply**. Binding a single letter takes over that key during normal typing. Mouse shortcuts act over the remote desktop.
+Click a binding, then press a key or combination, click a middle or side button, or turn the wheel over that field. You can add Ctrl, Alt or Shift. Left and right clicks require a modifier. Press Esc to cancel recording. For example, record Ctrl + Shift + K for Spotlight and save. Binding a single letter takes over that key during normal typing. Mouse shortcuts act over the remote desktop.
 
-Each binding can have one action. To reuse F10, first change or clear **Toggle view only**. Click **Apply** to update all tabs until the app exits. Use **Default** for an individual local action or **Reset all defaults**, then click **Apply**. Clipboard shortcuts still require the corresponding sharing permissions.
+A binding can have one action. To reuse F10, first change or clear **Toggle view only**. Click **Preview a shortcut locally** to try a combination and check its mapping without sending it to the Mac.
+
+- **Save for PC** keeps these bindings across restarts for every Mac without its own shortcuts.
+- To change one Mac, save it as a device, select **Keep separate shortcuts for this Mac**, edit the bindings and click **Save for Mac**. Sessions at the same address and port share the override. Clear the checkbox and save to remove it.
+- Choose **Default** on a row or **Reset all defaults**, then save. Saving shortcuts never grants clipboard or control access.
+
+If a key seems stuck, choose **Session settings → Remote actions → Release keys and mouse buttons**. **Previous Space** and **Next Space** send Control + ← / →. Enable the shortcuts on your Mac and make sure you have another Space to switch to.
+
+## Share text with a Mac
 
 **Text preview** · With control and sharing enabled, choose **Session settings → Send text**, enter text and preview it. **Send and paste** replaces the Mac clipboard. The viewer sends Command+V only after matching the read-back with the viewer still focused. It adds no Return. Existing line breaks are preserved, so check each line before pasting into a terminal.
 
@@ -127,7 +161,11 @@ Sharing requires an encrypted session. View only immediately revokes sharing and
 
 Leave Command mapping and clipboard shortcuts enabled. Copy on Windows, then press **Left Ctrl+V** in the viewer. Native mode reads back the text and pastes only if it matches. Switching focus or clicking elsewhere during the transfer cancels automatic paste. To copy back, select text on the Mac, press **Left Ctrl+C** and wait for **Text copied to Windows** before pasting locally.
 
-**F6** fetches remote text. **F7** sends Windows text without pasting. The copy shortcut waits 250 ms before requesting the Mac clipboard. A slow application or an empty selection may leave old text there. Retry with F6 once the Mac finishes copying. Newer Windows clipboard content is preserved if it changes during a fetch.
+To keep copy and paste on the Mac, keep the Left Ctrl to Command mapping and clear **Use Left Ctrl+C / V across devices** in sharing settings. F6 and F7 still work when sharing is on.
+
+**F6** fetches remote text. **F7** sends Windows text without pasting. The copy shortcut waits about 250 ms before reading the Mac clipboard. If the text matches the last text checked during this share, CorgiDesk waits about 500 ms and reads once more. If it still matches, Windows keeps its clipboard. Press F6 to fetch the same text deliberately.
+
+A first read can still return old text when the app is slow or the selection is empty. Wait for the Mac to finish copying before using F6. Newer Windows clipboard content is preserved if it changes during a fetch.
 
 Native text shortcuts extract plain text from a Mac pasteboard archive. The entire archive, including extra formats, must fit within 4 MiB both before and after compression. For larger selections, copy as plain text or split the content.
 
@@ -153,8 +191,10 @@ Before uploading, CorgiDesk reads each file locally and computes a SHA-256 hash 
 
 ### Other transfer options
 
-- Copy a picture on either computer, choose the direction under **Transfer → Clipboard image**, then paste in the destination app. Windows sends PNG and accepts PNG, TIFF or JPEG as opaque bitmaps. Limits are 12 MiB per image, 16 million pixels and a 16 MiB archive.
+- **Paste a Windows screenshot directly.** Enable sharing, cross-device shortcuts and Left Ctrl to Command. Take a screenshot, focus the destination app on the Mac and press **Left Ctrl+V** once. Files take priority, followed by text, then bitmaps. For a bitmap, CorgiDesk sends a PNG and requests one paste if the Mac returns matching data within 10 seconds and the viewer stays focused with the local clipboard unchanged. Avoid other keys, clicks and tab changes while waiting. Cancelling paste may still leave the image on the Mac clipboard. The app must support pasting images.
+- **Copy without pasting.** Copy a picture on either computer, choose the direction under **Transfer → Clipboard image**, then paste in the destination app. Windows sends PNG and accepts PNG, TIFF or JPEG as opaque bitmaps. Limits are 12 MiB per image, 16 million pixels and a 16 MiB archive.
 - **Windows → Mac**. Copy a mix of files and folders in Explorer and press **Left Ctrl+V** in the viewer, or drag them into the viewer. The shortcut requires Command mapping and clipboard shortcuts. You can also select files or folders from **Transfer**. Check the counts, size, hidden items and destination after scanning, then click **Send**.
+- **Drop into a specific folder**. Enable clipboard and file sharing, then drop items over an open Finder folder in the Mac picture. On supported Macs, the review shows the folder reported for that point. Check or edit it before clicking **Send**. Choose a folder manually if the Mac times out or returns an invalid path. Macs without drop support still suggest `~/Downloads`. The toolbar, settings panel and borders outside the picture ignore drops.
 - **Choose a Mac destination**. Click **Downloads**, **Desktop**, **Documents** or **Pictures**, or edit the path. Left Ctrl+V cannot reliably identify the current Finder folder. It suggests `~/Downloads`.
 - **Choose another folder**. Click **Choose in Finder…**, single-click one folder in Finder, then click **Use selection** at the bottom of the viewer. Review the path and click **Send** to start uploading. **Back** or Esc restores your previous path and file list. The Mac may rename duplicates.
 - **Already selected a folder in Finder?** After copying items in Windows, you can also use **Transfer → Send to Mac → Send to selected Finder folder**. Both Finder selection actions use Option + Command + C to copy the path, replacing the Mac clipboard. Check that the selected item is a folder. Subsequent pastes do not reuse that selection.
@@ -196,19 +236,27 @@ Keep Standard mode and Low bandwidth on a 5 Mbps TCP relay. High Performance nee
 
 Select **High performance (preview)** before connecting. CorgiDesk requests a single 30 Hz virtual display at 1280 × 720, 1600 × 900 or 1920 × 1080 for Low bandwidth, Balanced and Local network respectively. The physical Mac display may go blank during the session. Windows Media Foundation decodes H.264, including streams with B frames. The viewer also offers HEVC if a sample in the Mac's 4:4:4 format decodes locally. Ordinary HEVC playback alone does not ensure compatibility. No codec purchase is required. Hover over the left side of the toolbar to check the negotiated codec.
 
+**Match the window**. Under **Session settings → Virtual display**, choose **Match window · Automatic Retina** or **Match window · Retina 2×**. Automatic uses 2× at 150% Windows scaling or higher. An 800 × 450 point desktop then renders at 1600 × 900 pixels. Settings show the actual sizes returned by the Mac. Rendering is capped at 3840 × 2160.
+
+After you finish resizing, the Mac may rearrange its windows. Keyboard and pointer input pause briefly during the switch. Use **Local zoom** to enlarge only the picture on Windows. If the Mac reports a different size or takes more than about four seconds to respond, matching pauses. Select a matching option again or choose **Fixed preset**. Each new connection starts with the fixed preset.
+
 The local [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) decodes AAC-ELD in the background. You do not need to open a browser or install a Mac helper. After a decoding error, the app tries to restore audio up to three times in a row. The desktop remains usable if the runtime is missing or audio is unavailable. Each new session starts muted. Choose **Session settings → Mac audio → Play Mac audio** to listen. Muting affects only local playback and leaves connection chimes unchanged.
 
 A missing video decoder, a refusal or a 12-second first frame timeout ends the attempt. Uncheck High Performance to reconnect in Standard mode. No automatic password retries.
+
+**If Connection details shows `MEDIA_NO_UDP`**, the Mac accepted High Performance but the client received no media before the first frame timed out. Choose **Use standard mode**, check the destination and reconnect. If it works on the same LAN, ask your network administrator to check two-way UDP and source port translation on the routed link. Port changes can interfere with Screen Sharing even when a UDP echo succeeds. The message cannot identify where packets were lost.
 
 ## Limits
 
 One connection per tab. Up to 16384 pixels per side and 40 million pixels total, subject to hardware limits. CorgiDesk uses Mac account authentication (DH type 30) only. The username and password can each be up to 63 UTF-8 bytes. Compressed Apple picture payloads are limited to 31 MiB per rectangle. Dual virtual screens and HDR are unsupported. Windows may intercept system shortcuts.
 
-Automated tests use a synthetic loopback RFB server, including encrypted Mac sessions, a paced 1 Mbps stream, input, scaling, and continuous 4K desktop patches. The tile decoder has also been checked against a public Mac capture. Real Mac interoperability and WAN performance still need field testing.
+Automated tests use a synthetic loopback server for encrypted sessions, a paced 1 Mbps stream, input, scaling and 4K desktop patches. The tile decoder has also been checked against a public Mac capture. WAN performance needs further testing.
 
-Tested with simulated peers on Windows 11 Enterprise LTSC 2024 x64. Windows 10 and broader macOS compatibility remain unverified. See the [changelog](CHANGELOG.md) for the scope of testing.
+See [compatibility results](COMPATIBILITY.md) for the Windows 10 and 11 checks on a real Mac and the limits of each test.
 
 ## Build from source
+
+For Linux, follow the [Linux preview build instructions](docs/Linux.md#从源码构建). The steps below are for Windows x64.
 
 Use MinGW-w64 x64 UCRT with POSIX threads, C++20, CMake 3.24+, Ninja and Python 3.9+. Clone the source from GitHub. The first build downloads and verifies pinned dependencies.
 
@@ -221,6 +269,6 @@ ctest --test-dir build --output-on-failure
 py tools/package.py build
 ```
 
-To rebuild a release, run `git checkout vVERSION` before configuring it. The executable is `build/CorgiDesk.exe`; the current development package is written to `dist/CorgiDesk-v0.14.0-beta.6`. See CONTRIBUTING.md in the repository for tests and publishing. BUILD.txt records Windows signing status. Follow the [download verification steps](SIGNING.md) to check the signature and checksums.
+To rebuild a release, run `git checkout vVERSION` before configuring it. The executable is `build/CorgiDesk.exe`. The development package is written to `dist/CorgiDesk-v0.14.0-beta.6`. See CONTRIBUTING.md in the repository for tests and publishing. BUILD.txt records Windows signing status. Follow the [download verification steps](SIGNING.md) to check the signature and checksums.
 
 CorgiDesk is an independent project licensed under [GPL version 2 or later](LICENSE). See [third-party notices](THIRD_PARTY.md).

@@ -18,6 +18,7 @@ def check(executable):
     image = executable.read_bytes()
     assert loader.read_bytes() in image
     for path in (ROOT / "LICENSE", ROOT / "licenses/remotex-MIT.txt", ROOT / "licenses/winpthreads.txt",
+                 ROOT / "licenses/OrchardScreen-MIT.txt",
                  ucrt / "share/licenses/webview2-loader/LICENSE", ucrt / "share/licenses/zlib/LICENSE"):
         assert path.read_bytes() in image, path
     package.check_licenses(executable, ucrt)

@@ -9,8 +9,12 @@
 #include "motion.hpp"
 #include "transfer_tasks.hpp"
 #include "keyboard.hpp"
+#include "pointer_settings.hpp"
+#include "shortcut_profiles.hpp"
 #include "update_center.hpp"
+#include "web_audio.hpp"
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <shellapi.h>
@@ -34,10 +38,15 @@ struct Workspace {
     size_t lastOffset{};
     std::wstring lastSearch;
     update::Center updates;
+    apple::media::AudioStandby audioStandby;
     bool normalExit{}, exitChinese{};
     std::vector<std::unique_ptr<Window>> windows;
     std::vector<std::shared_ptr<TransferBatch>> transfers;
-    ShortcutKeys shortcuts = defaultShortcuts;
+    ShortcutProfiles profiles{localFile(L"shortcuts.dat", true)};
+    bool shortcutReadError{};
+    PointerSettings pointerSettings;
+    bool touchpadAvailable{};
+    bool touchpadInput() const;
     unsigned nextGroup = 1;
     UINT languageMode{};
 };
@@ -58,20 +67,20 @@ private:
         RecentRow, RemoveRow = RecentRow + History::limit, RecentEnd = RemoveRow + History::limit,
         FilePanel, CancelFiles, BackToReview, UseFolder, ReviewTarget, Details, Standard,
         Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, Tasks, DisconnectOptions,
-        Settings, Help, Language, StandardMode, CtrlInfo, CopyKeys,
+        Settings, Help, Language, StandardMode, CtrlInfo, CopyKeys, TestConnection,
         Search = 200, DevicesHome, SaveDevice, Favorites, MyDevices, DeviceHistory, Nearby,
         NewConnection, CheckDevices, PreviousPage, NextPage, DeviceBack, ClearHistory,
         DeviceRow, StarRow = DeviceRow + 4, EditRow = StarRow + 4, MoreRow = EditRow + 4,
         WakeRow = MoreRow + 4, DeviceEnd = WakeRow + 4, AddTab, CloseTab, MoveTab, TabList, TabRow, TabEnd = TabRow + 8,
         SideClose, SideSharing, SideZoom, SideQuality, SideResolution, SideDisplays, SideAudio,
-        SideIme, SideShortcuts, SideText, SideRemote, SideApp, SideHelp, IconCount
+        SidePointer, SideIme, SideShortcuts, SideText, SideRemote, SideApp, SideHelp, IconCount
     };
     struct Hit { Id id; Rect rect; bool inBody{}; };
     static constexpr int homeWidth = 840, homeHeight = 554, headerHeight = 72, barHeight = 54;
     static constexpr int mediumBar = 940, wideBar = 1180;
     static constexpr int fieldTop = 170, fieldHeight = 38, fieldStep = 78, valueLeft = 74, formRight = 402;
     static constexpr UINT sessionEvent = WM_APP + 50, scanEvent = WM_APP + 52, reviewEvent = WM_APP + 53;
-    static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4, lookupTimer = 5, updateTimer = 6;
+    static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4, lookupTimer = 5, updateTimer = 6, displayTimer = 7;
     static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT dispatch(UINT msg, WPARAM wp, LPARAM lp);
     const wchar_t* tr(const wchar_t* zh, const wchar_t* en) const { return chinese ? zh : en; }
@@ -246,6 +255,13 @@ private:
         bool enabled;
     };
     bool sideOpen{};
+    enum class VirtualFit { Preset, Automatic, Retina, Hold };
+    VirtualFit virtualFit{};
+    unsigned displayReplies{};
+    bool displayScheduled{};
+    void scheduleDisplay();
+    void applyDisplay();
+    void checkDisplay();
     Id sideFocus = Empty;
     int sideScroll{}, sideLimit{}, sideWheel{};
     std::vector<SideItem> sideItems;
@@ -262,6 +278,9 @@ private:
     void sessionMenu(Id id);
     void drawDeviceButton(float height);
     void drawSingleTitle(float end, bool separate);
+    std::optional<ShortcutKeys> deviceKeys;
+    const ShortcutKeys& activeShortcuts() const;
+    void refreshShortcutProfile();
     std::wstring shortcutName(ShortcutKey key) const;
     std::wstring shortcutHint(const wchar_t* label, shortcut::Action id) const;
     UINT shortcutModifiers{}, panKey{};
@@ -277,6 +296,15 @@ private:
     const wchar_t* transferRestriction() const;
     void beginSession();
     bool reviewTarget(bool connecting);
+    void testConnection();
+    void showCheck(HWND dialog, const std::wstring& target, ScreenCheck result) const;
+    void departureCheck();
+    void troubleshoot();
+    struct Departure {
+        std::wstring target;
+        uint64_t network{};
+        bool confirmed[4]{};
+    } departure;
     struct Report {
         ConnectionProgress progress;
         Failure failure{};
@@ -318,16 +346,36 @@ private:
     void trackImePointer(Point p);
     void positionIme();
     void imeCharacter(wchar_t unit);
+    void endComposition();
+    void sendImeText(std::wstring_view text);
+    void cancelImePaste();
+    void finishImePaste();
+    struct ImeEvent {
+        std::wstring text;
+        int key{};
+        uint32_t symbol{};
+        bool repeat{};
+    };
+    void deferIme(ImeEvent event);
     std::optional<Point> inputClick;
     std::optional<Point> toolbarPointer;
-    bool windowsIme{}, composing{};
+    bool windowsIme{}, composing{}, pasteSpecial{}, imePasting{};
+    std::wstring imeResult;
+    std::deque<ImeEvent> afterPaste;
     wchar_t highSurrogate{};
-    void changeCursor(const CursorImage* image);
+    void changeCursor(std::unique_ptr<CursorImage> image);
+    void updateCursor();
+    void adjustPointer(int choice);
+    void previewScroll();
     bool keyboard(MSG& msg);
     void startClipboard();
     void configureClipboard();
     bool clipboardShortcut(shortcut::Action id);
     void transferText(bool upload, bool paste = false);
+    void offerMacText(std::string text);
+    void pasteIntoMac();
+    bool clipboardReadCurrent(uint64_t revision, DWORD sequence);
+    void sendClipboardImage(DWORD sequence, bool paste);
     void finishTransfer(ClipResult result);
     enum class FinderRequest { None, Match, Copy, Destination, Pick, Manager, Retry };
     FinderRequest finderRequest = FinderRequest::None;
@@ -338,7 +386,11 @@ private:
     void applyClipboard();
     bool canTransferFiles() const;
     void nativeTransfer(int choice, HDROP drop = nullptr);
-    void sendFiles(std::vector<std::wstring> paths, bool fromClipboard, std::string finderSelection = {});
+    enum class UploadSource { Picker, Clipboard, Drop };
+    void sendFiles(std::vector<std::wstring> paths, UploadSource source = UploadSource::Picker,
+                   std::string destination = {});
+    void dropFiles(HDROP drop);
+    void finishDrop(ClipResult result);
     void scanFiles();
     void showTasks();
     void cancelItems(const TransferItems& selectedItems);
@@ -363,7 +415,8 @@ private:
     std::jthread scanWorker;
     WPARAM scanGeneration{};
     std::string uploadDirectory;
-    bool clipboardUpload{};
+    UploadSource uploadSource{};
+    std::vector<std::wstring> pendingDropPaths;
     std::wstring savedNames;
     void receiveFiles(std::vector<std::string> paths, bool toClipboard);
     std::shared_ptr<ClipboardFiles> pendingFiles, publishedFiles;
@@ -381,12 +434,14 @@ private:
     std::stop_source stopDownloadOnInput{std::nostopstate};
     void nativeResult(ClipResult result, bool toClipboard = false);
     bool richTransfer{};
-    void clipNotice(const wchar_t* text);
+    enum class NoticeKind { General, Display, Drop };
+    void clipNotice(const wchar_t* text, NoticeKind kind = NoticeKind::General);
     void clipStatus(ClipCode code);
 
     HWND hwnd{}, address{}, username{}, password{};
     HFONT font{};
     HCURSOR remoteCursor{};
+    std::unique_ptr<CursorImage> cursorImage;
     float scale = 1;
     int width{}, height{};
     Canvas canvas;
@@ -398,10 +453,14 @@ private:
     bool historyOpen{}, historyError{};
     ClipSettings clip;
     std::wstring notice;
+    NoticeKind noticeKind{};
     float noticeWidth{};
     DWORD clipSequence{};
+    uint64_t inputRevision{};
     uint64_t noticeUntil{}, transferDeadline{};
     bool leftCtrlDown{}, pasteOnSuccess{}, pendingCopy{};
+    enum class TextCopy { None, First, Recheck } textCopy{};
+    std::optional<size_t> lastMacText, offeredText;
     bool allowFinderKey{};
     std::vector<std::string> finderNames;
     std::wstring host, error, stats, rate, codec;
@@ -421,12 +480,14 @@ private:
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     RECT previousHome{};
     Point last;
-    int mask{}, wheelDelta{}, horizontalDelta{};
+    int mask{};
+    ScrollAccumulator scrollDeltas;
     Point clickPoint;
     DWORD lastClick{};
     int lastButton{};
     unsigned clickCount{};
     uint64_t presented{}, lastBytes{}, lastTime{};
+    uint64_t renderedFrames{};
 };
 
 } // namespace fit

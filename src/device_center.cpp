@@ -29,11 +29,13 @@ bool Window::confirmDelete(const std::wstring& title, const std::wstring& text, 
 void Window::refreshSavedData(std::wstring_view removed, bool cleared) {
     // An in-flight login must not silently opt back into history after deletion.
     for (auto& w : workspace.windows) {
+        if (!removed.empty() && History::same(w->departure.target, fullAddress(removed))) w->departure = {};
         if (w.get() == this || !w->hwnd) continue;
         auto target = History::normalize(getText(w->address));
         bool deleted = History::same(removed, target) || (cleared && w->history.find(target));
         w->historyError = !w->reloadHistory();
         w->deviceError = !w->devices.load();
+        w->refreshShortcutProfile();
         if (deleted) {
             w->rememberAddress = w->rememberAccount = false;
             if (!w->session) SetWindowTextW(w->address, L"");
@@ -72,8 +74,9 @@ void Window::forgetDevice(const Device& item) {
         tr(L"忘记", L"Forget"))) return;
     workspace.wakeAddresses.forget(target);
     bool removedDevice = devices.forget(target);
+    bool removedKeys = workspace.profiles.forget(target);
     bool removedHistory = history.forget(target);
-    if (!removedDevice || !removedHistory)
+    if (!removedDevice || !removedHistory || !removedKeys)
         error = tr(L"未能彻底移除，请检查文件权限后重试。", L"Removal incomplete. Check file permissions and retry.");
     refreshSavedData(target);
     if (History::same(target, History::normalize(getText(address)))) SetWindowTextW(address, L"");
@@ -159,6 +162,105 @@ Window* Window::deviceSession(std::wstring_view endpoint) const {
         if (!match || tab->viewing) match = tab.get();
     }
     return match;
+}
+
+void Window::showCheck(HWND d, const std::wstring& target, ScreenCheck result) const {
+    auto show = [&](const wchar_t* title, const wchar_t* next) {
+        if (target.empty()) {
+            SetDlgItemTextW(d, 402, (std::wstring(title) + L"\r\n" + next).c_str());
+            return;
+        }
+        SetDlgItemTextW(d, 401, title);
+        SetDlgItemTextW(d, 402, (target + L"\r\n\r\n" + next).c_str());
+    };
+    switch (result) {
+    case ScreenCheck::Pending:
+        return show(tr(L"正在检查地址、端口和屏幕共享…", L"Checking address, port and Screen Sharing…"),
+                    tr(L"可随时取消。", L"You can cancel at any time."));
+    case ScreenCheck::Ready:
+        return show(tr(L"收到 Mac 屏幕共享响应", L"Mac Screen Sharing responded"),
+                    tr(L"核对地址后，返回填写短用户名和 Mac 登录密码。在 Mac 终端运行 whoami 可查看短用户名。\r\n\r\n本次未检查账号权限或高性能模式的 UDP 连接。",
+                       L"Check the address, then go back and enter your Mac short name and login password. Run whoami in Terminal on the Mac to see the short name.\r\n\r\nAccount access and High Performance UDP were not tested."));
+    case ScreenCheck::UnknownHost:
+        return show(tr(L"找不到主机", L"Host not found"),
+                    tr(L"检查主机名，或填入 Mac 当前的 IP 地址。跨网时请先连上可信 VPN。",
+                       L"Check the name or use the Mac’s current IP address. If you are away, connect to a trusted VPN first."));
+    case ScreenCheck::Unreachable:
+        return show(tr(L"无法连接到这个端口", L"Could not reach this port"),
+                    tr(L"核对地址和端口（默认 5900）。请唤醒 Mac，在「系统设置 → 通用 → 共享」检查屏幕共享。",
+                       L"Check the address and port (default 5900). Wake the Mac and check Screen Sharing in System Settings → General → Sharing."));
+    case ScreenCheck::TimedOut:
+        return show(tr(L"响应超时", L"Response timed out"),
+                    tr(L"请唤醒 Mac，检查两台电脑能否互访。访客 Wi-Fi 可能禁止设备互访。也请检查屏幕共享和防火墙。",
+                       L"Wake the Mac. Guest Wi-Fi can isolate devices. Check network access, Screen Sharing and the firewall."));
+    case ScreenCheck::Incompatible:
+        return show(tr(L"服务不兼容", L"Incompatible service"),
+                    tr(L"端口可达，收到的响应与 Mac 原生屏幕共享不符。请核对设备及端口，切勿在此地址输入密码。",
+                       L"The port responded with a different protocol. Check the Mac and port before entering a password."));
+    case ScreenCheck::Closed:
+        return show(tr(L"对方提前断开", L"Connection closed early"),
+                    tr(L"没有收到完整的屏幕共享响应。请核对端口、共享设置和 VPN 连接后重试。",
+                       L"No complete Screen Sharing response. Check the port, sharing settings and VPN before retrying."));
+    case ScreenCheck::Error:
+        return show(tr(L"无法完成测试", L"Check unavailable"),
+                    tr(L"请检查本机网络状态，稍后重试。", L"Check this PC’s network and try again later."));
+    }
+}
+
+void Window::testConnection() {
+    const auto hostText = getText(address);
+    const auto endpoint = parseEndpoint(hostText);
+    if (!endpoint) {
+        invalidField = Address;
+        error = tr(L"请先填写有效的 Mac 地址。", L"Enter a valid Mac address first.");
+        SetFocus(address);
+        return;
+    }
+    const auto network = workspace.network.current();
+    const auto target = fullAddress(hostText);
+    std::atomic<ScreenCheck> result{ScreenCheck::Pending};
+    std::jthread worker;
+    Dialog panel{Dialog::Target, chinese, tr(L"测试连接", L"Test connection")};
+    auto changed = [&] {
+        return getText(address) != hostText || network != workspace.network.current();
+    };
+    auto start = [&](HWND d) {
+        EnableWindow(GetDlgItem(d, IDOK), FALSE);
+        SetDlgItemTextW(d, IDCANCEL, tr(L"取消", L"Cancel"));
+        showCheck(d, target, ScreenCheck::Pending);
+        result = ScreenCheck::Pending;
+        try {
+            worker = std::jthread([&result, peer = *endpoint](std::stop_token stop) {
+                result = checkScreenSharing(peer, stop);
+            });
+        } catch (const std::system_error&) {
+            result = ScreenCheck::Error;
+        }
+    };
+    panel.initialize = [&](HWND d) {
+        SetDlgItemTextW(d, 405, tr(L"仅检查服务响应，不发送账号或密码。无法核验 Mac 身份。",
+            L"This check sends no credentials. It cannot verify the Mac’s identity."));
+        SetDlgItemTextW(d, IDOK, tr(L"重新测试", L"Test again"));
+        start(d);
+    };
+    panel.tick = [&](HWND d) {
+        if (changed()) {
+            EndDialog(d, IDCANCEL);
+            return;
+        }
+        const auto status = result.load();
+        if (status == ScreenCheck::Pending || IsWindowEnabled(GetDlgItem(d, IDOK))) return;
+        showCheck(d, target, status);
+        SetDlgItemTextW(d, IDCANCEL, tr(L"返回", L"Back"));
+        EnableWindow(GetDlgItem(d, IDOK), TRUE);
+    };
+    panel.command = [&](HWND d, int id, int) {
+        if (id != IDOK) return false;
+        if (IsWindowEnabled(GetDlgItem(d, IDOK)) && !changed()) start(d);
+        return true;
+    };
+    if (panel.show(hwnd) == -1) error = tr(L"无法打开连接测试。", L"Cannot open the connection check.");
+    if (changed()) error = tr(L"目标或网络已变化，请重新测试。", L"Target or network changed. Test again.");
 }
 
 void Window::checkDevices() {
@@ -470,7 +572,11 @@ void Window::editDevice(Device item, bool existing) {
             return true;
         }
         if (!item.address.empty() && devices.save(item, previous)) {
-            if (existing && !History::same(previous, item.address)) workspace.wakeAddresses.forget(previous);
+            if (existing && !History::same(previous, item.address)) {
+                workspace.wakeAddresses.forget(previous);
+                if (!workspace.profiles.forget(previous))
+                    error = tr(L"设备已更新，旧地址的快捷键未能清除。", L"Device updated. Could not remove old shortcuts.");
+            }
             if (hardwareEdited) workspace.wakeAddresses.assign(network, item.address, hardware);
             return false;
         }
@@ -496,6 +602,7 @@ void Window::editDevice(Device item, bool existing) {
 
 void Window::deviceAction(Id id) {
     if (id == DevicesHome) return showDevices(MyDevices, true);
+    if (id == Nearby && !devicePage) return showDevices(Nearby);
     if (id == SaveDevice) {
         auto item = formDevice();
         auto saved = devices.find(item.address);

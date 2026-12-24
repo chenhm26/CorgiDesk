@@ -78,11 +78,15 @@ def exercise(proc, server, root):
         def message(cmd, tx, data=b""):
             return b"\x22\0" + field(pack(">HHI", 1, cmd, tx) + data)
 
-        def request(name, total, metadata=b""):
+        def read_request(name):
             kind, n, version, cmd, tx = unpack(">HIHHI", packet(14))
             assert (kind, version, cmd) == (0x2200, 1, 1)
             path = b"/Users/test/Downloads/" + name
             assert read(conn, n - 8) == pack(">IIH", 1, 0, len(path)) + path + b"\0"
+            return tx
+
+        def request(name, total, metadata=b""):
+            tx = read_request(name)
             summary = pack(">II5QI", 1, 0, total, total, 1, 0, 0, 0)
             info = pack(">B41xQ44xHIHH", 1, total, 0o100644, 126, len(name), 0) + name + b"\0"
             conn.send_record(message(100, tx, summary) + message(101, tx, info + metadata))
@@ -207,22 +211,23 @@ def exercise(proc, server, root):
         send(window, 0x307, 0, 0)  # WM_DESTROYCLIPBOARD
         assert user.RemovePropW(window, "CorgiDeskTestPublished")
         wait_for(lambda: not caches())
-        # A mixed selection publishes the folder and loose file, never the descendants.
-        def project():
-            copy(item(b"Project/") + item(name))
-            kind, n, version, cmd, tx = unpack(">HIHHI", packet(14))
-            assert (kind, version, cmd) == (0x2200, 1, 1)
-            assert read(conn, n - 8).endswith(b"/Project\0")
+
+        def request_project():
+            tx = read_request(b"Project")
             summary = pack(">II5QI", 0, 0, 5, 5, 1, 0, 2, 0)
+
             def header(label, depth, size=0):
                 return pack(">B41xQ40xHHHIHH", 1 if size else 2, size, 0 if size else 16,
                             depth, 0o100644 if size else 0o40755, 126, len(label), 0) + label + b"\0"
+
             conn.send_record(message(100, tx, summary) + message(101, tx, header(b"Project", 0)) +
                              message(101, tx, header(b"empty", 1)) +
                              message(101, tx, header(b"test.txt", 1, 5)) + message(102, tx, field(b"abc")))
             return tx
 
-        tx = project()
+        # A mixed selection publishes the folder and loose file, never the descendants.
+        copy(item(b"Project/") + item(name))
+        tx = request_project()
         wait_for(part)
         key(window, 0x79)
         assert packet(14) == message(5, tx)
@@ -230,7 +235,8 @@ def exercise(proc, server, root):
         assert not published()
         key(window, 0x79)
         restore_sharing(window)
-        tx = project()
+        copy(item(b"Project/") + item(name))
+        tx = request_project()
         conn.send_record(message(102, tx, field(b"de")) + message(104, tx))
         tx = request(name, 0)
         assert not published()
@@ -240,6 +246,40 @@ def exercise(proc, server, root):
         assert (cache / "Project" / "empty").is_dir()
         assert (cache / "Project" / "test.txt").read_bytes() == b"abcde"
         assert (cache / name.decode()).stat().st_size == 0
+        send(window, 0x307, 0, 0)
+        assert user.RemovePropW(window, "CorgiDeskTestPublished")
+        wait_for(lambda: not caches())
+
+        # Finder can return only names for a multi-selection. Plain text never
+        # authorizes a download. The explicit menu command gets all three paths.
+        names = ["说明 1.txt".encode(), b"Project", b"empty.txt"]
+        copy(pack(">I", 1) + field(b"public.utf8-plain-text") + bytes(8) + field(b"\n".join(names)))
+        wait_for(lambda: user.GetPropW(window, "CorgiDeskTestCopied"))
+        assert user.RemovePropW(window, "CorgiDeskTestCopied")
+        assert not published() and not caches()
+        menu_items(window, "transfer", select=66)
+        paths = [b"/Users/test/Downloads/" + filename for filename in names]
+        finder(b"\n".join(paths), None)
+        dialog = transfer_dialog(window)
+        assert value_of(user.GetDlgItem(dialog, 402)).splitlines() == [path.decode() for path in paths]
+        assert not caches()
+        send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
+        first_tx = request(names[0], 4)
+        conn.send_record(message(102, first_tx, field(b"note")) + message(104, first_tx))
+        folder_tx = request_project()
+        assert not published()
+        conn.send_record(message(102, folder_tx, field(b"de")) + message(104, folder_tx))
+        last_tx = request(names[2], 0)
+        assert len({first_tx, folder_tx, last_tx}) == 3
+        assert not published()
+        conn.send_record(message(104, last_tx))
+        wait_for(lambda: published() == 3)
+        cache, = caches()
+        assert {p.name for p in cache.iterdir()} == {n.decode() for n in names}
+        assert (cache / names[0].decode()).read_bytes() == b"note"
+        assert (cache / "Project" / "empty").is_dir()
+        assert (cache / "Project" / "test.txt").read_bytes() == b"abcde"
+        assert (cache / names[2].decode()).read_bytes() == b""
         send(window, 0x307, 0, 0)
         assert user.RemovePropW(window, "CorgiDeskTestPublished")
         wait_for(lambda: not caches())

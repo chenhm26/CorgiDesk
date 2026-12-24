@@ -2,10 +2,15 @@
 #include "apple_policy.hpp"
 #include "link_watch.hpp"
 #include "media_audio.hpp"
+#ifdef _WIN32
+#include "web_audio.hpp"
+#include <objbase.h>
+#endif
 #include "file_progress.hpp"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 
@@ -13,12 +18,13 @@ using namespace fit;
 using namespace std::chrono_literals;
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
 
-static void exercise(int port, const std::string& mode) {
+static void exercise(int port, const std::string& mode, const std::function<void()>& audioReady = {}) {
     Options config;
     config.endpoint = {L"127.0.0.1", static_cast<uint16_t>(port)};
     config.username = "fixture";
     config.password = "test";
-    config.advertiseClipboard = mode == "transfer" || mode == "recover";
+    bool resizing = mode == "media_resize" || mode == "media_compact";
+    config.advertiseClipboard = mode == "transfer" || mode == "recover" || resizing;
     config.highPerformance = mode.starts_with("media");
     if (config.highPerformance) config.endpoint.host = L"127.0.0.2";
     config.profile = mode == "full" ? Profile::Local : Profile::Bandwidth;
@@ -30,11 +36,13 @@ static void exercise(int port, const std::string& mode) {
             std::this_thread::sleep_for(1ms);
         if (session.updates < count) throw std::runtime_error("Missing Mac picture " + session.detail());
     };
-    if (mode == "media_timeout") limit += 10s;
-    if (mode == "media_refused" || mode == "media_unsupported" || mode == "media_timeout") {
+    bool mediaTimeout = mode == "media_timeout" || mode == "media_no_udp" || mode == "media_no_picture";
+    if (mediaTimeout) limit += 10s;
+    if (mode == "media_refused" || mode == "media_unsupported" || mediaTimeout) {
         while (!session.done() && std::chrono::steady_clock::now() < limit)
             std::this_thread::sleep_for(1ms);
-        CHECK(session.failure() == Failure::Media && !session.updates);
+        auto expected = mode == "media_no_udp" ? Failure::MediaNoUdp : Failure::Media;
+        CHECK(session.failure() == expected && !session.updates);
         return;
     }
     if (mode == "corrupt" || mode == "damaged" || mode == "bad_record") {
@@ -53,6 +61,131 @@ static void exercise(int port, const std::string& mode) {
         return;
     }
     waitFor(1);
+    if (resizing) {
+        auto drop = [&](Point frame) {
+            session.dropAt({frame.x - 1, frame.y - 1}, frame);
+            auto until = std::chrono::steady_clock::now() + 3s;
+            while (!session.done() && std::chrono::steady_clock::now() < until) {
+                if (auto reply = session.takeClipboard()) return std::move(*reply);
+                std::this_thread::sleep_for(2ms);
+            }
+            throw std::runtime_error("Missing drop destination");
+        };
+        CHECK(session.appleDrop && session.encrypted);
+        session.setClipboardEnabled(true);
+        auto awaitDisplay = [&](DisplayMode mode, ResizeStatus expected) {
+            auto until = std::chrono::steady_clock::now() + 7s;
+            while (!session.done() && std::chrono::steady_clock::now() < until) {
+                auto p = session.picture();
+                if (session.mediaActive && p.display == mode && p.resizeStatus == expected) return;
+                std::this_thread::sleep_for(2ms);
+            }
+            throw std::runtime_error("Missing display confirmation " + session.detail());
+        };
+        CHECK(session.picture().canResize);
+        DisplayMode retina{{800, 600}, {400, 300}};
+        session.resizeDisplay({{4000, 3000}, {2000, 1500}}); // exceeds advertised maximum
+        session.resizeDisplay(retina);
+        session.resizeDisplay({{1280, 720}, {1280, 720}}); // only one outstanding request
+        session.pointer({7, 7}, 1);
+        CHECK(drop({64, 48}).code == ClipCode::Changed); // layout request still pending
+        waitFor(2);
+        awaitDisplay(retina, ResizeStatus::Stable);
+        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 800 && h == 600 && (pixels[w*h - 1] & 0xff0000) > 0xc00000);
+        });
+        session.pointer({799, 599}, 0, true);
+        CHECK(drop({64, 48}).code == ClipCode::Changed); // old frame
+        auto target = drop({800, 600});
+        CHECK(target.code == ClipCode::DropTarget && target.text == "/Users/demo/Test");
+        session.resizeDisplay(retina); // already there
+        session.resizeDisplay({{640, 480}, {640, 480}});
+        waitFor(3);
+        DisplayMode original{{64, 48}, {64, 48}};
+        awaitDisplay(original, ResizeStatus::Adjusted);
+        session.resizeDisplay({{960, 540}, {960, 540}});
+        awaitDisplay(original, ResizeStatus::TimedOut);
+        session.pointer({63, 47}, 0, true);
+        while (!session.done() && std::chrono::steady_clock::now() < limit + 5s)
+            std::this_thread::sleep_for(2ms);
+        CHECK(session.done() && session.failure() == Failure::Closed);
+        return;
+    }
+    if (mode == "display_remove" || mode == "display_invalid" || mode == "display_unconfirmed") {
+        auto before = session.picture();
+        CHECK(before.selected == 97 && before.screens.size() == 3);
+        session.refresh(); // Signal that the client has seen the third monitor.
+        if (mode != "display_remove") {
+            while (!session.done() && std::chrono::steady_clock::now() < limit)
+                std::this_thread::sleep_for(1ms);
+            CHECK(session.failure() == Failure::Protocol && session.updates == 1);
+            return;
+        }
+        waitFor(3); // Third display, partial combined picture, both surviving displays.
+        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 32 && h == 8);
+            for (int i = 0; i < w * h; ++i)
+                CHECK(pixels[i] == (i % w < 16 ? 0xff0000u : 0x00ff00u));
+        });
+        auto after = session.picture();
+        CHECK(after.selected == 0 && after.screens.size() == 2);
+        auto updates = session.updates.load();
+        session.selectScreen(42);
+        waitFor(updates + 2);
+        auto single = session.picture();
+        CHECK(!single.selected && !single.canSelect && single.screens.size() == 1);
+        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 16 && h == 8);
+            CHECK(std::all_of(pixels, pixels + w * h, [](auto pixel) { return pixel == 0xff0000; }));
+        });
+        session.key(42, 'a', true);
+        session.key(42, 'a', false);
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.done() && session.failure() == Failure::Closed);
+        return;
+    }
+    if (mode == "display_switch" || mode == "display_resume") {
+        auto checkPicture = [&](int width, uint32_t color) {
+            bool drawn = false;
+            session.frames.read([&](int w, int h, const uint32_t* pixels, const auto&) {
+                CHECK(w == width && h == 8);
+                CHECK(std::all_of(pixels, pixels + w * h, [&](auto pixel) { return pixel == color; }));
+                drawn = true;
+            });
+            CHECK(drawn);
+        };
+        checkPicture(16, 0x112233);
+        uint64_t count = 1;
+        if (mode == "display_switch") {
+            unsigned index = 0;
+            for (uint32_t screen : {42u, 14u, 0u, 42u}) {
+                session.selectScreen(screen);
+                waitFor(++count);
+                CHECK(session.picture().selected == screen);
+                checkPicture(screen ? 16 : 32, 0x445500 + index++);
+            }
+            waitFor(++count);
+            checkPicture(16, 0x445503);
+        } else {
+            limit += 8s; // Keep the changed desktop paused through one real keepalive.
+            unsigned index = 0;
+            for (int width : {16, 8, 8}) {
+                session.suspend(true);
+                waitFor(++count);
+                if (!index) waitFor(++count);
+                session.suspend(false);
+                waitFor(++count);
+                checkPicture(width, 0x778800 + index++);
+            }
+        }
+        session.key(42, 'a', true);
+        session.key(42, 'a', false);
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.done() && session.failure() == Failure::Closed);
+        return;
+    }
     if (mode == "idle" || mode == "recover" || mode == "link_timeout") {
         auto start = std::chrono::steady_clock::now();
         if (mode == "idle") {
@@ -159,8 +292,10 @@ static void exercise(int port, const std::string& mode) {
         CHECK(!session.done());
         CHECK(session.soundError == unavailable);
         CHECK(session.audioFrames == expected);
+        if (audioReady) audioReady();
         std::this_thread::sleep_for(100ms);
         CHECK(session.updates == 2);
+        CHECK(session.audioFrames == expected);
         session.stop();
         return;
     }
@@ -520,9 +655,56 @@ static void progressTiming() {
     CHECK(large.remaining(1500) == 1);
 }
 
+#ifdef _WIN32
+static void pumpMessages() {
+    MSG msg{};
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    std::this_thread::sleep_for(2ms);
+}
+
+static void reconnectAudio(int port) {
+    using apple::media::AudioStandby;
+    AudioStandby standby;
+    CHECK(!standby.ready());
+    auto connect = [&] {
+        const auto started = GetTickCount64();
+        exercise(port, "media_avc", [&] {
+            std::cout << "Session to verified frames (ms): " << GetTickCount64() - started << '\n';
+            standby.touch(GetTickCount64());
+            const auto deadline = GetTickCount64() + 30000;
+            while (!standby.ready() && GetTickCount64() < deadline) pumpMessages();
+            CHECK(standby.ready());
+        });
+    };
+    connect();
+    auto stopped = GetTickCount64();
+    while (GetTickCount64() - stopped < 2000) pumpMessages();
+    standby.expire(GetTickCount64());
+    CHECK(standby.ready());
+    connect();
+    // A later session extends the lease. Advancing the clock past the
+    // first disconnect must not close the shared controller prematurely.
+    standby.expire(stopped + AudioStandby::idleMs);
+    CHECK(standby.ready());
+    standby.expire(GetTickCount64() + AudioStandby::idleMs);
+    CHECK(!standby.ready());
+}
+#endif
+
 int main(int argc, char** argv) {
     try {
         CHECK(argc == 3);
+#ifdef _WIN32
+        if (std::string_view(argv[2]) == "media_reconnect") {
+            CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
+            reconnectAudio(std::stoi(argv[1]));
+            CoUninitialize();
+            return 0;
+        }
+#endif
         if (std::string_view(argv[2]) == "transfer") {
             progressTiming();
             uploadTiming();

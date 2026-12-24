@@ -148,22 +148,18 @@ Keys::Keys() {
 
 Keys::~Keys() { SecureZeroMemory(this, sizeof(*this)); }
 
-std::string display(int width, int height) {
-    // Static single virtual display. Its physical dimensions match the maximum mode.
-    std::string descriptor = be16(156 + 5 * 28) + "CorgiDesk";
-    descriptor.resize(130, 0);
-    for (int extent : {3840, 2160})
-        descriptor += be32(std::bit_cast<uint32_t>(float(extent * 25.4 / 264.0)));
-    descriptor += be32(3840) + be32(2160) + be32(0) + be32(7) + be16(5);
-    auto mode = [&](int w, int h, int scale) {
-        descriptor += be32(w) + be32(h) + be32(w / scale) + be32(h / scale);
-        descriptor += be64(std::bit_cast<uint64_t>(30.0)) + be32(0);
-    };
-    mode(width, height, 1);
-    mode(2880, 1800, 2);
-    mode(3840, 2160, 2);
-    mode(2880, 1620, 2);
-    mode(2624, 1696, 2);
+std::string display(DisplayMode mode) {
+    // A single resizable display, including the initial fixed-size preset.
+    // Dynamic descriptor fields per OrchardScreen (see THIRD_PARTY.md).
+    std::string descriptor = be16(156 + 28) + "CorgiDesk";
+    descriptor.resize(122, 0);
+    descriptor += be32(1) + be32(4);
+    for (int points : {mode.logical.x, mode.logical.y})
+        descriptor += be32(std::bit_cast<uint32_t>(float(points * 25.4 / 132.0)));
+    descriptor += be32(3840) + be32(2160) + be32(0) + be32(0) + be16(1);
+    descriptor += be32(mode.pixels.x) + be32(mode.pixels.y);
+    descriptor += be32(mode.logical.x) + be32(mode.logical.y);
+    descriptor += be64(std::bit_cast<uint64_t>(30.0)) + be32(0);
     return message(29, be16(1) + be16(1) + be32(0) + descriptor);
 }
 

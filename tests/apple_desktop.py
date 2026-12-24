@@ -54,11 +54,14 @@ def layout(w, h, factor):
     return update(rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data))
 
 
-def display_layout(screen, w, h, factor=1):
-    data = pack(">5HIIH", 5, w, h, w, h, screen, 4, 3)
-    # Two adjacent 1080p displays and a mirror of the main one.
-    for number, flags, left in [(14, 1, 0), (42, 0, 1920), (43, 2, 0)]:
-        bounds = (0, left, 1080, left + 1920)
+def display_layout(screen, w, h, factor=1, pixels=(1920, 1080), monitors=2):
+    # Adjacent displays and a mirror of the main one.
+    width, height = pixels
+    screens = [(14, 1, 0), (42, 0, width), (97, 0, 2 * width)][:monitors]
+    screens.append((43, 2, 0))
+    data = pack(">5HIIH", 5, w, h, w, h, screen, 4, len(screens))
+    for number, flags, left in screens:
+        bounds = (0, left, height, left + width)
         data += pack(">ddI8HI16x", 1, factor, number, *bounds, *bounds, flags)
     return rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data)
 
@@ -173,6 +176,99 @@ def check_link(sock, mode):
 def exercise(conn, mode, folder):
     if mode in ("idle", "recover", "link_timeout"):
         return check_link(conn, mode)
+    if mode in ("display_remove", "display_invalid", "display_unconfirmed"):
+        conn = desktop(conn, mode, {9, 13, 33})
+        third = display_layout(97, 16, 8, pixels=(16, 8), monitors=3)
+        tables = rect(0, 0, 0, 0, 1011, counted(b"\x02" + bytes([1]) * 128))
+        conn.sendall(update(third, tables, rect(0, 0, 16, 8, 0, pack("<I", 0x0000ff) * 128)))
+        assert read(conn, 16) == pushing(16, 8)
+        assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 8)
+
+        # The Mac advertises both surviving monitors but only streams the main
+        # one, even for a full update, until the display selection changes.
+        both = display_layout(0xffffffff, 32, 8, pixels=(16, 8))
+        left = rect(0, 0, 16, 8, 0, pack("<I", 0xff0000) * 128)
+        right = rect(16, 0, 16, 8, 0, pack("<I", 0x00ff00) * 128)
+        # A tile for the combined desktop may precede the new layout.
+        x = 32 if mode == "display_invalid" else 24
+        early = update(rect(x, 0, 8, 8, 1011, counted(adaptive("0000"))))
+        following = update(left) if mode == "display_unconfirmed" else update(both, left)
+        if mode != "display_remove":
+            conn.send_record(early + following)  # The viewer may close at the first invalid header.
+            assert not conn.recv(1)
+            return
+        # Split both the tile and the following layout across records.
+        conn.sendall(early[:-2])
+        conn.sendall(early[-2:] + following[:20])
+        conn.sendall(following[20:])
+        assert read(conn, 8) == pack(">BxxxI", 13, 42), "missing display reselection after unplug"
+        assert read(conn, 8) == pack(">BBxxI", 13, 1, 0)
+        assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 32, 8)
+        assert read(conn, 16) == pushing(32, 8)
+        # A repeated layout must not trigger a second selection.
+        conn.sendall(update(both, left, right))
+        assert read(conn, 16) == pushing(32, 8)
+
+        # Unplugging the last secondary leaves just the primary and its mirror.
+        # Neither a mirror nor the removed display is a valid selection.
+        assert read(conn, 8) == pack(">BxxxI", 13, 42)
+        conn.sendall(update(display_layout(42, 16, 8, pixels=(16, 8)),
+                            rect(0, 0, 16, 8, 0, pack("<I", 0x00ff00) * 128)))
+        assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 8)
+        assert read(conn, 16) == pushing(16, 8)
+        conn.sendall(update(display_layout(0xffffffff, 16, 8, pixels=(16, 8), monitors=1), left))
+        assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 8)
+        assert read(conn, 16) == pushing(16, 8)
+        assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 97) for down in (1, 0))
+        return
+    if mode in ("display_switch", "display_resume"):
+        conn = desktop(conn, mode, {9, 13, 33})
+
+        def picture(w, h, color):
+            return rect(0, 0, w, h, 0, pack("<I", color) * (w * h))
+
+        def monitors(screen, w, h):
+            return display_layout(screen, w, h, pixels=(16, 8))
+
+        conn.sendall(update(monitors(14, 16, 8), picture(16, 8, 0x112233)))
+        assert read(conn, 16) == pushing(16, 8)
+        if mode == "display_switch":
+            for index, (screen, width) in enumerate(((42, 16), (14, 16), (0, 32), (42, 16))):
+                selected = pack(">BBxxI", 13, 1, 0) if not screen else pack(">BxxxI", 13, screen)
+                assert read(conn, 8) == selected
+                conn.sendall(update(monitors(screen or 0xffffffff, width, 8)))
+                # A confirmed screen change needs a whole image even at the same size.
+                assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, width, 8), "screen switch did not request a full picture"
+                assert read(conn, 16) == pushing(width, 8)
+                conn.sendall(update(picture(width, 8, 0x445500 + index)))
+            # Repeated metadata must not cause another full-picture request.
+            conn.sendall(update(monitors(42, 16, 8), picture(1, 1, 0x445503)))
+            assert read(conn, 16) == pushing(16, 8)
+        else:
+            width = 16
+            for index, next_width in enumerate((16, 8, 8)):
+                assert read(conn, 16) == pushing(width, 8, 0xffffffff)
+                rectangles = []
+                if index == 0:
+                    rectangles.append(monitors(42, 16, 8))
+                elif index == 1:
+                    rectangles.append(rect(0, 0, 8, 8, -223))
+                rectangles.append(picture(1, 1, 0x778800 + index))
+                conn.sendall(update(*rectangles))
+                width = next_width
+                if index < 2:
+                    # Keep updates paused until the viewer becomes visible again.
+                    assert read(conn, 16) == pushing(width, 8, 0xffffffff)
+                if index == 0:
+                    # A keepalive only refreshes one pixel, not the changed monitor.
+                    assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 1, 1)
+                    conn.sendall(update(picture(1, 1, 0x778800)))
+                incremental = int(index == 2)
+                assert read(conn, 10) == pack(">BB4H", 3, incremental, 0, 0, width, 8), "resume did not refresh the changed desktop"
+                assert read(conn, 16) == pushing(width, 8)
+                conn.sendall(update(picture(width, 8, 0x778800 + index)))
+        assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 97) for down in (1, 0))
+        return
     if mode.startswith("startup"):
         conn = desktop(conn, mode, {9, 33})
         conn.sendall(layout(16, 8, 1))

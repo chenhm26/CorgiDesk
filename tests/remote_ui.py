@@ -49,7 +49,14 @@ def exercise(proc, server):
     with active_desktop(server) as (peer, _):
         wait_for_desktop(window)
         time.sleep(0.15)
-        assert menu_items(window, "remote") == {82, 84}
+        assert menu_items(window, "remote") - {0} == {82, 84, 91, 92, 93}
+        menu_items(window, "remote", select=91)
+        for symbol in (0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec):
+            assert message(peer) == ("key", 0, symbol)
+        menu_items(window, "remote", select=92)
+        chord(0xffe4, 0xff51)
+        menu_items(window, "remote", select=93)
+        chord(0xffe4, 0xff53)
         assert menu_items(window, "leave") == {1, 2, 3}
         menu_items(window, "remote", select=82)
         confirm(False)

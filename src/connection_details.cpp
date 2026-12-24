@@ -22,6 +22,7 @@ const wchar_t* failureCode(Failure reason) {
     case Failure::AppleSession: return L"SHARING_DENIED";
     case Failure::EncryptionRequired: return L"ENCRYPTION_REQUIRED";
     case Failure::Media: return L"MEDIA";
+    case Failure::MediaNoUdp: return L"MEDIA_NO_UDP";
     case Failure::RemoteEnded: return L"REMOTE_END";
     }
     return L"UNKNOWN";

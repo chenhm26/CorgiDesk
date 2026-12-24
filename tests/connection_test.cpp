@@ -1,6 +1,8 @@
 #include "session.hpp"
 #include "apple_wire.hpp"
+#ifdef _WIN32
 #include "keyboard.hpp"
+#endif
 
 #include <chrono>
 #include <iostream>
@@ -75,6 +77,7 @@ static void checkWire() {
     } catch (const std::length_error&) {}
 }
 
+#ifdef _WIN32
 static void checkKeyboard() {
     auto keys = defaultShortcuts;
     CHECK(checkShortcuts(keys) == KeyConflict::None);
@@ -117,6 +120,8 @@ static void checkKeyboard() {
     CHECK(keysym('C', 0, true, true) == 'C');
     CHECK(SetKeyboardState(original));
 }
+
+#endif
 
 static void checkSession(int port, std::string mode) {
     Options options;
@@ -215,7 +220,9 @@ int main(int argc, char** argv) {
         if (argc == 1) {
             checkFrames();
             checkWire();
+#ifdef _WIN32
             checkKeyboard();
+#endif
         } else checkSession(std::stoi(argv[1]), argv[2]);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

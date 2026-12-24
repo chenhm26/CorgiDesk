@@ -5,6 +5,8 @@
 #include "file_progress.hpp"
 #include "frames.hpp"
 #include "viewport.hpp"
+#include "virtual_display.hpp"
+#include "wake.hpp"
 
 #include <array>
 #include <atomic>
@@ -16,8 +18,12 @@
 namespace fit {
 
 enum class Profile { Balanced, Bandwidth, Local };
+inline Point virtualPreset(Profile profile) {
+    return profile == Profile::Bandwidth ? Point{1280, 720} :
+           profile == Profile::Local ? Point{1920, 1080} : Point{1600, 900};
+}
 enum class Failure { None, Dns, Connect, Timeout, Auth, Method, Size, Protocol, Closed,
-                     AppleRequired, AppleSession, EncryptionRequired, Media, RemoteEnded };
+                     AppleRequired, AppleSession, EncryptionRequired, Media, RemoteEnded, MediaNoUdp };
 
 enum class Phase { Resolving, Connecting, Account, Securing, Waiting, Desktop };
 
@@ -55,6 +61,10 @@ struct Picture {
     int limit = -1; // profile default, 0 = native, positive = longest edge
     Profile profile = Profile::Balanced;
     bool available{}, canSelect{}, canScale{}, lossless{};
+    bool canResize{};
+    DisplayMode display{};
+    ResizeStatus resizeStatus{};
+    unsigned resizeReplies{};
 };
 
 struct SocketAddresses;
@@ -78,10 +88,11 @@ public:
     void openAppleMenu();
     void lockScreen();
     std::atomic<unsigned> locksSent{};
-    void release();
+    void release(bool resetModifiers = false);
     void refresh();
     Picture picture();
     void selectScreen(uint32_t id);
+    void resizeDisplay(DisplayMode mode);
     void limitPicture(int edge);
     void fullQuality(bool enabled);
     void lowBandwidth(bool enabled);
@@ -90,6 +101,7 @@ public:
     void copyFromMac();
     void pushClipboard(std::string text);
     void image(std::string png = {});
+    void dropAt(Point position, Point frame);
     void macFilePath();
     void downloadFile(std::string path, std::wstring destination,
                       std::shared_ptr<ClipboardFiles> cache = {}, std::shared_ptr<FileReceipt> receipt = {},
@@ -103,8 +115,10 @@ public:
     ConnectionProgress connectionProgress();
     void framePublished();
 
+#ifdef _WIN32
     // Published by the first frame. Neither address changes during a session.
     const SocketAddresses* addresses() const { return updates ? connected.get() : nullptr; }
+#endif
     bool done() const { return finished.load(); }
     Failure failure() const { return done() ? reason : Failure::None; }
     std::string detail() const { return done() ? message : ""; }
@@ -114,7 +128,7 @@ public:
     std::atomic<bool> interrupted{};
     std::atomic<unsigned> interruptions{};
     std::atomic<int> encoding{-1};
-    std::atomic<bool> appleClipboard{}, appleFiles{}, encrypted{}, preciseScroll{};
+    std::atomic<bool> appleClipboard{}, appleFiles{}, appleDrop{}, encrypted{}, preciseScroll{};
     bool silent() const { return muted || background; }
     std::atomic<bool> mediaActive{}, muted{}, background{}, soundError{};
     std::atomic<uint64_t> audioFrames{};
@@ -122,8 +136,8 @@ public:
 private:
     class Connection;
     enum class Action { Move, Pointer, KeyDown, KeyRepeat, KeyUp, Character, Shortcut, LockScreen,
-                        Release, Refresh, ClipOff, Pull, Copy, Push,
-                        Scroll, Mode, Suspend, SelectScreen, Limit, Quality, Bandwidth, Image, Path, Upload, Download };
+                        Release, Refresh, ClipOff, Pull, Copy, Push, ResizeDisplay,
+                        Scroll, Mode, Suspend, SelectScreen, Limit, Quality, Bandwidth, Image, Drop, Path, Upload, Download };
     struct Command {
         Action action;
         bool allowedDuringPause() const {
@@ -139,6 +153,7 @@ private:
         std::shared_ptr<const UploadPlan> plan{};
         std::shared_ptr<FileReceipt> receipt{};
         std::stop_source stopOnInput{std::nostopstate};
+        Point frame{};
     };
     void enqueue(Command command);
     void enter(Phase phase);
@@ -156,8 +171,10 @@ private:
     std::optional<ClipResult> clipboard;
     FileProgress progress;
     ConnectionProgress timing;
+#ifdef _WIN32
     std::unique_ptr<SocketAddresses> connected;
-    void* wake{};
+#endif
+    Wake wake;
     std::atomic<bool> stopping{}, finished{};
     Failure reason = Failure::None;
     std::string message;

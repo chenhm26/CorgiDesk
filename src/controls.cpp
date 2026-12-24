@@ -176,7 +176,7 @@ void Window::drawHome() {
             homeButton(id, bounds, 7, title);
         };
         link(Details, 54, 144, tr(L"查看连接详情", L"Connection details"));
-        if (highPerformance && lastReport->failure == Failure::Media)
+        if (highPerformance && (lastReport->failure == Failure::Media || lastReport->failure == Failure::MediaNoUdp))
             link(Standard, 208, 168, tr(L"切换为标准模式", L"Use standard mode"));
         else if (!workspace.transfers.empty())
             link(Tasks, 208, 220, tr(L"查看传输任务", L"View transfer tasks"));
@@ -224,7 +224,13 @@ void Window::drawLogin() {
     auto& c = canvas;
     auto saved = devices.find(getText(address));
     c.label(saved && !saved->alias.empty() ? saved->alias.c_str() : tr(L"连接信息", L"Connection"),
-            box(left, 92, 248, 34), 19, ui.ink, true);
+            box(left, 92, 114, 34), 19, ui.ink, true);
+    auto link = [&](Id id, Rect bounds, const wchar_t* title) {
+        if (hover == id || pressed == id) c.fill(bounds, ui.wash, 6);
+        c.center(title, bounds, 13, ui.accent, true);
+        homeButton(id, bounds, 6, title);
+    };
+    link(Nearby, box(149, 92, 140, 34), tr(L"查找附近的 Mac", L"Find nearby Macs"));
     auto save = box(275, 419, 127, 30);
     if (!history.needsUpgrade()) {
         if (hover == SaveDevice) c.fill(save, ui.wash, 6);
@@ -253,15 +259,13 @@ void Window::drawLogin() {
         homeButton(id, bounds, 8);
     };
     if (targetPort) {
-        auto target = box(176, fieldTop - 29, 112, 26);
-        if (hover == ReviewTarget) c.fill(target, ui.wash, 6);
-        c.center(tr(L"核对目标", L"Check target"), target, 13, ui.accent);
-        homeButton(ReviewTarget, target);
+        link(TestConnection, box(120, fieldTop - 29, 102, 26), tr(L"测试连接", L"Test connection"));
+        link(ReviewTarget, box(224, fieldTop - 29, 88, 26), tr(L"核对目标", L"Check target"));
     }
     field(Address, address, 0, L'\uE7F4', tr(L"Mac 地址", L"Mac address"));
     auto port = targetPort ? tr(L"端口 ", L"Port ") + std::to_wstring(targetPort)
                               : tr(L"默认端口 5900", L"Default port 5900");
-    c.label(port, box(288, fieldTop - 27, 114, 22), 12, ui.muted,
+    c.label(port, box(targetPort ? 312 : 288, fieldTop - 27, targetPort ? 90 : 114, 22), 12, ui.muted,
             false, DWRITE_TEXT_ALIGNMENT_TRAILING);
     field(Username, username, 1, L'\uE77B', tr(L"Mac 短用户名", L"Mac short name"));
     field(Password, password, 2, L'\uE72E', tr(L"密码", L"Password"));

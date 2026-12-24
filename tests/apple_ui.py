@@ -99,7 +99,10 @@ def exercise(proc, server):
             assert other(x, height // 2) == pixel(x, height // 2), "Do not recolor the remote Mac"
         picture = menu_items(window, "quality", dark=not system_dark())
         assert {1, 2}.issubset(picture) and not picture.intersection(range(60, 66))
-        assert menu_items(window, "ime") == {8, 9}
+        # The connected Mac offers encrypted sharing. Only the explanatory
+        # line is disabled, and sharing never selects clipboard input itself.
+        assert menu_items(window, "ime", layout=True) == [(8, True), (9, True), (10, True), (0, False)]
+        assert menu_items(window, "ime", checked=True) == {9}
         app = menu_items(window, "app")
         assert {507, 508, 509, 510} <= app and app.isdisjoint({504, 505, 506})
         assert {511, 512, 513} <= menu_items(window, "session_help")

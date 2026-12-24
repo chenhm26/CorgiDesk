@@ -54,6 +54,7 @@ ClipResult wideText(std::string_view bytes, size_t limit) {
     const bool little = bytes.starts_with("\xff\xfe");
     if (little || bytes.starts_with("\xfe\xff")) bytes.remove_prefix(2);
     if (bytes.size() / 2 > limit) return {ClipCode::TooLarge};
+#ifdef _WIN32
     std::wstring value;
     while (!bytes.empty()) {
         const auto* p = reinterpret_cast<const unsigned char*>(bytes.data());
@@ -61,6 +62,15 @@ ClipResult wideText(std::string_view bytes, size_t limit) {
         bytes.remove_prefix(2);
     }
     return fromWindows(value, limit);
+#else
+    if (bytes.empty()) return {ClipCode::Empty};
+    gsize written{};
+    g_autofree char* utf8Text = g_convert(bytes.data(), bytes.size(), "UTF-8",
+                                          little ? "UTF-16LE" : "UTF-16BE",
+                                          nullptr, &written, nullptr);
+    if (!utf8Text) return {ClipCode::Invalid};
+    return checkedText(std::string(utf8Text, written), limit);
+#endif
 }
 
 std::string fileAddress(std::string_view url) {
@@ -233,6 +243,31 @@ ClipResult extract(std::string_view bytes, PasteType requested) {
     return plain.text();
 }
 } // namespace
+
+std::string packDrop(uint32_t id) {
+    // Ask Finder only for the destination. Real names and contents stay
+    // local until the user approves the transfer in the review dialog.
+    std::string raw;
+    appendNumber(raw, 1);
+    appendField(raw, "public.file-url");
+    appendNumber(raw, 0);
+    appendNumber(raw, 1);
+    appendField(raw, "com.apple.ostype");
+    appendField(raw, "furl");
+    appendField(raw, "file:///CorgiDesk/0/Item");
+    uLongf length = compressBound(raw.size());
+    std::string data(length, '\0');
+    if (compress2(reinterpret_cast<Bytef*>(data.data()), &length,
+                  reinterpret_cast<const Bytef*>(raw.data()), raw.size(), Z_BEST_SPEED) != Z_OK)
+        throw std::runtime_error("Mac drop request compression failed");
+    std::string packet;
+    appendNumber(packet, 0x20000000);
+    appendNumber(packet, id);
+    appendNumber(packet, uint32_t(raw.size()));
+    appendNumber(packet, length);
+    packet.append(data, 0, length);
+    return packet;
+}
 
 std::string packText(std::string_view normalized, PasteType type) {
     bool image = type == PasteType::Image;

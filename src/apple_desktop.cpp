@@ -22,6 +22,7 @@ void Desktop::resize(Point dimensions, bool video) {
     checkSize(dimensions);
     auto [w, h] = dimensions;
     size = dimensions;
+    videoMode = video;
     if (!video) {
         pixels.assign(size_t(w) * h, 0);
         tiles.resize(w, h);
@@ -73,13 +74,24 @@ Result Desktop::layout(Buffer& in) {
     int length = in.peekU16();
     if (!in.hasData(2 + length)) return Result::Wait;
     in.skip(2);
-    if (length < 20) {
+    // A single virtual display can report only its geometry. Preserve
+    // the last known display list when this update omits the records.
+    bool geometryOnly = videoMode && (length == 10 || (length == 20 && in.peekU16(18) == 0));
+    if (length < 20 && !geometryOnly) {
         in.skip(length);
         return Result::Metadata;
     }
     int version = in.readU16();
-    in.skip(4); // logical extent
+    Point logical{in.readU16(), in.readU16()};
     int w = in.readU16(), h = in.readU16();
+    if (geometryOnly) {
+        in.skip(length - 10);
+        if (version != 5 || !w || !h || !logical.x || !logical.y ||
+            logical.x == UINT16_MAX || logical.y == UINT16_MAX) return Result::Metadata;
+        layoutSize = {w, h};
+        logicalSize = logical;
+        return Result::Layout;
+    }
     uint32_t selected = in.readU32();
     in.skip(4);
     int count = in.readU16();
@@ -88,6 +100,8 @@ Result Desktop::layout(Buffer& in) {
         return Result::Metadata;
     }
     layoutSize = {w, h};
+    logicalSize = logical;
+    displayCount = count;
     picture.screens.clear();
     picture.selected = selected == UINT32_MAX ? 0 : selected;
     singleDisplay = count == 1;
@@ -113,6 +127,11 @@ Result Desktop::layout(Buffer& in) {
         picture.screens.push_back({id, {right - left, bottom - top}, bool(flags & 1)});
     }
     return Result::Layout;
+}
+
+bool Desktop::selectedScreenRemoved(uint32_t previous) const {
+    return previous && !picture.selected && !picture.screens.empty() &&
+           std::ranges::find(picture.screens, previous, &Picture::Screen::id) == picture.screens.end();
 }
 
 void Desktop::lossless(std::span<const uint8_t> data, const Box& r) {
@@ -141,9 +160,20 @@ void Desktop::lossless(std::span<const uint8_t> data, const Box& r) {
 }
 
 Result Desktop::read(Buffer& in, int encoding, const Box& r) {
+    if (pendingTileEnd.x && encoding != 1105) throw Failure::Protocol;
     if (encoding == 1100) return Result::Metadata;
     if (encoding == 1104) return cursorImage(in, r);
-    if (encoding == 1105) return layout(in);
+    if (encoding == 1105) {
+        auto previous = picture.selected;
+        auto result = layout(in);
+        if (pendingTileEnd.x && result != Result::Wait) {
+            if (result != Result::Layout || !selectedScreenRemoved(previous) ||
+                pendingTileEnd.x > layoutSize.x || pendingTileEnd.y > layoutSize.y)
+                throw Failure::Protocol;
+            pendingTileEnd = {};
+        }
+        return result;
+    }
     if (encoding == 1101) {
         if (!in.hasData(10)) return Result::Wait;
         auto bytes = in.peekU16(8) * 28;
@@ -164,7 +194,10 @@ Result Desktop::read(Buffer& in, int encoding, const Box& r) {
         return Result::Metadata;
     }
 
-    if (pixels.empty() || r.x > size.x - r.width || r.y > size.y - r.height)
+    if (pixels.empty()) throw Failure::Protocol;
+    bool outside = r.x > size.x - r.width || r.y > size.y - r.height;
+    if (outside && !(encoding == AdaptiveTiles::encoding && picture.canSelect && picture.selected &&
+                     singleDisplay && r.width && r.height && (r.x >= size.x || r.y >= size.y)))
         throw Failure::Protocol;
     if (encoding != AdaptiveTiles::encoding && (!r.width || !r.height)) throw Failure::Protocol;
     if (encoding == 0) {
@@ -185,6 +218,15 @@ Result Desktop::read(Buffer& in, int encoding, const Box& r) {
     if (!length || length > 31u * 1024 * 1024) throw Failure::Protocol;
     if (!in.hasData(4 + length)) return Result::Wait;
     std::span<const uint8_t> data(in.peek(length, 4), length);
+    if (outside) {
+        // On unplug the Mac can send one combined-desktop tile before its
+        // layout. Never draw it into the old screen or touch the tile cache.
+        // The very next rectangle must confirm removal and contain the tile.
+        if (data.size() < 8 || data[0] != 0) throw Failure::Protocol;
+        pendingTileEnd = {r.x + r.width, r.y + r.height};
+        in.skip(4 + length);
+        return Result::Metadata;
+    }
     bool drew = true;
     if (encoding == AdaptiveTiles::encoding)
         drew = tiles.decode(data, pixels, size.x, size.y, r.x, r.y, r.width, r.height);

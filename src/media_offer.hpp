@@ -1,4 +1,5 @@
 #pragma once
+#include "virtual_display.hpp"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -23,7 +24,7 @@ struct Keys {
     Keys();
     ~Keys();
 };
-std::string display(int width, int height);
+std::string display(DisplayMode mode);
 std::string configuration(int width, int height, const Keys& sound, const Keys& video, bool hevc);
 
 } // namespace fit::apple::media

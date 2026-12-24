@@ -1,7 +1,9 @@
 #pragma once
 
 #include "cliptext.hpp"
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 
 namespace fit {
 
@@ -14,6 +16,7 @@ inline bool validMacPath(std::string_view path) {
     return checkedText(std::string(path)).code == ClipCode::Text;
 }
 
+#ifdef _WIN32
 // Only a basename may be appended to a user-selected directory.
 inline bool validLocalName(std::wstring_view name) {
     if (name.empty() || name.size() > 255 || name.back() == L'.' || name.back() == L' ' ||
@@ -48,5 +51,7 @@ inline std::vector<std::wstring> droppedPaths(HDROP drop) {
     }
     return result;
 }
+
+#endif
 
 } // namespace fit

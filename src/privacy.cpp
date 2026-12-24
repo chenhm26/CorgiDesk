@@ -34,6 +34,7 @@ struct License {
 constexpr License licenses[] = {
     {35, L"Microsoft WebView2 Loader"},
     {33, L"remotex / zDesk"},
+    {39, L"OrchardScreen"},
     {36, L"zlib"},
     {34, L"MinGW-w64 / winpthreads"},
     {32, L"CorgiDesk, Nettle, Hogweed, GMP (GPL-2.0-or-later)"},

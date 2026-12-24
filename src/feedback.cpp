@@ -90,6 +90,8 @@ void Window::appMenu(Id anchor) {
     if (!menu) return;
     if (anchor == Help || anchor == SideHelp) {
         AppendMenuW(menu, MF_STRING, 511, tr(L"新手教程…", L"Setup guide…"));
+        AppendMenuW(menu, MF_STRING, 514, tr(L"出门前检查…", L"Before leaving…"));
+        AppendMenuW(menu, MF_STRING, 515, tr(L"黑屏或无法操作…", L"Blank screen or no control…"));
         AppendMenuW(menu, MF_STRING, 512, tr(L"隐私说明…", L"Privacy…"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 513, tr(L"关于 CorgiDesk…", L"About CorgiDesk…"));
@@ -114,7 +116,7 @@ void Window::appMenu(Id anchor) {
         CheckMenuRadioItem(menu, 508, 510, workspace.languageMode + 508, MF_BYCOMMAND);
     }
     auto choice = trackMenu(menu, anchor);
-    if (sideOpen && (choice == 87 || (choice >= 511 && choice <= 513))) setSidebar(false);
+    if (sideOpen && (choice == 87 || (choice >= 511 && choice <= 515))) setSidebar(false);
     applySetting(choice);
 }
 
@@ -132,6 +134,8 @@ void Window::applySetting(int choice) {
             w->redraw();
         }
     } else if (choice == 511) showGuide();
+    else if (choice == 514) departureCheck();
+    else if (choice == 515) troubleshoot();
     else if (choice == 512 || choice == 513) showNotice(choice == 513);
     else if (choice == 87) showUpdates();
 }

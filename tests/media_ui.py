@@ -78,17 +78,29 @@ def check_displays(window, peer):
         assert menu_items(window, "displays", checked=True) & {20, 21, 22} == {choice}
 
 
-def check_fallback(window, server):
+def check_fallback(window, server, mode, code):
     password = user.GetDlgItem(window, 103)
-    home_click(window, "clipboard")
     fill(password, "test")
     send(window, 0x111, 1, 0)
     with closing(server.accept()[0]) as peer:
-        exercise(peer, "media_refused")
+        exercise(peer, mode)
     wait_for(lambda: user.IsWindowVisible(password) and user.IsWindowEnabled(password))
     assert not send(password, 0x0e, 0, 0)
     user.UpdateWindow(window)
     scale = size(window)[0] / 840
+    point = (round(527 * scale) << 16) | round(126 * scale)
+    for message in (0x201, 0x202):
+        assert user.PostMessageW(window, message, int(message == 0x201), point)
+    dialog = owned_dialog(window, 701)
+    try:
+        summary = value_of(user.GetDlgItem(dialog, 402))
+        assert summary.splitlines()[1].split()[-1] == code, summary
+        if mode == "media_no_udp":
+            heading = value_of(user.GetDlgItem(dialog, 401))
+            assert "UDP" in heading and ("标准模式" in heading or "Standard" in heading), heading
+    finally:
+        send(user.GetDlgItem(dialog, 1), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
     mouse(window, round(272 * scale), round(527 * scale))  # Use standard mode
     assert not select.select([server], [], [], 0.3)[0], "Switching mode must not log in"
     fill(password, "test")
@@ -113,7 +125,7 @@ def check(proc, server):
     fill(user.GetDlgItem(window, 103), "test")
     send(window, 0x111, 1, 0)
 
-    def displayed():
+    def displayed(rfb):
         wait_for_desktop(window)
         time.sleep(1.2)
         w, h = size(window)
@@ -126,15 +138,46 @@ def check(proc, server):
         assert {4, 5} <= menu_items(window, "audio") and not {1, 2, 8, 9} & menu_items(window, "audio")
         assert 4 in menu_items(window, "audio", checked=True), "New sessions start muted"
         check_audio_details(window, True)
+        menu_items(window, "session_help", select=515)
+        help_panel = owned_dialog(window, 1211)
+        status = value_of(user.GetDlgItem(help_panel, 402))
+        assert ("静音" in status or "muted" in status) and ("高性能" in status or "High Performance" in status)
+        send(user.GetDlgItem(help_panel, 1), 0xf5, 0, 0)
+        wait_for(lambda: not user.IsWindow(help_panel))
         for muted in (False, True):
             menu_items(window, "audio", select=4 if muted else 5)
             check_audio_details(window, muted)
             assert (4 in menu_items(window, "audio", checked=True)) == muted
+        # An active UDP picture still carries keyboard input on the encrypted
+        # control channel. No clipboard permission was granted on this connection.
+        assert 9 in menu_items(window, "ime", checked=True)
+        menu_items(window, "ime", select=8)
+        assert 8 in menu_items(window, "ime", checked=True)
+        send(window, 0x10d, 0, 0)  # WM_IME_STARTCOMPOSITION
+        for candidate in (0x20, 0x31, 0x0d):
+            send(window, 0x100, candidate, 1)
+            send(window, 0x101, candidate, 1)
+        for char in "中文":
+            send(window, 0x286, ord(char), 1)
+        send(window, 0x10e, 0, 0)
+        menu_items(window, "ime", select=9)
+        send(window, 0x10d, 0, 0)
+        send(window, 0x286, ord("错"), 1)
+        send(window, 0x10e, 0, 0)
+        send(window, 0x100, 0x25, 1)
+        send(window, 0x101, 0x25, 1)
+        expected = b"".join(pack(">BBxxI", 4, down, sym)
+                            for sym in (0x01004e2d, 0x01006587, 0xff51) for down in (1, 0))
+        actual = read(rfb, len(expected))
+        assert actual == expected, actual.hex()
 
     with closing(server.accept()[0]) as peer:
         exercise(peer, "media", displayed)
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
-    check_fallback(window, server)
+    home_click(window, "clipboard")
+    check_fallback(window, server, "media_refused", "MEDIA")
+    home_click(window, "performance")
+    check_fallback(window, server, "media_no_udp", "MEDIA_NO_UDP")
     send(window, 0x10, 0, 0)
     assert proc.wait(timeout=4) == 0
 

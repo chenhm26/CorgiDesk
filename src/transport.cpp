@@ -1,5 +1,6 @@
 #include "transport.hpp"
 
+#include <algorithm>
 #include <memory>
 
 // Some MinGW-w64 headers omit the declarations, while ws2_32 exports both.
@@ -7,6 +8,14 @@ extern "C" WINSOCK_API_LINKAGE int WSAAPI GetAddrInfoExCancel(LPHANDLE);
 extern "C" WINSOCK_API_LINKAGE int WSAAPI GetAddrInfoExOverlappedResult(LPOVERLAPPED);
 
 namespace fit {
+
+Wake::Wake() : handle(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+    if (!handle) throw std::runtime_error("Cannot create input event");
+}
+
+Wake::~Wake() { CloseHandle(handle); }
+void Wake::signal() const { SetEvent(handle); }
+bool Wake::take() const { return WaitForSingleObject(handle, 0) == WAIT_OBJECT_0; }
 
 Event::Event() : handle(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
     if (!handle) throw std::runtime_error("Cannot create network event");
@@ -52,13 +61,16 @@ static Addresses resolve(const Endpoint& endpoint, HANDLE cancel) {
                                 &result, nullptr, &operation, nullptr, &request);
     if (status == WSA_IO_PENDING) {
         HANDLE events[]{ready.handle, cancel};
-        if (WaitForMultipleObjects(2, events, FALSE, 8000) != WAIT_OBJECT_0) {
+        auto signal = WaitForMultipleObjects(2, events, FALSE, 8000);
+        if (signal != WAIT_OBJECT_0) {
             GetAddrInfoExCancel(&request);
             WaitForSingleObject(ready.handle, INFINITE);
         }
         status = GetAddrInfoExOverlappedResult(&operation);
+        if (signal == WAIT_TIMEOUT) status = WSAETIMEDOUT;
     }
     Addresses addresses(result, FreeAddrInfoExW);
+    if (status == WSAETIMEDOUT) throw Failure::Timeout;
     if (status || !addresses) throw Failure::Dns;
     return addresses;
 }
@@ -67,6 +79,7 @@ void Transport::open(const Endpoint& endpoint, HANDLE cancel, const std::functio
     auto addresses = resolve(endpoint, cancel);
     resolved();
     ULONGLONG deadline = GetTickCount64() + 12000;
+    bool timedOut = false;
     for (auto addr = addresses.get(); addr && GetTickCount64() < deadline; addr = addr->ai_next) {
         if (WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) throw Failure::None;
         socketHandle = socket(addr->ai_family, SOCK_STREAM, IPPROTO_TCP);
@@ -78,8 +91,11 @@ void Transport::open(const Endpoint& endpoint, HANDLE cancel, const std::functio
         int result = connect(socketHandle, addr->ai_addr, static_cast<int>(addr->ai_addrlen));
         if (result && WSAGetLastError() == WSAEWOULDBLOCK) {
             HANDLE events[]{cancel, network.handle};
-            DWORD signal = WaitForMultipleObjects(2, events, FALSE, 5000);
+            auto now = GetTickCount64();
+            DWORD signal = WaitForMultipleObjects(2, events, FALSE,
+                now < deadline ? DWORD(std::min<ULONGLONG>(deadline - now, 5000)) : 0);
             if (signal == WAIT_OBJECT_0) throw Failure::None;
+            if (signal == WAIT_TIMEOUT) timedOut = true;
             WSANETWORKEVENTS state{};
             if (signal == WAIT_OBJECT_0 + 1 &&
                 !WSAEnumNetworkEvents(socketHandle, network.handle, &state) &&
@@ -96,7 +112,7 @@ void Transport::open(const Endpoint& endpoint, HANDLE cancel, const std::functio
         closesocket(socketHandle);
         socketHandle = INVALID_SOCKET;
     }
-    throw Failure::Connect;
+    throw timedOut ? Failure::Timeout : Failure::Connect;
 }
 
 bool Transport::receive(apple::Buffer& input) {

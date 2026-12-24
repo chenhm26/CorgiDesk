@@ -9,11 +9,12 @@ namespace fit {
 namespace {
 
 constexpr int firstRow[] = {0, shortcut::Fit, shortcut::NewTab, shortcut::Count};
-constexpr int sendEnd = 1020 + int(macShortcuts.size());
+constexpr int sendEnd = 1020 + int(shortcut::Fit);
 
 struct Recorder {
     HWND button{};
     UINT modifiers{};
+    bool rightCtrl{};
     std::function<void(ShortcutKey)> finish;
 
     static LRESULT CALLBACK capture(HWND control, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
@@ -27,6 +28,7 @@ struct Recorder {
         case WM_KEYDOWN: case WM_SYSKEYDOWN: {
             if (lp & (1 << 30)) return 0;
             UINT key = UINT(wp);
+            if (key == VK_CONTROL) self.rightCtrl = (lp & (1 << 24)) != 0;
             if (UINT bit = shortcutModifier(key)) self.modifiers |= bit;
             else if (key == VK_ESCAPE && !(self.modifiers | heldModifiers())) self.finish({});
             else self.finish({key, self.modifiers | heldModifiers()});
@@ -75,8 +77,18 @@ std::wstring Window::shortcutName(ShortcutKey binding) const {
     return name + L"VK " + std::to_wstring(key);
 }
 
+const ShortcutKeys& Window::activeShortcuts() const {
+    return viewing && deviceKeys ? *deviceKeys : workspace.profiles.common();
+}
+
+void Window::refreshShortcutProfile() {
+    deviceKeys.reset();
+    if (!viewing || !devices.find(host)) return;
+    if (auto keys = workspace.profiles.device(host)) deviceKeys = *keys;
+}
+
 std::wstring Window::shortcutHint(const wchar_t* label, shortcut::Action id) const {
-    auto binding = workspace.shortcuts[id];
+    auto binding = activeShortcuts()[id];
     return binding.key ? std::wstring(label) + L"   " + shortcutName(binding) : label;
 }
 
@@ -84,7 +96,10 @@ void Window::showShortcuts() {
     if (!viewing || inputPaused() || !current()) return;
     resetInput();
     auto before = interruptions;
-    auto draft = workspace.shortcuts;
+    const bool saved = devices.load() && devices.find(host);
+    refreshShortcutProfile();
+    bool separate = deviceKeys.has_value();
+    auto draft = activeShortcuts();
     bool viaMenu = forceQuitViaMenu;
     const wchar_t* labels[] = {
         tr(L"切换应用   Command + Tab", L"Switch apps   Command + Tab"),
@@ -107,8 +122,8 @@ void Window::showShortcuts() {
     int page = 0;
     auto hint = [&](HWND d, const wchar_t* error = nullptr) {
         panel.invalidPath = error != nullptr;
-        const wchar_t* text = tr(L"点按键框后，在框内按键、点鼠标或滚动滚轮。设置在本次运行的所有标签中生效。",
-                                 L"Click a binding, then press a key, click or scroll there. Changes cover all tabs until you exit.");
+        const wchar_t* text = tr(L"点按键框后按键、点鼠标或滚动。应用后保存在这台电脑，未单独设置的设备共用。",
+                                 L"Click a binding and press a key, click or scroll. Apply saves on this PC for Macs without overrides.");
         if (recorder.button)
             text = tr(L"可搭配 Ctrl、Alt、Shift。鼠标左右键需搭配修饰键。按 Esc 取消录入。",
                       L"Use Ctrl, Alt or Shift with a key or mouse button. Left and right clicks need a modifier. Esc cancels.");
@@ -116,17 +131,20 @@ void Window::showShortcuts() {
             text = tr(L"仅本次连接改用 Control + F2，再按 ↓ 展开菜单。请手动选择「强制退出…」。\r\n请先试用「聚焦菜单栏」。如果 Mac 未启用它，↓ 会发给当前应用。",
                       L"This connection only. Select Force Quit yourself when the menu opens.\r\nTest Focus menu bar first. If disabled on Mac, ↓ goes to the active app.");
         else if (page == 0)
-            text = tr(L"点按键框录入键盘或鼠标快捷键，本次运行所有标签共用。「发送」立即生效。\r\n若强制退出窗口未弹出，可开启下方的苹果菜单选项，仅本次连接有效。",
-                      L"Click to bind a key or mouse button for all tabs until exit. Send acts immediately.\r\nIf Force Quit fails, enable the Apple menu option below for this connection.");
+            text = tr(L"点按键框录入快捷键。「发送」会立即操作 Mac。可用「试按预览」检查按键。\r\n强制退出的苹果菜单选项只在本次连接生效。",
+                      L"Click to bind a key or mouse button. Send acts immediately. Preview stays local.\r\nThe Apple menu option applies only to this connection.");
         else if (page == 2)
-            text = tr(L"本次运行所有标签共用。共享开启后才可传输，跨设备复制和粘贴还需开启 Command 映射及复制粘贴选项。",
-                      L"Applies to all tabs until exit. Transfers require sharing. Copy and paste also need Command mapping and clipboard shortcuts.");
+            text = tr(L"共享开启后才可传输。跨设备复制和粘贴还需开启 Command 映射及复制粘贴选项。共享权限不会保存。",
+                      L"Transfers require sharing. Copy and paste also need Command mapping and clipboard shortcuts. Permission is never saved.");
         SetDlgItemTextW(d, 405, error ? error : text);
     };
     auto refresh = [&](HWND d) {
         panel.selectedButton = 1050 + page;
         ShowWindow(GetDlgItem(d, 1031), page == 0 ? SW_SHOW : SW_HIDE);
         CheckDlgButton(d, 1031, viaMenu ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(d, 1032, separate ? BST_CHECKED : BST_UNCHECKED);
+        SetDlgItemTextW(d, 1033, tr(L"试按预览 · 不发送", L"Preview a shortcut locally"));
+        SetDlgItemTextW(d, IDOK, separate ? tr(L"保存此设备", L"Save for Mac") : tr(L"保存通用", L"Save for PC"));
         for (int tab = 0; tab < 3; ++tab) InvalidateRect(GetDlgItem(d, 1050 + tab), nullptr, TRUE);
         for (int row = 0; row < 8; ++row) {
             int i = firstRow[page] + row;
@@ -163,6 +181,30 @@ void Window::showShortcuts() {
                        L"Unsupported shortcut. Left and right clicks need a modifier. Pan requires a key you can hold."));
         }
     };
+    auto preview = [&](HWND d, ShortcutKey key) {
+        auto action = findShortcut(draft, key);
+        bool right = recorder.rightCtrl || GetKeyState(VK_RCONTROL) < 0;
+        bool clipAction = action == shortcut::Copy || action == shortcut::Paste;
+        if (action >= shortcut::FetchText && action < shortcut::Count &&
+            (!clip.enabled || (clipAction && (!macKeys || !clip.shortcuts ||
+                (right && draft[action] == defaultShortcuts[action]))))) action = shortcut::Count;
+        if ((!tabbed && action >= shortcut::NextTab && action <= shortcut::CloseTab) ||
+            (action == shortcut::ExitFull && !fullscreen)) action = shortcut::Count;
+        std::wstring target;
+        if (readOnly && (action < shortcut::Fit || action >= shortcut::FetchText))
+            target = tr(L"只读，未发送", L"View only, no remote input");
+        else if (action == shortcut::ForceQuit && viaMenu) target = L"Mac · Control + F2, ↓";
+        else if (action != shortcut::Count) target = labels[action];
+        else {
+            target = L"Mac · ";
+            if (key.modifiers & MOD_CONTROL) target += macKeys && !right ? L"Command + " : L"Control + ";
+            if (key.modifiers & MOD_ALT) target += L"Option + ";
+            if (key.modifiers & MOD_SHIFT) target += L"Shift + ";
+            target += shortcutName({key.key});
+        }
+        auto result = shortcutName(key) + L"  →  " + target;
+        SetDlgItemTextW(d, 405, result.c_str());
+    };
     panel.initialize = [&](HWND d) {
         SetDlgItemTextW(d, 1050, tr(L"发送到 Mac", L"Send to Mac"));
         SetDlgItemTextW(d, 1051, tr(L"画面与控制", L"Display and control"));
@@ -171,11 +213,13 @@ void Window::showShortcuts() {
         SetDlgItemTextW(d, 403, tr(L"Windows 快捷键", L"Windows shortcut"));
         SetDlgItemTextW(d, 1030, tr(L"全部恢复默认", L"Reset all defaults"));
         SetDlgItemTextW(d, 1031, tr(L"强制退出用苹果菜单", L"Use Apple menu for Force Quit"));
-        SetDlgItemTextW(d, IDOK, tr(L"应用", L"Apply"));
+        SetDlgItemTextW(d, 1032, saved ? tr(L"为此 Mac 单独保存快捷键", L"Keep separate shortcuts for this Mac") :
+            tr(L"单独设置需先保存此设备", L"Save this Mac first to use separate shortcuts"));
+        EnableWindow(GetDlgItem(d, 1032), saved);
         SetDlgItemTextW(d, IDCANCEL, tr(L"取消", L"Cancel"));
-        for (int row = 0; row < 8; ++row) {
-            SetDlgItemTextW(d, 1040 + row, tr(L"清除", L"Clear"));
-            auto box = GetDlgItem(d, 1010 + row);
+        for (int row = 0; row <= 8; ++row) {
+            if (row < 8) SetDlgItemTextW(d, 1040 + row, tr(L"清除", L"Clear"));
+            auto box = GetDlgItem(d, row < 8 ? 1010 + row : 1033);
             ImmAssociateContext(box, nullptr);
             if (!SetWindowSubclass(box, Recorder::capture, 1, reinterpret_cast<DWORD_PTR>(&recorder))) {
                 EndDialog(d, -1);
@@ -185,8 +229,11 @@ void Window::showShortcuts() {
         recorder.finish = [&, d](ShortcutKey key) {
             int row = GetDlgCtrlID(recorder.button) - 1010;
             recorder.button = nullptr;
-            if (key.key) assign(d, row, key);
-            else refresh(d);
+            if (key.key && row >= 0 && row < 8) assign(d, row, key);
+            else {
+                refresh(d);
+                if (key.key) preview(d, key);
+            }
         };
         refresh(d);
     };
@@ -203,9 +250,17 @@ void Window::showShortcuts() {
         } else if (id == 1031) {
             viaMenu = IsDlgButtonChecked(d, 1031) == BST_CHECKED;
             refresh(d);
-        } else if (id >= 1010 && id < 1018) {
+        } else if (id == 1032 && saved) {
+            separate = IsDlgButtonChecked(d, 1032) == BST_CHECKED;
+            if (deviceKeys) draft = separate ? *deviceKeys : workspace.profiles.common();
+            refresh(d);
+            if (deviceKeys && !separate)
+                SetDlgItemTextW(d, 405, tr(L"保存后将删除此 Mac 的单独设置，改用本机通用快捷键。",
+                                           L"Saving will remove this Mac’s override and use this PC’s shortcuts."));
+        } else if ((id >= 1010 && id < 1018) || id == 1033) {
             recorder.button = GetDlgItem(d, id);
             recorder.modifiers = 0;
+            recorder.rightCtrl = false;
             SetFocus(recorder.button);
             SetDlgItemTextW(d, id, tr(L"请按键或点击鼠标…", L"Press a key or click…"));
             hint(d);
@@ -221,12 +276,21 @@ void Window::showShortcuts() {
     if (!viewing || !current() || inputPaused() || interruptions != before ||
         checkShortcuts(draft) != KeyConflict::None) return;
     if (choice == IDOK) {
-        workspace.shortcuts = draft;
+        if ((saved && (!devices.load() || !devices.find(host))) ||
+            !workspace.profiles.apply(saved ? host : L"", separate, draft))
+            return clipNotice(tr(L"未能保存快捷键。请检查设备资料和文件权限，原配置已保留。",
+                                 L"Shortcuts unchanged. Check the saved device and file permissions."));
+        workspace.shortcutReadError = false;
+        for (auto& w : workspace.windows) {
+            w->refreshShortcutProfile();
+            if (w->hwnd) w->redraw();
+        }
         forceQuitViaMenu = viaMenu;
         if (viaMenu)
             clipNotice(tr(L"已应用快捷键。本次连接通过苹果菜单选择强制退出",
                           L"Shortcuts applied. Force Quit uses the Apple menu for this connection."));
-        else clipNotice(tr(L"快捷键已应用到所有标签，本次运行有效", L"Shortcuts applied to all tabs until exit."));
+        else clipNotice(separate ? tr(L"已单独保存此 Mac 的快捷键", L"Shortcuts saved for this Mac.") :
+                                   tr(L"已保存本机通用快捷键", L"Default shortcuts saved on this PC."));
     } else if (choice >= 1020 && choice < sendEnd && !readOnly && GetFocus() == hwnd) {
         sendMacShortcut(size_t(choice - 1020), viaMenu);
     } else if (choice == -1) clipNotice(tr(L"无法打开快捷键设置", L"Cannot open shortcuts"));
@@ -245,6 +309,64 @@ void Window::sendMacShortcut(size_t id, bool viaAppleMenu) {
     else if (id == shortcut::FocusMenuBar)
         clipNotice(tr(L"苹果标志高亮后按 ↓ 展开菜单，也可以直接点击苹果标志",
                       L"Press ↓ when the Apple logo is highlighted, or click the logo."));
+}
+
+void Window::previewScroll() {
+    struct Preview {
+        Window& owner;
+        ScrollAccumulator deltas{};
+        int pending{};
+
+        static LRESULT CALLBACK scroll(HWND box, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+            if (msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL) return DefSubclassProc(box, msg, wp, lp);
+            auto& self = *reinterpret_cast<Preview*>(data);
+            auto& workspace = self.owner.workspace;
+            bool pad = workspace.touchpadInput();
+            bool horizontal = msg == WM_MOUSEHWHEEL;
+            int units = self.deltas.take(GET_WHEEL_DELTA_WPARAM(wp), horizontal, pad, true, workspace.pointerSettings);
+            if (!horizontal) {
+                self.pending += units;
+                SendMessageW(box, EM_LINESCROLL, 0, -self.pending / 20);
+                self.pending %= 20;
+            }
+            auto label = pad ? self.owner.tr(L"触控板", L"Touchpad") : self.owner.tr(L"鼠标设置", L"Mouse settings");
+            auto direction = horizontal ? (units > 0 ? L" → " : L" ← ") : (units > 0 ? L" ↑ " : L" ↓ ");
+            auto status = std::wstring(label) + direction + std::to_wstring(std::abs(units)) +
+                self.owner.tr(L" 个滚动单位。实际距离和延迟取决于远程应用与网络。",
+                              L" units. Actual distance and delay depend on the Mac app and network.");
+            if (units) SetDlgItemTextW(GetParent(box), 405, status.c_str());
+            return 0;
+        }
+    } preview{*this};
+    Dialog panel{Dialog::Diagnostics, chinese, tr(L"本机试滚", L"Test scrolling locally")};
+    auto center = [&](HWND d) {
+        preview.deltas = {};
+        preview.pending = 0;
+        int first = int(SendDlgItemMessageW(d, 402, EM_GETFIRSTVISIBLELINE, 0, 0));
+        SendDlgItemMessageW(d, 402, EM_LINESCROLL, 0, 40 - first);
+        SetDlgItemTextW(d, 405, tr(L"仅在本机预览。默认一格滚轮为 40 个单位，在这里移动两行。",
+            L"Local preview only. At 1×, one wheel notch is 40 units or two lines here."));
+    };
+    panel.initialize = [&](HWND d) {
+        SetDlgItemTextW(d, 401, tr(L"在下方文字上滚动，检查速度和方向。不会操作 Mac。",
+                                   L"Scroll over the text to check speed and direction. Nothing goes to the Mac."));
+        std::wstring lines;
+        for (int i = 1; i <= 90; ++i)
+            lines += std::to_wstring(i) + tr(L"     在 Windows 上连接 Mac，试试滚轮和双指滚动。\r\n",
+                                              L"     Try the mouse wheel or scroll with two fingers.\r\n");
+        SetDlgItemTextW(d, 402, lines.c_str());
+        SetDlgItemTextW(d, 701, tr(L"回到中间", L"Center text"));
+        SetDlgItemTextW(d, IDOK, tr(L"关闭", L"Close"));
+        if (!SetWindowSubclass(GetDlgItem(d, 402), Preview::scroll, 1, reinterpret_cast<DWORD_PTR>(&preview)))
+            EndDialog(d, -1);
+        PostMessageW(d, WM_COMMAND, 701, 0);
+    };
+    panel.command = [&](HWND d, int id, int event) {
+        if (id != 701 || event != BN_CLICKED) return false;
+        center(d);
+        return true;
+    };
+    if (panel.show(hwnd) == -1) clipNotice(tr(L"无法打开试滚窗口", L"Could not open the scroll preview."));
 }
 
 void Window::composeText() {
@@ -305,7 +427,7 @@ void Window::composeText() {
     clipSequence = clipboardSequence(hwnd);
     pasteOnSuccess = true;
     transferDeadline = GetTickCount64() + 10000;
-    session->pushClipboard(std::move(preview));
+    offerMacText(std::move(preview));
 }
 
 } // namespace fit

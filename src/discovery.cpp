@@ -133,6 +133,42 @@ std::optional<Device> nearbyDevice(std::wstring service, std::wstring host, uint
     return item;
 }
 
+// Only the explicitly selected endpoint is tested. Do not echo the greeting or
+// select an authentication method. Saved-device checks remain TCP-only.
+ScreenCheck checkScreenSharing(const Endpoint& target, std::stop_token stop) {
+    try {
+        Event cancel;
+        std::stop_callback onStop(stop, [&] { SetEvent(cancel.handle); });
+        if (stop.stop_requested()) return ScreenCheck::Pending;
+        Transport transport;
+        transport.open(target, cancel.handle, [] {});
+        apple::Buffer input;
+        const auto deadline = GetTickCount64() + 3500;
+        while (!stop.stop_requested()) {
+            const auto now = GetTickCount64();
+            if (now >= deadline) return ScreenCheck::TimedOut;
+            if (!transport.receive(input)) {
+                transport.wait(cancel.handle, DWORD(deadline - now));
+                continue;
+            }
+            const auto n = std::min(input.size(), apple::greeting.size());
+            if (std::memcmp(input.peek(n), apple::greeting.data(), n)) return ScreenCheck::Incompatible;
+            if (n == apple::greeting.size()) return ScreenCheck::Ready;
+        }
+        return ScreenCheck::Pending;
+    } catch (Failure reason) {
+        switch (reason) {
+        case Failure::Dns: return ScreenCheck::UnknownHost;
+        case Failure::Connect: return ScreenCheck::Unreachable;
+        case Failure::Timeout: return ScreenCheck::TimedOut;
+        case Failure::Closed: return ScreenCheck::Closed;
+        default: return ScreenCheck::Error;
+        }
+    } catch (const std::exception&) {
+        return ScreenCheck::Error;
+    }
+}
+
 struct Lookup::Browse {
     DNS_SERVICE_CANCEL cancel{};
     DNS_SERVICE_BROWSE_REQUEST request{};

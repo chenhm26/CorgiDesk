@@ -19,17 +19,21 @@ public:
 
     enum class Result { Wait, Metadata, Cursor, Layout, Image };
     Result read(Buffer& in, int encoding, const Box& r);
+    bool selectedScreenRemoved(uint32_t previous) const;
     static void checkSize(Point dimensions);
     void resize(Point dimensions, bool video);
     CursorImage cursor;
-    Point size{}, layoutSize{};
+    Point size{}, layoutSize{}, logicalSize{};
     std::vector<uint32_t> pixels;
     double scale = 1.0;
+    int displayCount{};
     bool singleDisplay{}, unicodeHexInput{};
     Picture picture;
 
 private:
+    bool videoMode{};
     int rawRow{};
+    Point pendingTileEnd{};
     AdaptiveTiles tiles;
     z_stream z{};
     bool inflating{};

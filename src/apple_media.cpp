@@ -52,6 +52,13 @@ struct Track {
 
     void receiverReport() { report(be32(0x80c90001) + be32(keys.ssrc)); }
 
+    void renew() {
+        // A new offer starts new streams on the existing negotiated ports.
+        keys = Keys{};
+        crypto = SecureRtp(keys);
+        last = GetTickCount64();
+    }
+
     template<class F>
     void drain(F onPacket) {
         WSANETWORKEVENTS events{};
@@ -118,7 +125,7 @@ struct Rate {
 struct Media::Impl {
     fit::Session& owner;
     SOCKET tcp;
-    Point target, size{};
+    Point target, size{}, logical{};
     std::unique_ptr<Track> audio, video;
     VideoUnits units;
     VideoDecoder pictures;
@@ -127,10 +134,8 @@ struct Media::Impl {
     uint64_t started = GetTickCount64(), lastReport{}, lastRate{}, lastPli{}, previousBytes{};
     bool accepted{}, wantKey{}, first{};
 
-    Impl(fit::Session& session, SOCKET descriptor, Profile profile) : owner(session), tcp(descriptor) {
-        target = profile == Profile::Bandwidth ? Point{1280, 720} :
-                 profile == Profile::Local ? Point{1920, 1080} : Point{1600, 900};
-    }
+    Impl(fit::Session& session, SOCKET descriptor, Profile profile)
+        : owner(session), tcp(descriptor), target(virtualPreset(profile)) {}
 
     void start(uint16_t a, uint16_t v) {
         if (a == v) throw Failure::Media;
@@ -145,16 +150,30 @@ struct Media::Impl {
         pictures.reset();
         sound.reset();
         owner.soundError = false;
+        owner.audioFrames = 0;
+        resetStreams();
+    }
+
+    void resetStreams() {
         rate = {};
         owner.mediaActive = accepted = first = false;
-        owner.audioFrames = 0;
         started = GetTickCount64();
         lastReport = lastRate = lastPli = 0;
         wantKey = false;
     }
 
+    std::string offer() const {
+        auto extent = size.x ? size : target;
+        return configuration(extent.x, extent.y, audio->keys, video->keys, pictures.supportsHevc());
+    }
+
     void tick(uint64_t now) {
-        if (!first && now - started > 12000) throw Failure::Media;
+        if (!first && now - started > 12000) {
+            // Count raw datagrams, even if they could not be decoded.
+            if (accepted && size.x && !previousBytes && !audio->bytes && !video->bytes)
+                throw Failure::MediaNoUdp;
+            throw Failure::Media;
+        }
         if (!video) return;
         if (now - lastReport >= 1000 || !lastReport) {
             audio->receiverReport();
@@ -217,18 +236,25 @@ struct Media::Impl {
 Media::Media(fit::Session& owner, SOCKET tcp, Profile profile) : impl(std::make_unique<Impl>(owner, tcp, profile)) {}
 Media::~Media() = default;
 
-std::string Media::display() const { return media::display(impl->target.x, impl->target.y); }
+std::string Media::display() const { return media::display({impl->target, impl->target}); }
 
-void Media::layout(Point size) {
+std::string Media::layout(DisplayMode mode) {
+    Point size = mode.pixels;
     if (size.x < 1 || size.y < 1 || size.x > 4096 || size.y > 4096 ||
         int64_t(size.x) * size.y > 4096 * 2304) throw Failure::Media;
-    if (impl->size != size) {
-        impl->size = size;
-        impl->owner.mediaActive = impl->first = false;
-        impl->started = GetTickCount64();
-        impl->units = {};
-        impl->pictures.reset();
-    }
+    if (impl->size == size && impl->logical == mode.logical) return {};
+    const bool running = impl->size.x && impl->accepted;
+    impl->size = size;
+    impl->logical = mode.logical;
+    impl->owner.mediaActive = impl->first = false;
+    impl->started = GetTickCount64();
+    impl->units = {};
+    impl->pictures.reset();
+    if (!running) return {};
+    impl->audio->renew();
+    impl->video->renew();
+    impl->resetStreams();
+    return impl->offer();
 }
 
 std::string Media::reply(std::string_view body) {
@@ -238,8 +264,7 @@ std::string Media::reply(std::string_view body) {
         if (body.size() < 36 || !(u32(body, 10) & u32(body, 16) & 1) || (u32(body, 22) & 1))
             throw Failure::Media;
         impl->start(u16(body, 8), u16(body, 14));
-        auto size = impl->size.x ? impl->size : impl->target;
-        return configuration(size.x, size.y, impl->audio->keys, impl->video->keys, impl->pictures.supportsHevc());
+        return impl->offer();
     }
     case 2:
         if (!impl->video || body.size() < 18 || u16(body, 12) || !u16(body, 8) || !u16(body, 10) ||

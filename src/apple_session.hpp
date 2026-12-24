@@ -21,6 +21,7 @@ public:
     bool clipboard{};
 
     void request(Buffer& out, uint32_t id, std::string upload, PasteType type = PasteType::Text);
+    void drop(Buffer& out, uint32_t id);
     void cancel();
 
     enum class Read { Standard, Incomplete, Consumed };
@@ -32,7 +33,7 @@ private:
     uint8_t commands[16]{};
     void viewerInfo(Buffer& out) const;
 
-    uint32_t pending{}, discard{};
+    uint32_t pending{}, pendingDrop{}, discard{};
     std::string expected;
     PasteType requested{};
 };

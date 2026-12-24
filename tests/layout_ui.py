@@ -18,10 +18,14 @@ def post(win, x, y):
 
 
 def resize(win, span, dpi):
-    outer = round(span * dpi)
+    target = round(span * dpi)
+    outer = target
+    # Keep the fixture's requested layout even on a smaller test desktop.
+    flags = 0x16 | 0x0400  # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING
     for _ in range(2):
-        assert user.SetWindowPos(win, None, 0, 0, outer, round(700 * dpi), 0x16)
-        outer += round(span * dpi) - size(win)[0]
+        assert user.SetWindowPos(win, None, 0, 0, outer, round(700 * dpi), flags)
+        outer += target - size(win)[0]
+    assert size(win)[0] == target, (span, dpi, target, size(win))
     paint_controls(win)
 
 

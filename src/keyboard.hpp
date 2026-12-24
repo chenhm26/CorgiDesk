@@ -1,29 +1,11 @@
 #pragma once
 
 #include <windows.h>
-#include <array>
-#include <cstdint>
+#include "mac_keys.hpp"
 
 namespace fit {
 
-// macOS Screen Sharing uses X11 keysyms for non-printable keys.
-inline constexpr uint32_t commandKey = 0xffeb;
-
-// Wire symbols. Apple's agent interprets Meta_L as Option.
-inline constexpr std::array<std::array<uint32_t, 3>, 8> macShortcuts{{
-    {commandKey, 0xff09}, {commandKey, ' '}, {0xffe7, commandKey, 0xff1b},
-    {0xffc5}, {0xffc6}, {0xffc7}, {0xffc8},
-    {0xffe4, 0xffbf} // Right Control + F2 focuses the menu bar without selecting anything.
-}};
-
 namespace shortcut {
-// Entries before Fit also index the Mac wire chords.
-enum Action : size_t {
-    SwitchApps, Spotlight, ForceQuit, MacF8, MacF9, MacF10, MacF11, FocusMenuBar,
-    Fit, Original, ViewOnly, Full, ExitFull, ZoomIn, ZoomOut, Pan,
-    NewTab, NextTab, PreviousTab, CloseTab, FetchText, SendText, Copy, Paste, Count
-};
-static_assert(Fit == macShortcuts.size());
 inline constexpr UINT wheelUp = 256, wheelDown = 257;
 } // namespace shortcut
 

@@ -1,42 +1,19 @@
 #include "window.hpp"
 #include "keyboard.hpp"
+#include "native_image.hpp"
+#include "windows_clip.hpp"
 #include <imm.h>
 
 namespace fit {
 
-static HCURSOR makeCursor(const CursorImage& image) {
-    int w = image.size.x, h = image.size.y;
-    if (!w || !h) return nullptr;
-    BITMAPINFO info{};
-    auto& header = info.bmiHeader;
-    header.biSize = sizeof(header);
-    header.biWidth = w;
-    header.biHeight = -h;
-    header.biPlanes = 1;
-    header.biBitCount = 32;
-    void* bits{};
-    auto color = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!color) return nullptr;
-    auto dst = static_cast<uint8_t*>(bits);
-    for (size_t i = 0; i < image.rgba.size(); i += 4) {
-        auto src = image.rgba.data() + i;
-        // RFB supplies straight RGBA. Windows alpha cursors use premultiplied BGRA.
-        dst[i] = src[2] * src[3] / 255;
-        dst[i + 1] = src[1] * src[3] / 255;
-        dst[i + 2] = src[0] * src[3] / 255;
-        dst[i + 3] = src[3];
-    }
-    auto mask = CreateBitmap(w, h, 1, 1, nullptr);
-    ICONINFO icon{FALSE, DWORD(image.hotspot.x), DWORD(image.hotspot.y), mask, color};
-    auto result = mask ? CreateIconIndirect(&icon) : nullptr;
-    DeleteObject(color);
-    if (mask) DeleteObject(mask);
-    return result;
+void Window::changeCursor(std::unique_ptr<CursorImage> image) {
+    cursorImage = std::move(image);
+    updateCursor();
 }
 
-void Window::changeCursor(const CursorImage* image) {
+void Window::updateCursor() {
     auto old = remoteCursor;
-    remoteCursor = image ? makeCursor(*image) : nullptr;
+    remoteCursor = cursorImage ? makeCursor(*cursorImage, workspace.pointerSettings.scaleCursor ? scale : 1.f) : nullptr;
     POINT p{};
     bool inside = GetCursorPos(&p) && WindowFromPoint(p) == hwnd && ScreenToClient(hwnd, &p) &&
                   viewing && !panning && !readOnly && !inSidebar({int(p.x), int(p.y)}) && view.remote(p.x, p.y - top());
@@ -368,6 +345,7 @@ void Window::action(Id id) {
         case Password: SetFocus(password); break;
         case RememberAddress: case RememberAccount: toggleRemember(id); break;
         case Guide: showGuide(); break;
+        case TestConnection: testConnection(); break;
         case ReviewTarget: reviewTarget(false); break;
         case Reveal: showPassword(!reveal); break;
         case Balanced: profile = Profile::Balanced; break;
@@ -465,6 +443,7 @@ void Window::trackImePointer(Point p) {
 }
 
 void Window::cancelComposition() {
+    imeResult.clear();
     highSurrogate = 0;
     if (!composing) return;
     composing = false;
@@ -476,6 +455,13 @@ void Window::cancelComposition() {
 
 void Window::imeCharacter(wchar_t unit) {
     if (!viewing || !windowsIme || !composing || readOnly || inputPaused() || GetFocus() != hwnd) return;
+    if (pasteSpecial) {
+        // The default IME window delivers the committed text one UTF-16 unit
+        // at a time. Keep its prefix until we know which path the result needs.
+        if (unit >= 32 && (unit < 0x7f || unit >= 0xa0) && imeResult.size() <= clipLimit)
+            imeResult += unit;
+        return;
+    }
     if (IS_HIGH_SURROGATE(unit)) {
         highSurrogate = unit;
         return;
@@ -483,14 +469,75 @@ void Window::imeCharacter(wchar_t unit) {
     if (IS_LOW_SURROGATE(unit)) {
         if (highSurrogate) {
             session->character(0x10000 + ((highSurrogate - 0xd800) << 10) + unit - 0xdc00);
-            clipNotice(tr(L"若字符未显示，可在 Mac 应用中选「编辑 → 表情与符号」",
-                          L"Missing character? In the Mac app, choose Edit → Emoji & Symbols."));
+            if (clip.enabled)
+                clipNotice(tr(L"若出现漏字，可在「输入法」中选「特殊字符用粘贴」",
+                              L"Missing text? Choose Paste special characters under Input method."));
+            else
+                clipNotice(tr(L"若字符未显示，可在 Mac 应用中选「编辑 → 表情与符号」",
+                              L"Missing character? In the Mac app, choose Edit → Emoji & Symbols."));
         }
     } else session->character(unit);
     highSurrogate = 0;
 }
 
+void Window::endComposition() {
+    bool commit = composing && !imeResult.empty() && viewing && current() && windowsIme &&
+                  pasteSpecial && !transferRestriction() && GetFocus() == hwnd;
+    composing = false;
+    highSurrogate = 0;
+    if (commit) {
+        if (imePasting) deferIme({std::move(imeResult)});
+        else sendImeText(imeResult);
+    }
+    imeResult.clear();
+}
+
+void Window::sendImeText(std::wstring_view text) {
+    auto special = [](wchar_t c) {
+        return IS_HIGH_SURROGATE(c) || IS_LOW_SURROGATE(c) || c == 0xfe0f || c == 0x200d;
+    };
+    if (text.size() > clipLimit) return clipStatus(ClipCode::TooLarge);
+    if (!std::ranges::any_of(text, special)) {
+        for (auto c : text) session->character(c);
+        return;
+    }
+    auto data = fromWindows(text);
+    if (data.code != ClipCode::Text) return clipStatus(data.code);
+    if (transferDeadline || pendingCopy || !clipboardFocus(hwnd))
+        return clipNotice(tr(L"暂时无法粘贴，请核对文稿后重试", L"Cannot paste now. Check the document before retrying."));
+    imePasting = true;
+    transferDeadline = GetTickCount64() + 10000;
+    offerMacText(std::move(data.text));
+}
+
+// Do not let the next committed word or keystroke overtake a verified paste.
+void Window::deferIme(ImeEvent event) {
+    if (afterPaste.size() < 128) {
+        afterPaste.push_back(std::move(event));
+        return;
+    }
+    cancelImePaste();
+    clipNotice(tr(L"待输入内容过多，已取消粘贴。请核对文稿", L"Too much pending input. Paste canceled. Check the document."));
+}
+
+void Window::cancelImePaste() {
+    // Invalidate the outstanding read-back token as soon as the target changes.
+    if (imePasting) cancelClipboardRequest();
+}
+
+void Window::finishImePaste() {
+    imePasting = false;
+    while (!imePasting && !afterPaste.empty()) {
+        auto event = std::move(afterPaste.front());
+        afterPaste.pop_front();
+        if (!event.text.empty()) sendImeText(event.text);
+        else session->key(event.key, event.symbol, event.symbol != 0, event.repeat);
+    }
+}
+
 void Window::resetInput() {
+    ++inputRevision;
+    cancelImePaste();
     cancelComposition();
     showTip = false;
     leftCtrlDown = pasteOnSuccess = allowFinderKey = false;
@@ -498,7 +545,8 @@ void Window::resetInput() {
     shortcutModifiers = panKey = 0;
     pressed = Empty;
     panning = false;
-    mask = wheelDelta = horizontalDelta = 0;
+    mask = 0;
+    scrollDeltas = {};
     lastButton = 0;
     if (GetCapture() == hwnd) ReleaseCapture();
     if (viewing) session->release();
@@ -518,7 +566,11 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
     if (msg == WM_MOUSEMOVE) trackImePointer(p);
     if (composing && mouseTrigger(msg, flags)) cancelComposition();
     // Releasing a bound mouse button is part of the same copy/paste gesture.
-    if (mouseTrigger(msg, flags)) pasteOnSuccess = allowFinderKey = false;
+    if (mouseTrigger(msg, flags)) {
+        ++inputRevision;
+        cancelImePaste();
+        pasteOnSuccess = allowFinderKey = false;
+    }
     if (inSidebar(p) && (mask || panning)) {
         resetInput();
         return;
@@ -589,7 +641,7 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
         SetFocus(hwnd);
     }
     if (auto key = mouseTrigger(msg, flags); key && !mask && GetFocus() == hwnd) {
-        auto binding = findShortcut(workspace.shortcuts, {key, shortcutModifiers | mouseModifiers(flags)});
+        auto binding = findShortcut(activeShortcuts(), {key, shortcutModifiers | mouseModifiers(flags)});
         if (runShortcut(binding, false, p)) return;
     }
     if (readOnly) return;
@@ -628,7 +680,13 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
     if (!mask && GetCapture() == hwnd) ReleaseCapture();
 }
 
+bool Workspace::touchpadInput() const {
+    INPUT_MESSAGE_SOURCE source{};
+    return touchpadAvailable && GetCurrentInputMessageSource(&source) && source.deviceType == IMDT_TOUCHPAD;
+}
+
 void Window::wheel(UINT msg, Point p, WPARAM flags) {
+    bool touchpad = workspace.touchpadInput();
     if (inSidebar(p)) {
         if (msg == WM_MOUSEWHEEL) {
             sideWheel += 64 * GET_WHEEL_DELTA_WPARAM(flags);
@@ -638,13 +696,15 @@ void Window::wheel(UINT msg, Point p, WPARAM flags) {
         return;
     }
     if (inputPaused()) return;
+    ++inputRevision;
+    cancelImePaste();
     pasteOnSuccess = false;
     auto target = hit(p);
     if (p.y < toolsBottom() || panning || target == FilePanel || target == CancelFiles ||
         target == BackToReview || target == UseFolder) return;
     int delta = GET_WHEEL_DELTA_WPARAM(flags);
     if (!mask && delta && msg == WM_MOUSEWHEEL && GetFocus() == hwnd) {
-        auto binding = findShortcut(workspace.shortcuts, {mouseTrigger(msg, flags), shortcutModifiers | mouseModifiers(flags)});
+        auto binding = findShortcut(activeShortcuts(), {mouseTrigger(msg, flags), shortcutModifiers | mouseModifiers(flags)});
         if (binding == shortcut::ZoomIn || binding == shortcut::ZoomOut) {
             for (auto& key : heldKeys) key.used = true;
             double amount = std::abs(delta) / double(WHEEL_DELTA);
@@ -659,21 +719,17 @@ void Window::wheel(UINT msg, Point p, WPARAM flags) {
     if (!point || readOnly) return;
     forwardModifiers();
     bool horizontal = msg == WM_MOUSEHWHEEL;
-    auto& pending = horizontal ? horizontalDelta : wheelDelta;
-    if (session->preciseScroll) {
-        // Keep sub-notch touchpad movement. Apple counts left and up as positive.
-        pending += delta * 40;
-        int distance = pending / WHEEL_DELTA;
-        pending %= WHEEL_DELTA;
+    bool precise = session->preciseScroll;
+    int distance = scrollDeltas.take(delta, horizontal, touchpad, precise, workspace.pointerSettings);
+    if (precise) {
+        // Apple counts left and up as positive.
         if (distance) session->scroll(*point, horizontal ? -distance : 0, horizontal ? 0 : distance);
         return;
     }
-    pending += delta;
-    while (std::abs(pending) >= WHEEL_DELTA) {
-        int button = horizontal ? (pending > 0 ? 64 : 32) : (pending > 0 ? 8 : 16);
+    int button = horizontal ? (distance > 0 ? 64 : 32) : (distance > 0 ? 8 : 16);
+    for (int i = 0; i < std::abs(distance); ++i) {
         session->pointer(*point, mask | button);
         session->pointer(*point, mask);
-        pending += pending > 0 ? -WHEEL_DELTA : WHEEL_DELTA;
     }
 }
 
@@ -740,7 +796,7 @@ bool Window::runShortcut(shortcut::Action id, bool repeat, Point point) {
     } else if (id == shortcut::Pan) {
         auto image = view.bounds();
         if (mask || (image.width <= viewportWidth() && image.height <= height - top())) return false;
-        panKey = workspace.shortcuts[id].key;
+        panKey = activeShortcuts()[id].key;
         panning = true;
         last = point;
         SetCapture(hwnd);
@@ -763,7 +819,7 @@ bool Window::keyboard(MSG& msg) {
     bool repeat = (msg.lParam & (1 << 30)) != 0;
     const UINT modifier = shortcutModifier(key);
     const UINT mods = heldModifiers() | shortcutModifiers;
-    const auto binding = findShortcut(workspace.shortcuts, {key, mods});
+    const auto binding = findShortcut(activeShortcuts(), {key, mods});
     if (!viewing && binding >= shortcut::NewTab && binding <= shortcut::CloseTab &&
         (msg.hwnd == hwnd || (key >= VK_F1 && key <= VK_F12) || (mods & MOD_ALT) ||
          ((mods & MOD_CONTROL) && (key == VK_TAB || key == VK_NEXT || key == VK_PRIOR)))) {
@@ -907,7 +963,11 @@ bool Window::keyboard(MSG& msg) {
         if (down) shortcutModifiers |= modifier;
         else shortcutModifiers &= ~modifier;
     }
-    if (down && !repeat) pasteOnSuccess = allowFinderKey = false;
+    if (down && !repeat) {
+        ++inputRevision;
+        if (modifier || binding != shortcut::Count || key == VK_ESCAPE) cancelImePaste();
+        pasteOnSuccess = allowFinderKey = false;
+    }
     if (down && binding != shortcut::Count) {
         POINT cursor{};
         if (binding == shortcut::Pan) {
@@ -925,9 +985,10 @@ bool Window::keyboard(MSG& msg) {
             // An active remote drag still needs modifier changes immediately.
             heldKeys.push_back({id, keysym(key, msg.lParam, macKeys)});
             bool local = modifier == MOD_ALT;
-            for (size_t i = 0; i < workspace.shortcuts.size() && !local; ++i) {
+            const auto& keys = activeShortcuts();
+            for (size_t i = 0; i < keys.size() && !local; ++i) {
                 if (!tabbed && i >= shortcut::NextTab && i <= shortcut::CloseTab) continue;
-                local = (workspace.shortcuts[i].modifiers & modifier) != 0;
+                local = (keys[i].modifiers & modifier) != 0;
             }
             if (mask || !local) forwardModifiers();
         } else if (!down && held != heldKeys.end()) {
@@ -940,7 +1001,10 @@ bool Window::keyboard(MSG& msg) {
     }
     if (down && !repeat) forwardModifiers();
     auto symbol = down ? keysym(key, msg.lParam, macKeys, leftCtrlDown) : 0;
-    if (!down || symbol) session->key(id, symbol, down, repeat);
+    if (!down || symbol) {
+        if (imePasting) deferIme({{}, id, symbol, repeat});
+        else session->key(id, symbol, down, repeat);
+    }
     return true;
 }
 

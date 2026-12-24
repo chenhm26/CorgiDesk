@@ -1,4 +1,5 @@
 #include "windows_clip.hpp"
+#include "native_image.hpp"
 #include "transfer_paths.hpp"
 
 #include <cstring>
@@ -75,6 +76,21 @@ bool clipboardFocus(HWND owner) {
 
 bool hasWindowsFiles(HWND) {
     return IsClipboardFormatAvailable(CF_HDROP);
+}
+
+bool hasWindowsScreenshot(HWND owner) {
+    // A spreadsheet selection may expose both text and a rendered bitmap.
+    return !hasWindowsFiles(owner) && !IsClipboardFormatAvailable(CF_UNICODETEXT) &&
+           !IsClipboardFormatAvailable(CF_TEXT) && IsClipboardFormatAvailable(CF_BITMAP);
+}
+
+std::string readWindowsImage(HWND owner, DWORD expectedSequence) {
+    ClipboardLock lock(owner);
+    if (!lock.open) throw ClipCode::Busy;
+    if (clipboardSequence(owner) != expectedSequence) throw ClipCode::Changed;
+    auto source = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+    if (!source) throw ClipCode::Empty;
+    return encodeBitmap(source);
 }
 
 std::vector<std::wstring> readWindowsFiles(HWND owner) {

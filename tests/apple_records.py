@@ -1,5 +1,9 @@
-"""Independent Apple record peer using the Windows AES provider and synthetic credentials."""
-from ctypes import byref, c_ulong, c_void_p, create_string_buffer, windll
+"""Independent Apple record peer using system AES and synthetic credentials."""
+import sys
+if sys.platform == "win32":
+    from ctypes import byref, c_ulong, c_void_p, create_string_buffer, windll
+else:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from hashlib import md5, sha1
 from struct import pack, unpack
 import time
@@ -8,6 +12,10 @@ from loopback import read, rect, update
 
 
 def aes(key, data, iv=bytes(16), decrypt=False):
+    if sys.platform != "win32":
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+        operation = cipher.decryptor() if decrypt else cipher.encryptor()
+        return operation.update(data) + operation.finalize()
     api = windll.bcrypt
     provider, handle = c_void_p(), c_void_p()
     assert not api.BCryptOpenAlgorithmProvider(byref(provider), "AES", None, 0)

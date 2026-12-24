@@ -1,6 +1,10 @@
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <glib.h>
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -17,7 +21,7 @@ enum class PasteType { Text, Image, Path, Copy };
 enum class ClipCode {
     Text, Sent, Empty, Invalid, TooLarge, Unsupported, Failed, Timeout, Busy, Changed,
     Mismatch, Image, ImageSent, Path, File, FileSent, Exists, TooMany, InvalidFile, FinderName,
-    TreeLimit, SourceChanged, DiskSpace, StoppedForInput
+    TreeLimit, SourceChanged, DiskSpace, StoppedForInput, DropTarget
 };
 
 struct ClipResult {
@@ -30,9 +34,13 @@ struct ClipResult {
 inline ClipResult checkedText(std::string text, size_t limit = clipLimit) {
     if (text.empty()) return {ClipCode::Empty};
     if (text.size() > limit) return {ClipCode::TooLarge};
+#ifdef _WIN32
     if (text.find('\0') != std::string::npos ||
         !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0))
         return {ClipCode::Invalid};
+#else
+    if (!g_utf8_validate(text.data(), text.size(), nullptr)) return {ClipCode::Invalid};
+#endif
     size_t out = 0;
     for (size_t i = 0; i < text.size(); ++i) {
         if (text[i] == '\r') {
@@ -44,6 +52,7 @@ inline ClipResult checkedText(std::string text, size_t limit = clipLimit) {
     return {ClipCode::Text, std::move(text)};
 }
 
+#ifdef _WIN32
 inline ClipResult fromWindows(std::wstring_view input, size_t limit = clipLimit) {
     if (input.empty()) return {ClipCode::Empty};
     if (input.size() > limit) return {ClipCode::TooLarge};
@@ -70,5 +79,7 @@ inline std::wstring toWindows(std::string_view text) {
     result.resize(n);
     return result;
 }
+
+#endif
 
 } // namespace fit

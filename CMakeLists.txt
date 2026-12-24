@@ -13,7 +13,7 @@ elseif(revision GREATER_EQUAL 65535)
     message(FATAL_ERROR "Beta number must be in 1..65534")
 endif()
 project(CorgiDesk VERSION ${release_version}
-        DESCRIPTION "macOS Screen Sharing client for Windows"
+        DESCRIPTION "macOS Screen Sharing desktop client"
         LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -29,13 +29,21 @@ function(corgidesk_target name)
 endfunction()
 
 include(CTest)
-add_library(recent STATIC src/history.cpp src/private_file.cpp src/devices.cpp)
+set(session_sources src/session.cpp src/apple_clip.cpp src/apple_session.cpp
+                    src/apple_tiles.cpp src/apple_desktop.cpp src/apple_channel.cpp)
+if(BUILD_TESTING)
+    find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    include(cmake/ProtocolTests.cmake)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/Linux.cmake)
+    return()
+endif()
+
+add_library(recent STATIC src/history.cpp src/private_file.cpp src/devices.cpp src/shortcut_profiles.cpp)
 corgidesk_target(recent)
 target_link_libraries(recent PRIVATE crypt32)
 if(BUILD_TESTING)
-    add_executable(core_test tests/core_test.cpp)
-    corgidesk_target(core_test)
-    add_test(NAME viewport_and_address COMMAND core_test)
     add_executable(history_test tests/history_test.cpp)
     corgidesk_target(history_test)
     target_link_libraries(history_test PRIVATE recent)
@@ -47,13 +55,11 @@ if(BUILD_TESTING)
 endif()
 
 include(cmake/Dependencies.cmake)
-add_library(session STATIC src/session.cpp src/transport.cpp
-            src/apple_clip.cpp src/apple_session.cpp src/apple_tiles.cpp src/apple_desktop.cpp
-            src/apple_channel.cpp src/apple_files.cpp src/transfer_tree.cpp src/apple_media.cpp src/media_offer.cpp
+add_library(session STATIC ${session_sources} src/transport.cpp src/apple_files.cpp src/transfer_tree.cpp src/apple_media.cpp src/media_offer.cpp
             src/media_rtp.cpp src/media_audio.cpp src/web_audio.cpp src/media_video.cpp)
 corgidesk_target(session)
 target_compile_definitions(session PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00
-                                   PRIVATE GMP_STATICLIB)
+                                   PRIVATE GMP_STATICLIB CORGIDESK_MEDIA CORGIDESK_FILES)
 target_include_directories(session SYSTEM PUBLIC "${ucrt}/include")
 target_link_libraries(session PRIVATE "${ucrt}/lib/libz.a" "${ucrt}/lib/libhogweed.a"
                       "${ucrt}/lib/libnettle.a" "${ucrt}/lib/libgmp.a" ws2_32)
@@ -75,6 +81,7 @@ set_property(SOURCE "${resources}/CorgiDesk.rc" PROPERTY OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/PRIVACY.md" "${CMAKE_SOURCE_DIR}/PRIVACY.en.md"
     "${CMAKE_SOURCE_DIR}/SIGNING.md" "${CMAKE_SOURCE_DIR}/CHANGELOG.md"
     "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/licenses/remotex-MIT.txt"
+    "${CMAKE_SOURCE_DIR}/licenses/OrchardScreen-MIT.txt"
     "${CMAKE_SOURCE_DIR}/licenses/winpthreads.txt" "${ucrt}/share/licenses/webview2-loader/LICENSE"
     "${ucrt}/share/licenses/zlib/LICENSE"
     "${CMAKE_SOURCE_DIR}/assets/connected.wav" "${CMAKE_SOURCE_DIR}/assets/disconnected.wav")
@@ -86,7 +93,7 @@ add_library(updates STATIC src/update_feed.cpp src/update_verify.cpp src/update_
 corgidesk_target(updates)
 target_compile_definitions(updates PRIVATE GMP_STATICLIB NTDDI_VERSION=0x0A000002)
 target_link_libraries(updates PUBLIC session PRIVATE runtimeobject version winhttp)
-add_library(viewer OBJECT src/window.cpp src/connection_details.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/sidebar.cpp src/input.cpp src/viewer_clip.cpp
+add_library(viewer OBJECT src/window.cpp src/connection_details.cpp src/connection_help.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/sidebar.cpp src/input.cpp src/viewer_clip.cpp
         src/frame.cpp src/accessibility.cpp src/feedback.cpp src/dialog.cpp src/guide.cpp src/privacy.cpp src/device_center.cpp src/tabs.cpp
         src/native_transfer.cpp src/task_list.cpp src/native_image.cpp src/shortcuts.cpp src/remote_actions.cpp
         src/update_center.cpp src/update_ui.cpp)
@@ -112,7 +119,7 @@ endfunction()
 corgidesk_viewer(CorgiDesk src/windows_clip.cpp src/wake.cpp src/system_theme.cpp)
 
 if(BUILD_TESTING)
-    find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    corgidesk_protocol_tests()
     add_executable(update_test tests/update_test.cpp)
     corgidesk_target(update_test)
     target_link_libraries(update_test PRIVATE updates)
@@ -133,72 +140,41 @@ if(BUILD_TESTING)
     corgidesk_target(image_test)
     target_link_libraries(image_test PRIVATE windowscodecs ole32 gdi32)
     add_test(NAME apple_clipboard_image COMMAND image_test)
-    add_executable(apple_tiles_test tests/apple_tiles_test.cpp)
-    corgidesk_target(apple_tiles_test)
-    target_link_libraries(apple_tiles_test PRIVATE session)
-    add_test(NAME apple_adaptive_tiles COMMAND apple_tiles_test)
-    add_executable(apple_clip_test tests/apple_clip_test.cpp)
-    corgidesk_target(apple_clip_test)
-    target_link_libraries(apple_clip_test PRIVATE session)
-    add_test(NAME clipboard_apple_text COMMAND apple_clip_test)
-    add_executable(clipboard_test tests/clipboard_test.cpp)
-    corgidesk_target(clipboard_test)
-    target_link_libraries(clipboard_test PRIVATE session)
-    add_test(NAME clipboard_text COMMAND clipboard_test)
-    add_executable(windows_clip_test tests/windows_clip_test.cpp src/windows_clip.cpp)
+    add_executable(windows_clip_test tests/windows_clip_test.cpp src/windows_clip.cpp src/native_image.cpp)
     corgidesk_target(windows_clip_test)
-    target_link_libraries(windows_clip_test PRIVATE session)
+    target_link_libraries(windows_clip_test PRIVATE session windowscodecs ole32 gdi32)
     add_test(NAME clipboard_windows COMMAND windows_clip_test)
-    foreach(mode selection account missing disabled encrypted)
-        add_test(NAME clipboard_apple_${mode} COMMAND "${Python3_EXECUTABLE}"
-                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_peer.py" "$<TARGET_FILE:clipboard_test>" ${mode})
-    endforeach()
-    add_executable(connection_test tests/connection_test.cpp)
-    corgidesk_target(connection_test)
-    target_link_libraries(connection_test PRIVATE session)
-    add_test(NAME frame_store COMMAND connection_test)
     add_executable(transfer_tasks_test tests/transfer_tasks_test.cpp)
     corgidesk_target(transfer_tasks_test)
     target_link_libraries(transfer_tasks_test PRIVATE session)
     add_test(NAME transfer_tasks COMMAND transfer_tasks_test)
-    add_executable(apple_desktop_test tests/apple_desktop_test.cpp "${loader_rc}")
-    corgidesk_target(apple_desktop_test)
-    target_link_libraries(apple_desktop_test PRIVATE session)
     add_executable(native_video_test tests/native_video_test.cpp)
     corgidesk_target(native_video_test)
     target_link_libraries(native_video_test PRIVATE session)
     add_test(NAME windows_media_video COMMAND native_video_test)
     add_test(NAME hevc_444_packetization COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_media.py" "$<TARGET_FILE:native_video_test>" hevc_444)
-    foreach(mode media media_avc media_bframes media_recover media_audio_limit
-                 media_no_runtime media_refused media_unsupported media_timeout)
+    foreach(mode media media_avc media_resize media_compact media_reconnect media_bframes media_recover media_audio_limit
+                 media_no_runtime media_refused media_unsupported media_timeout media_no_udp media_no_picture)
         add_test(NAME apple_${mode} COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_media.py" "$<TARGET_FILE:apple_desktop_test>" ${mode})
     endforeach()
     # Avoid competing WebView2 cold starts on the same test machine.
-    set_tests_properties(apple_media apple_media_avc apple_media_bframes apple_media_recover
+    set_tests_properties(apple_media apple_media_avc apple_media_reconnect apple_media_bframes apple_media_recover
                          apple_media_audio_limit PROPERTIES RESOURCE_LOCK webview2_audio)
-    foreach(mode adaptive full corrupt encrypted damaged bad_record controls slow display
-                 startup startup_complete startup_timeout transfer idle recover link_timeout)
-        add_test(NAME apple_desktop_${mode} COMMAND "${Python3_EXECUTABLE}"
-                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_desktop.py" "$<TARGET_FILE:apple_desktop_test>" ${mode})
-    endforeach()
-    foreach(mode password_only mac standard legacy no_extensions empty_commands unsupported denied no_encryption bad_encryption
-                 cancel oversize bandwidth lan raw bad_bounds unknown unexpected_text)
-        add_test(NAME loopback_${mode}
-                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/loopback.py"
-                         "$<TARGET_FILE:connection_test>" ${mode})
-    endforeach()
     option(CORGIDESK_UI_TESTS "Run visible viewer tests on an interactive desktop" OFF)
     if(CORGIDESK_UI_TESTS)
         corgidesk_viewer(clipboard_fixture tests/memory_clip.cpp tests/memory_updates.cpp tests/memory_wake.cpp tests/memory_theme.cpp)
-        foreach(script paste_ui transfer_ui tasks_ui copy_ui recovery_ui connection_ui ime_ui shortcuts_ui tabs_ui remote_ui updates_ui wake_ui reuse_ui layout_ui)
+        foreach(script paste_ui screenshot_ui transfer_ui drop_ui tasks_ui copy_ui recovery_ui
+                       connection_ui connection_help_ui ime_ui shortcuts_ui profile_keys_ui tabs_ui
+                       remote_ui updates_ui wake_ui reuse_ui layout_ui)
             add_test(NAME ${script} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                      "$<TARGET_FILE:clipboard_fixture>" "${CMAKE_BINARY_DIR}/captures")
             set_tests_properties(${script} PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
         endforeach()
         set_tests_properties(wake_ui PROPERTIES TIMEOUT 60)
-        foreach(script ui_smoke stream clipboard_ui history_ui devices_ui device_states_ui saved_data_ui apple_ui media_ui sidebar_ui)
+        foreach(script ui_smoke stream clipboard_ui history_ui devices_ui device_states_ui saved_data_ui
+                       apple_ui media_ui retina_ui sidebar_ui pointer_ui)
             add_test(NAME ${script}
                      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                              "$<TARGET_FILE:CorgiDesk>" "${CMAKE_BINARY_DIR}/captures")

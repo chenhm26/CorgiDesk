@@ -38,6 +38,8 @@ Layout layoutFor(Dialog::Kind kind) {
     case Dialog::Conflict: return {26, 620, 420, L'\uE7BA', IDCANCEL};
     case Dialog::Shortcuts: return {30, 792, 648, L'\uE765', 1010};
     case Dialog::Compose: return {26, 624, 460, L'\uE8D2', 402};
+    case Dialog::Departure: return {33, 684, 628, L'\uE9D5', IDOK};
+    case Dialog::Troubleshoot: return {34, 680, 556, L'\uE9D9', IDOK};
     }
     throw std::invalid_argument("Unknown dialog");
 }
@@ -107,18 +109,40 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
     }
 
     switch (spec.kind) {
+    case Dialog::Departure:
+        place(401, 28, 86, w - 56, 28, emphasis);
+        place(402, 42, 136, w - 84, 111, body);
+        ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, FALSE);
+        place(404, 28, 278, w - 56, 28, emphasis);
+        for (int i = 0; i < 4; ++i) place(1201 + i, 28, 312 + 40 * i, w - 56, 32, body);
+        place(405, 28, 476, w - 56, 72, body);
+        place(1205, 28, h - 55, 150, 38, body);
+        place(1206, w - 366, h - 55, 218, 38, body);
+        break;
+    case Dialog::Troubleshoot:
+        place(1211, 28, 86, 306, 36, emphasis);
+        place(1212, 346, 86, 306, 36, emphasis);
+        place(401, 28, 140, w - 56, 46, emphasis);
+        place(402, 42, 198, w - 84, 191, body);
+        ShowScrollBar(GetDlgItem(dialog, 402), SB_VERT, FALSE);
+        place(405, 28, 418, w - 56, 56, body);
+        place(1214, 28, h - 55, 192, 38, body);
+        place(1213, w - 402, h - 55, 254, 38, body);
+        break;
     case Dialog::Shortcuts:
         for (int i = 0; i < 3; ++i) place(1050 + i, 28 + 248 * i, 86, 240, 36, emphasis);
         place(401, 28, 139, 320, 24, emphasis);
         place(403, 350, 139, 238, 24, emphasis);
         for (int i = 0; i < 8; ++i) {
-            int y = 166 + i * 43;
+            int y = 166 + i * 41;
             place(1000 + i, 28, y + 7, 318, 24, body);
             place(1010 + i, 350, y, 238, 34, body);
             place(1040 + i, 598, y, 76, 34, body);
             place(1020 + i, 684, y, 80, 34, body);
         }
-        place(405, 28, 518, w - 56, 50, body);
+        place(405, 28, 492, w - 56, 44, body);
+        place(1032, 28, 538, 470, 32, body);
+        place(1033, 508, 536, w - 536, 34, body);
         place(1030, 28, h - 55, 166, 38, body);
         place(1031, 216, h - 52, 288, 32, body);
         break;
@@ -336,6 +360,11 @@ void Frame::paint(HWND dialog, HDC dc) const {
         field(951, box(28, 120, 334, 136));
         field(952, box(382, 120, 334, 136));
         field(953, box(28, 341, 564, 39), false);
+    }
+    if (spec.kind == Dialog::Departure || spec.kind == Dialog::Troubleshoot) {
+        auto panel = spec.kind == Dialog::Departure ? box(28, 124, w - 56, 135) : box(28, 186, w - 56, 215);
+        c.fill(panel, ui.panel, 8);
+        c.outline(panel, GetFocus() == GetDlgItem(dialog, 402) ? ui.accent : ui.border, 8);
     }
     if (spec.kind == Dialog::Diagnostics || spec.kind == Dialog::Target || spec.kind == Dialog::Sessions ||
         spec.kind == Dialog::Conflict || spec.kind == Dialog::Compose) {

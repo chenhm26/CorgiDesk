@@ -7,10 +7,10 @@ import tempfile
 import time
 
 from apple_desktop import pushing
-from apple_peer import FRAME
+from apple_peer import FRAME, archive, message, reply, request
 from loopback import listener, read, secure_desktop
 from ui_smoke import (WM_KEYDOWN, WM_KEYUP, side_row, check_disabled, fill, find_viewer, key, menu_items, owned_dialog, quiet_environment,
-                      screen_point, send, user, wait_for, wait_for_desktop)
+                      restore_sharing, screen_point, send, user, wait_for, wait_for_desktop)
 from ui_viewer import launch_viewer
 
 
@@ -108,13 +108,15 @@ def exercise(proc, server):
         commit("\ud83d")
         compose()
         commit("\ude42\r\n")
-        sample = "十二月报表 2026，Hello!🙂"
-        compose()
-        commit(sample)
-        key(window, 0x25)
-        for code in [ord(char) for char in sample] + [0xff51]:
-            symbol = code if code <= 255 or code == 0xff51 else 0x01000000 | code
-            expect_key(symbol)
+        # Check what reaches the peer. Insertion in a Mac document is a separate test.
+        for sample in ("十二月报表 2026，Hello!🙂", "中文骑行", "🙂", "甲🙂乙", "甲𠮷乙", "甲中乙"):
+            compose()
+            commit(sample)
+            key(window, 0x25)
+            for char in sample:
+                code = ord(char)
+                expect_key(code if code <= 255 else 0x01000000 | code)
+            expect_key(0xff51)  # no missing, extra or split keys before Left
         side_row(window, "shortcuts")
         dialog = owned_dialog(window, 1010)
         send(user.GetDlgItem(dialog, 1051), 0xf5, 0, 0)
@@ -142,6 +144,128 @@ def exercise(proc, server):
         assert not user.GetPropW(window, "CorgiDeskTestCopied")
         assert not user.GetPropW(window, "CorgiDeskTestFocusChecked")
         assert not (user.GetWindowLongW(window, -20) & 0x10)
+        # Sharing alone must never send an IME commit to the clipboard.
+        assert (10, False) in menu_items(window, "ime", layout=True)
+        restore_sharing(window)
+        menu_items(window, "ime", select=8)
+        compose()
+        commit("🙂")
+        expect_key(0x0101f642)
+        menu_items(window, "ime", select=10)
+        assert 10 in menu_items(window, "ime", checked=True)
+
+        def start_text(sample):
+            compose()
+            commit(sample)
+            assert message(peer) == ("send", archive(sample))
+            token = request(peer)
+            assert user.RemovePropW(window, "CorgiDeskTestFocusChecked")
+            return token
+
+        def paste():
+            for down, symbol in ((1, 0xffeb), (1, ord("v")), (0, ord("v")), (0, 0xffeb)):
+                assert message(peer) == ("key", down, symbol)
+
+        # Plain text stays on the key path. A whole mixed commit must paste
+        # once before the next result and navigation key, with no extra Return.
+        compose()
+        commit("中")
+        expect_key(0x01004e2d)
+        sample = "骑行🙂计划，甲𠮷乙"
+        token = start_text(sample)
+        compose()
+        commit("好")
+        key(window, 0x25)
+        peer.send_record(reply(token, sample))
+        paste()
+        expect_key(0x0100597d)
+        expect_key(0xff51)
+
+        # Consecutive mixed results need independent read-back tokens.
+        # Ignore IME control units rather than pasting them into a terminal.
+        token = start_text("甲🙂")
+        compose()
+        commit("𠮷乙\r\n")
+        peer.send_record(reply(token, "甲🙂"))
+        paste()
+        assert message(peer) == ("send", archive("𠮷乙"))
+        second = request(peer)
+        assert second != token
+        peer.send_record(reply(second, "𠮷乙"))
+        paste()
+        compose()
+        commit("\ud83d")
+        compose()
+        commit("\ude42")
+        key(window, 0x25)
+        expect_key(0xff51)
+
+        for reason in ("missing", "inactive"):
+            token = start_text(sample)
+            compose()
+            commit("禁止")
+            if reason == "inactive":
+                assert user.SetPropW(window, "CorgiDeskTestInactive", 1)
+            peer.send_record(reply(token, sample.replace("𠮷", "") if reason == "missing" else sample))
+            wait_for(lambda: user.GetPropW(window, "CorgiDeskTestFocusChecked"))
+            if reason == "inactive":
+                assert user.RemovePropW(window, "CorgiDeskTestInactive")
+            key(window, 0x25)
+            expect_key(0xff51)
+        # Killing focus, even briefly, cancels the paste and queued input.
+        token = start_text("失焦🙂")
+        key(window, 0x25)
+        send(window, 8, 0, 0)
+        key(window, 0x27)
+        expect_key(0xff53)
+        # A late acknowledgement cannot paste into the refocused document.
+        second = start_text("新的🙂")
+        assert second != token
+        peer.send_record(reply(token, "失焦🙂") + reply(second, "新的🙂"))
+        paste()
+        # A selector or joiner alone can require pasting even with no surrogate.
+        for text in ("甲❤️乙", "甲\u200d乙", "家庭👩‍👩‍👧‍👦", "👋🏻！", "我的🇨🇳与𠀋"):
+            token = start_text(text)
+            compose()
+            commit("后")
+            peer.send_record(reply(token, text))
+            paste()
+            expect_key(0x01000000 | ord("后"))
+
+        # Escape and queue overflow must discard pending text and late replies.
+        for pending in (1, 129):
+            token = start_text("取消🙂")
+            for _ in range(pending):
+                compose()
+                commit("等")
+            if pending == 1:
+                key(window, 0x1b)
+                expect_key(0xff1b)
+            second = start_text("重试🙂")
+            assert second != token
+            peer.send_record(reply(token, "取消🙂") + reply(second, "重试🙂"))
+            paste()
+            key(window, 0x27)
+            expect_key(0xff53)
+
+        # Check the UTF-8 limit after conversion. Never send a partial prefix.
+        compose()
+        commit("你" * 21845 + "🙂")
+        key(window, 0x25)
+        expect_key(0xff51)
+
+        # Sharing is revoked by view-only. Re-enabling control and sharing
+        # must not restore clipboard input without a fresh selection.
+        key(window, 0x71)
+        assert read(peer, 4) == bytes.fromhex("0a000000")
+        key(window, 0x71)
+        assert read(peer, 4) == bytes.fromhex("0a000001")
+        restore_sharing(window)
+        assert 8 in menu_items(window, "ime", checked=True)
+        compose()
+        commit("𠮷")
+        expect_key(0x01020bb7)
+        assert not user.GetPropW(window, "CorgiDeskTestCopied")
     wait_for(lambda: user.IsWindowVisible(field(101)))
     send(window, 0x10, 0, 0)
     assert proc.wait(timeout=5) == 0

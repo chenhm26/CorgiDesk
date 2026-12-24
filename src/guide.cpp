@@ -17,15 +17,12 @@ void Window::showGuide() {
             L"Turn on Screen Sharing. Set Allow access for to Only these users.\r\n"
             L"Click +, select your Mac user, click Select, then Done.")},
         {tr(L"查找 Mac 地址和短用户名", L"Find the Mac address and short name"),
-         tr(L"在「系统设置」→「网络」选择已连接的网络，点「详细信息」→「TCP/IP」。\r\n"
-            L"用刚授权的账号登录 Mac，在「终端」输入 whoami 并回车，记下显示的用户名。",
-            L"In System Settings → Network, select the active connection, then Details → TCP/IP.\r\n"
-            L"Sign in as the allowed Mac user. In Terminal, type whoami and press Return.")},
+         tr(L"同一局域网内，在 Windows 点「查找附近的 Mac」。找不到时，在 Mac 的「网络 → 详细信息 → TCP/IP」查看地址。用获授权的账号在终端运行 whoami。",
+            L"On the same LAN, click Find nearby Macs. For manual entry, see Network → Details → TCP/IP on the Mac. Run whoami in Terminal as the allowed user.")},
         {tr(L"回到 Windows 连接 Mac", L"Connect from Windows"),
-         tr(L"让两台电脑接入同一可信局域网。核对 Mac 地址，填入短用户名和 Mac 登录密码。\r\n"
+         tr(L"请在可信网络核对地址，可先点「测试连接」。再填短用户名和 Mac 登录密码。\r\n"
             L"首次使用选「标准」和「均衡」，点「连接到 Mac」。",
-            L"Use a trusted local network. Check the Mac address and enter the short name and\r\n"
-            L"Mac login password. Choose Standard and Balanced, then click Connect to Mac.")},
+            L"On a trusted LAN, check the address and try Test connection. Enter your Mac short name and password. Choose Standard and Balanced, then click Connect to Mac.")},
     };
     Dialog guide{Dialog::Guide, chinese, steps[0].title};
     auto show = [&](HWND dialog) {

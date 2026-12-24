@@ -9,11 +9,16 @@ constexpr int share = 211, shortcuts = 205, viewTasks = 213;
 } // namespace
 
 void Window::applyClipboard() {
+    if (!clip.enabled || readOnly) {
+        pasteSpecial = false;
+        lastMacText.reset();
+    }
     session->setClipboardEnabled(clip.enabled && !readOnly);
     DragAcceptFiles(hwnd, canTransferFiles());
 }
 
 void Window::startClipboard() {
+    lastMacText.reset();
     clip = {};
     clip.available = session->encrypted && session->appleClipboard;
     clip.shortcuts = copyKeys;
@@ -48,8 +53,8 @@ void Window::configureClipboard() {
         else info += tr(L"请在「传输」中收发图片和文件。", L"Use Transfer for images and files.");
         SetDlgItemTextW(dialog, 212, info.c_str());
         label(shortcuts, L"使用左 Ctrl+C / V 跨设备复制粘贴", L"Use Left Ctrl+C / V across devices");
-        label(208, L"需开启共享并将左 Ctrl 映射为 Command。\r\n文字每次最多 64 KiB。切换只读会关闭共享。",
-                   L"Requires sharing and Left Ctrl mapped to Command.\r\nText up to 64 KiB. View only turns sharing off.");
+        label(208, L"开启后可粘贴文字和截图。关闭后仅在 Mac 内复制粘贴。\r\n需将左 Ctrl 映射为 Command。只读会关闭共享。",
+                   L"On lets you paste text and screenshots. Off keeps it on Mac.\r\nMap Left Ctrl to Command. View only turns sharing off.");
         label(viewTasks, L"查看任务…", L"View tasks…");
         ShowWindow(GetDlgItem(dialog, viewTasks), busy && activeBatch ? SW_SHOWNA : SW_HIDE);
         label(IDOK, L"应用", L"Apply");
@@ -98,11 +103,14 @@ void Window::configureClipboard() {
     }
     clip = settings;
     applyClipboard();
-    clipNotice(clip.enabled ? tr(L"本次共享已开启", L"Sharing on for this session")
-                            : tr(L"共享已关闭", L"Sharing off"));
+    if (!clip.enabled) clipNotice(tr(L"共享已关闭", L"Sharing off"));
+    else if (clip.shortcuts && macKeys)
+        clipNotice(tr(L"已开启跨设备复制粘贴，可粘贴文字和截图", L"Cross-device copy and paste on for text and screenshots."));
+    else clipNotice(tr(L"共享已开启，复制粘贴键仅用于 Mac", L"Sharing on. Copy and paste keys stay on the Mac."));
 }
 
-void Window::clipNotice(const wchar_t* text) {
+void Window::clipNotice(const wchar_t* text, NoticeKind kind) {
+    noticeKind = kind;
     notice = text;
     noticeWidth = canvas.textWidth(notice, 14, true) + 40;
     const auto now = GetTickCount64();
@@ -126,7 +134,7 @@ void Window::clipStatus(ClipCode code) {
     case ClipCode::Busy:
         return clipNotice(tr(L"Windows 剪贴板正忙，请重试", L"Windows clipboard is busy. Try again."));
     case ClipCode::Changed:
-        return clipNotice(tr(L"本机已复制新内容，已保留新内容", L"Kept newer Windows clipboard text"));
+        return clipNotice(tr(L"本机已复制新内容，已保留新内容", L"Newer Windows clipboard contents kept."));
     case ClipCode::Mismatch:
         return clipNotice(tr(L"Mac 剪贴板内容不一致，已停止粘贴", L"Mac clipboard did not match. Paste cancelled."));
     case ClipCode::Timeout:
@@ -146,9 +154,15 @@ void Window::cancelTransfer() {
 }
 
 void Window::cancelClipboardRequest() {
+    imePasting = false;
+    afterPaste.clear();
     KillTimer(hwnd, clipDelay);
     pendingCopy = pasteOnSuccess = allowFinderKey = false;
+    if (noticeKind == NoticeKind::Drop) notice.clear();
+    pendingDropPaths.clear();
     finderNames.clear();
+    textCopy = TextCopy::None;
+    offeredText.reset();
     if (session && transferDeadline && clip.enabled && (!scan || finderRequest == FinderRequest::Pick)) {
         session->setClipboardEnabled(false);
         if (!readOnly) session->setClipboardEnabled(true);
@@ -157,21 +171,40 @@ void Window::cancelClipboardRequest() {
     transferDeadline = 0;
 }
 
+void Window::offerMacText(std::string text) {
+    // A session-only hint for detecting stale text. Never log or persist it.
+    offeredText = std::hash<std::string>{}(text);
+    session->pushClipboard(std::move(text));
+}
+
+// A delayed Windows clipboard provider can dispatch messages while rendering.
+// Returning to the same window after a focus change must not revive a paste.
+bool Window::clipboardReadCurrent(uint64_t revision, DWORD sequence) {
+    if (inputRevision != revision || !viewing || !session || transferDeadline || pendingCopy ||
+        !current() || !clipboardFocus(hwnd) || transferRestriction()) return false;
+    if (sequence == clipboardSequence(hwnd)) return true;
+    clipStatus(ClipCode::Changed);
+    return false;
+}
+
 void Window::transferText(bool upload, bool paste) {
     if (!viewing || !session || readOnly || !clip.enabled) return;
     if (transferDeadline || pendingCopy)
         return clipNotice(tr(L"剪贴板正在传输，请稍候", L"Clipboard transfer in progress"));
     if (upload && !clipboardFocus(hwnd)) return;
+    auto sequence = clipboardSequence(hwnd);
     std::string text;
     if (upload) {
+        auto revision = inputRevision;
         auto value = readWindowsText(hwnd);
+        if (!clipboardReadCurrent(revision, sequence)) return;
         if (value.code != ClipCode::Text) return clipStatus(value.code);
         text = std::move(value.text);
     }
-    clipSequence = clipboardSequence(hwnd);
+    clipSequence = sequence;
     pasteOnSuccess = paste;
     transferDeadline = GetTickCount64() + 10000;
-    if (upload) session->pushClipboard(std::move(text));
+    if (upload) offerMacText(std::move(text));
     else session->pullClipboard();
 }
 
@@ -198,11 +231,67 @@ void Window::requestFinderPath(FinderRequest request, std::vector<std::string> n
     else clipNotice(tr(L"正在获取访达文件路径…", L"Getting the file path from Finder…"));
 }
 
+void Window::pasteIntoMac() {
+    // Ctrl may still be held during a manual transfer, but not an IME paste.
+    if (!leftCtrlDown) session->key(-1, commandKey, true);
+    session->key(-2, 'v', true);
+    session->key(-2, 'v', false);
+    if (!leftCtrlDown) session->key(-1, commandKey, false);
+}
+
+void Window::sendClipboardImage(DWORD sequence, bool paste) {
+    if (transferDeadline || pendingCopy)
+        return clipNotice(tr(L"剪贴板正在传输，请稍候", L"Clipboard transfer in progress"));
+    if (!viewing || !session || transferRestriction() || !current() || !clipboardFocus(hwnd)) return;
+    auto revision = inputRevision;
+    try {
+        auto png = readWindowsImage(hwnd, sequence);
+        if (!clipboardReadCurrent(revision, sequence) || (paste && (!clip.shortcuts || !macKeys))) return;
+        clipSequence = sequence;
+        richTransfer = true;
+        pasteOnSuccess = paste;
+        transferDeadline = GetTickCount64() + (paste ? 10000 : 180000);
+        session->image(std::move(png));
+        clipNotice(paste ? tr(L"正在发送截图到 Mac，核对后粘贴", L"Sending screenshot to Mac. Verifying before paste.") :
+                           tr(L"传输中，可在传输菜单取消", L"Transferring. Cancel in the Transfer menu."));
+    } catch (ClipCode error) {
+        if (inputRevision == revision && viewing && !transferDeadline) nativeResult({error});
+    }
+}
+
 void Window::finishTransfer(ClipResult result) {
     if (!transferDeadline || readOnly || !clip.enabled || inputPaused()) return;
+    bool inTime = GetTickCount64() < transferDeadline;
     if (!current() && (fileQueue.empty() || pendingFiles || !richTransfer)) return cancelTransfer();
+    if (!pendingDropPaths.empty()) return finishDrop(std::move(result));
     transferDeadline = 0;
-    if (richTransfer) return nativeResult(std::move(result));
+    auto copy = textCopy;
+    textCopy = TextCopy::None;
+    if (result.code == ClipCode::Sent) lastMacText = offeredText;
+    offeredText.reset();
+    if (imePasting) {
+        bool focused = clipboardFocus(hwnd);
+        if (result.code != ClipCode::Sent || !focused || !inTime) {
+            cancelImePaste();
+            if (!focused) return clipNotice(tr(L"窗口已切换，未粘贴文字", L"Focus changed. Text not pasted."));
+            return clipStatus(!inTime || result.code == ClipCode::Timeout ? ClipCode::Timeout : ClipCode::Mismatch);
+        }
+        pasteIntoMac();
+        return finishImePaste();
+    }
+    if (richTransfer) {
+        const bool paste = pasteOnSuccess;
+        pasteOnSuccess = false;
+        if (paste && result.code == ClipCode::ImageSent) {
+            richTransfer = false;
+            if (!inTime || !clip.shortcuts || !macKeys || !clipboardFocus(hwnd) ||
+                clipboardSequence(hwnd) != clipSequence || transferRestriction())
+                return clipNotice(tr(L"截图已复制到 Mac，未执行粘贴", L"Screenshot copied to Mac. Paste skipped."));
+            pasteIntoMac();
+            return clipNotice(tr(L"截图已核对，已向 Mac 发送粘贴操作", L"Screenshot verified. Paste sent to Mac."));
+        }
+        return nativeResult(std::move(result));
+    }
     if (finderRequest != FinderRequest::None) return finishFinderRequest(std::move(result));
     if (result.code == ClipCode::FinderName) {
         if (result.paths.empty()) result.paths.push_back(std::move(result.text));
@@ -213,17 +302,31 @@ void Window::finishTransfer(ClipResult result) {
     if (result.code == ClipCode::InvalidFile || (result.code == ClipCode::TooLarge && allowFinderKey))
         return clipNotice(tr(L"请在「传输」中选择「从访达复制文件和文件夹」",
                              L"Use Transfer → Copy files and folders from Finder."));
-    bool paste = pasteOnSuccess && clipboardFocus(hwnd);
+    bool paste = pasteOnSuccess && clipboardFocus(hwnd) && inTime && clipboardSequence(hwnd) == clipSequence;
     pasteOnSuccess = false;
-    if (result.code == ClipCode::Text)
+    if (result.code == ClipCode::Text) {
+        auto stamp = std::hash<std::string>{}(result.text);
+        if (copy != TextCopy::None) {
+            if (clipboardSequence(hwnd) != clipSequence) return clipStatus(ClipCode::Changed);
+            if (!inTime || !allowFinderKey || !clipboardFocus(hwnd))
+                return clipNotice(tr(L"已停止取回文字，本机剪贴板未更改", L"Copy stopped. Windows clipboard unchanged."));
+            if (lastMacText == stamp) {
+                // A slow application may still expose the text we observed last time.
+                // Fetch once more without sending Command+C a second time.
+                if (copy == TextCopy::First && SetTimer(hwnd, clipDelay, 500, nullptr)) {
+                    pendingCopy = true;
+                    textCopy = TextCopy::Recheck;
+                    return;
+                }
+                auto tip = shortcutHint(tr(L"Mac 文字未变。如需覆盖，请手动取回文字",
+                                           L"Same Mac text. Fetch text manually to replace."), shortcut::FetchText);
+                return clipNotice(tip.c_str());
+            }
+        }
+        lastMacText = stamp;
         result.code = writeWindowsText(hwnd, clipSequence, result.text);
-    if (result.code == ClipCode::Sent && paste) {
-        // Synthesize Command only if the user released left Ctrl during transfer.
-        if (!leftCtrlDown) session->key(-1, commandKey, true);
-        session->key(-2, 'v', true);
-        session->key(-2, 'v', false);
-        if (!leftCtrlDown) session->key(-1, commandKey, false);
     }
+    if (result.code == ClipCode::Sent && paste) pasteIntoMac();
     clipStatus(result.code);
 }
 
@@ -235,7 +338,7 @@ bool Window::clipboardShortcut(shortcut::Action id) {
         return true;
     }
     if (readOnly || !macKeys || !clip.shortcuts) return false;
-    if (workspace.shortcuts[id] == defaultShortcuts[id]) {
+    if (activeShortcuts()[id] == defaultShortcuts[id]) {
         // Only left Ctrl is mapped to Command. Keep right Ctrl available to macOS.
         if (GetKeyState(VK_RCONTROL) < 0) return false;
         forwardModifiers();
@@ -253,12 +356,15 @@ bool Window::clipboardShortcut(shortcut::Action id) {
         if (!leftCtrlDown) session->key(-1, commandKey, false);
         if (!transferDeadline && finderRequest == FinderRequest::None) {
             pendingCopy = allowFinderKey = true;
+            textCopy = TextCopy::First;
             clipSequence = clipboardSequence(hwnd);
             // Give the Mac application time to process Command+C.
             SetTimer(hwnd, clipDelay, 250, nullptr);
         }
     } else if (clipboardFocus(hwnd)) {
+        auto sequence = clipboardSequence(hwnd);
         if (hasWindowsFiles(hwnd)) nativeTransfer(65);
+        else if (hasWindowsScreenshot(hwnd)) sendClipboardImage(sequence, true);
         else transferText(true, true);
     }
     return true;

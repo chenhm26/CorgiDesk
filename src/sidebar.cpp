@@ -7,6 +7,62 @@ namespace fit {
 namespace {
 constexpr int sideHeader = 68;
 constexpr int resolutionLimits[]{-1, 0, 1280, 960, 800};
+
+std::wstring dimensions(Point size) {
+    return std::to_wstring(size.x) + L" × " + std::to_wstring(size.y);
+}
+}
+
+void Window::scheduleDisplay() {
+    displayScheduled = true;
+    SetTimer(hwnd, displayTimer, 350, nullptr);
+}
+
+void Window::applyDisplay() {
+    if (!viewing || !displayScheduled || !current()) {
+        KillTimer(hwnd, displayTimer);
+        return;
+    }
+    auto p = session->picture();
+    // Keep only the latest window size. Let the current request finish and
+    // avoid changing the coordinate space under a drag or an open dialog.
+    if (!session->mediaActive || p.resizeStatus == ResizeStatus::Pending ||
+        mask || panning || activeMenu || composing || !heldKeys.empty() ||
+        !pendingDropPaths.empty() || !IsWindowEnabled(hwnd)) return;
+    KillTimer(hwnd, displayTimer);
+    displayScheduled = false;
+    if (!p.canResize || inputPaused() || virtualFit == VirtualFit::Hold) return;
+    if (noticeKind == NoticeKind::Display) notice.clear();
+    auto preset = virtualPreset(profile);
+    std::optional<DisplayMode> desired = DisplayMode{preset, preset};
+    if (virtualFit != VirtualFit::Preset) {
+        // Opening the temporary settings panel should not move Mac windows.
+        desired = matchDisplay({width, height - top()}, windowDpi(hwnd), virtualFit == VirtualFit::Retina);
+    }
+    if (!desired) {
+        clipNotice(tr(L"请放大窗口后再调整虚拟屏", L"Enlarge the window to resize the virtual display."),
+                   NoticeKind::Display);
+    } else if (*desired != p.display) {
+        inputClick.reset();
+        session->resizeDisplay(*desired);
+    }
+}
+
+void Window::checkDisplay() {
+    auto p = session->picture();
+    if (displayReplies == p.resizeReplies) return;
+    displayReplies = p.resizeReplies;
+    if (p.resizeStatus != ResizeStatus::TimedOut && p.resizeStatus != ResizeStatus::Adjusted) {
+        if (noticeKind == NoticeKind::Display) notice.clear();
+        return;
+    }
+    virtualFit = VirtualFit::Hold;
+    displayScheduled = false;
+    KillTimer(hwnd, displayTimer);
+    clipNotice(p.resizeStatus == ResizeStatus::TimedOut ?
+        tr(L"Mac 未回应，已暂停跟随窗口", L"Mac did not respond. Window matching paused.") :
+        tr(L"已采用 Mac 返回的尺寸，暂停跟随窗口", L"Using the size returned by the Mac. Window matching paused."),
+        NoticeKind::Display);
 }
 
 int Window::panelWidth() const {
@@ -64,9 +120,18 @@ void Window::layoutSidebar() {
     auto zoom = view.fit() ? std::wstring(tr(L"适应窗口", L"Fit to window")) :
         std::to_wstring(std::lround(view.scale() * 100)) + L"%";
     row(SideZoom, tr(L"本地缩放", L"Local zoom"), zoom);
-    if (session->mediaActive) {
+    if (highPerformance) {
         row(SideAudio, tr(L"Mac 声音", L"Mac audio"), session->muted ? tr(L"静音", L"Muted") : tr(L"播放", L"On"),
             session->soundError ? tr(L"请检查 WebView2 和播放设备", L"Check WebView2 and audio output.") : L"", !paused);
+        bool pending = !session->mediaActive || p.resizeStatus == ResizeStatus::Pending;
+        auto label = !p.canResize ? unavailable : pending ? tr(L"调整中…", L"Resizing…") :
+            virtualFit == VirtualFit::Automatic ? tr(L"跟随窗口", L"Match window") :
+            virtualFit == VirtualFit::Retina ? L"Retina 2×" :
+            virtualFit == VirtualFit::Hold ? tr(L"已暂停", L"Paused") : tr(L"固定", L"Fixed");
+        auto actual = dimensions(p.display.pixels) + L" px";
+        if (p.display.retina()) actual += L"  ·  " + dimensions(p.display.logical) + L" pt";
+        row(SideResolution, tr(L"虚拟屏", L"Virtual display"), label, actual.c_str(),
+            p.canResize && !pending && !paused);
     } else {
         const auto quality = p.lossless ? tr(L"无损", L"Lossless") : tr(L"自动", L"Auto");
         row(SideQuality, tr(L"远端画质", L"Remote quality"), p.available ? quality : unavailable,
@@ -84,9 +149,10 @@ void Window::layoutSidebar() {
     }
     row(Refresh, tr(L"刷新画面", L"Refresh screen"), {}, L"", !paused);
     section(tr(L"输入", L"Input"));
-    if (!highPerformance)
-        row(SideIme, tr(L"输入法", L"Input method"), windowsIme ? L"Windows" : L"Mac", L"", !paused && !readOnly);
-    row(SideShortcuts, tr(L"快捷键", L"Shortcuts"), tr(L"本次运行", L"Until exit"));
+    row(SidePointer, tr(L"鼠标和触控板", L"Mouse and touchpad"), {}, L"", !paused);
+    row(SideIme, tr(L"输入法", L"Input method"), windowsIme ? L"Windows" : L"Mac",
+        pasteSpecial ? tr(L"特殊字符用粘贴", L"Paste special characters") : L"", !paused && !readOnly);
+    row(SideShortcuts, tr(L"快捷键", L"Shortcuts"), deviceKeys ? tr(L"此设备", L"This Mac") : tr(L"本机通用", L"PC defaults"));
     auto noInput = paused ? pausedText : readOnly ? tr(L"只读", L"View only") : !session->encrypted ? unavailable : L"";
     row(SideText, tr(L"发送一段文字…", L"Send text…"),
         *noInput ? noInput : !clip.available ? unavailable : shared ? L"" : tr(L"需开启共享", L"Enable sharing"),
@@ -167,7 +233,7 @@ void Window::drawSidebar() {
             c.dot(track.left + 10 + 20 * fraction, y + 18, 7.5f, ui.highContrast && !readOnly ? ui.surface : ui.primaryInk);
         } else if (item.enabled) {
             const bool popup = id == SideZoom || id == SideQuality || id == SideResolution || id == SideAudio ||
-                id == SideDisplays || id == SideIme || id == SideRemote || id == SideApp || id == SideHelp;
+                id == SideDisplays || id == SidePointer || id == SideIme || id == SideRemote || id == SideApp || id == SideHelp;
             auto icon = id == Refresh ? L'\uE72C' : popup ? L'\uE70D' : L'\uE76C';
             c.symbol(icon, box(edge - 14, y, 14, 36), id == Refresh ? 14 : 11, color);
         }
@@ -243,6 +309,28 @@ void Window::sideAction(Id id) {
     redraw();
 }
 
+void Window::adjustPointer(int choice) {
+    auto& settings = workspace.pointerSettings;
+    const auto old = settings;
+    if (choice == 120) settings.scaleCursor = !settings.scaleCursor;
+    else if (choice == 121) settings = {};
+    else {
+        bool touchpad = choice >= 110;
+        int index = choice - (touchpad ? 110 : 100);
+        int& speed = touchpad ? settings.touchpad : settings.mouse;
+        if (index == 5) speed = -speed;
+        else if (index >= 0 && index < int(std::size(settings.speeds)))
+            speed = (speed < 0 ? -1 : 1) * settings.speeds[index];
+    }
+    if (settings.mouse != old.mouse) savePreference(L"MouseScroll", settings.mouse);
+    if (settings.touchpad != old.touchpad) savePreference(L"TouchpadScroll", settings.touchpad);
+    if (settings.scaleCursor != old.scaleCursor) savePreference(L"ScaleCursor", settings.scaleCursor);
+    for (auto& w : workspace.windows) {
+        w->scrollDeltas = {};
+        if (settings.scaleCursor != old.scaleCursor && w->cursorImage) w->updateCursor();
+    }
+}
+
 void Window::sessionMenu(Id id) {
     auto menu = CreatePopupMenu();
     if (!menu) return;
@@ -277,6 +365,17 @@ void Window::sessionMenu(Id id) {
         }
         break;
     case SideResolution: {
+        if (highPerformance) {
+            add(15, tr(L"固定为连接预设   ", L"Fixed preset   ") + dimensions(virtualPreset(profile)));
+            add(16, tr(L"跟随窗口 · 自动选择 Retina", L"Match window · Automatic Retina"));
+            add(17, tr(L"跟随窗口 · Retina 2×", L"Match window · Retina 2×"));
+            if (virtualFit != VirtualFit::Hold) radio(15, 17, 15 + int(virtualFit));
+            separator();
+            note(tr(L"渲染尺寸   ", L"Rendered size   ") + dimensions(p.display.pixels) + L" px");
+            note(tr(L"逻辑尺寸   ", L"Logical size   ") + dimensions(p.display.logical) + L" pt");
+            note(tr(L"自动模式下，Windows 缩放 ≥ 150% 时使用 2×", L"Automatic uses 2× at 150% Windows scaling or above"));
+            break;
+        }
         add(10, tr(L"按连接模式自动调整", L"Automatic (profile)"));
         add(11, tr(L"原始分辨率", L"Native resolution"));
         int selected = 10;
@@ -311,12 +410,53 @@ void Window::sessionMenu(Id id) {
         radio(4, 5, session->muted ? 4 : 5);
         if (session->soundError) note(tr(L"请检查 WebView2 和播放设备", L"Check WebView2 and sound output"));
         break;
+    case SidePointer: {
+        const auto& settings = workspace.pointerSettings;
+        auto scroll = [&](int base, const wchar_t* name, int speed, bool enabled) {
+            auto sub = CreatePopupMenu();
+            if (!sub) return;
+            if (!AppendMenuW(menu, MF_POPUP | (enabled ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(sub), name)) {
+                DestroyMenu(sub);
+                return;
+            }
+            const wchar_t* labels[]{L"0.5×", L"1×", L"1.5×", L"2×", L"3×"};
+            static_assert(std::size(labels) == std::size(PointerSettings::speeds));
+            int selected = 1;
+            for (int i = 0; i < int(std::size(labels)); ++i) {
+                AppendMenuW(sub, MF_STRING, base + i, labels[i]);
+                if (settings.speeds[i] == std::abs(speed)) selected = i;
+            }
+            CheckMenuRadioItem(sub, base, base + 4, base + selected, MF_BYCOMMAND);
+            AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(sub, MF_STRING | (speed < 0 ? MF_CHECKED : 0), base + 5,
+                        tr(L"反向滚动", L"Reverse scrolling"));
+        };
+        scroll(100, tr(L"鼠标滚轮", L"Mouse wheel"), settings.mouse, true);
+        scroll(110, tr(L"触控板滚动", L"Touchpad scrolling"), settings.touchpad, workspace.touchpadAvailable);
+        add(122, tr(L"在本机试滚…", L"Test scrolling locally…"));
+        note(tr(L"未识别的触控板沿用鼠标设置", L"Unrecognized touchpads use mouse settings"));
+        separator();
+        add(120, tr(L"指针大小跟随 Windows 缩放", L"Scale pointer with Windows"), settings.scaleCursor);
+        add(121, tr(L"恢复鼠标和触控板默认设置", L"Restore pointer defaults"));
+        break;
+    }
     case SideIme:
         add(8, tr(L"Windows 输入法", L"Windows IME"));
         add(9, tr(L"Mac 输入法", L"Mac input method"));
-        radio(8, 9, windowsIme ? 8 : 9);
+        add(10, tr(L"Windows 输入法 · 特殊字符用粘贴", L"Windows IME · Paste special characters"));
+        if (transferRestriction()) {
+            EnableMenuItem(menu, 10, MF_BYCOMMAND | MF_GRAYED);
+            note(tr(L"特殊字符粘贴需开启本次共享", L"Turn on sharing to paste special characters"));
+        } else {
+            note(tr(L"含表情或生僻字的输入会替换 Mac 剪贴板", L"Text with emoji or rare characters replaces the Mac clipboard"));
+        }
+        radio(8, 10, pasteSpecial ? 10 : windowsIme ? 8 : 9);
         break;
     case SideRemote:
+        add(91, tr(L"释放按键和鼠标", L"Release keys and mouse buttons"));
+        add(92, tr(L"上一个桌面   Control + ←", L"Previous Space   Control + ←"));
+        add(93, tr(L"下一个桌面   Control + →", L"Next Space   Control + →"));
+        separator();
         add(82, tr(L"请求锁屏…", L"Request screen lock…"));
         add(84, tr(L"打开苹果菜单以重启…", L"Open Apple menu to restart…"));
         break;
@@ -335,8 +475,16 @@ void Window::sessionMenu(Id id) {
         return;
     }
     if (inputPaused()) return;
-    if (id == SideRemote && !readOnly && session->encrypted) {
-        if (choice == 82 || choice == 84) {
+    if (id == SidePointer) {
+        if (choice == 122) previewScroll();
+        else adjustPointer(choice);
+    } else if (id == SideRemote && !readOnly && session->encrypted) {
+        if (choice == 91) {
+            session->release(true);
+            clipNotice(tr(L"已请求释放按键和鼠标", L"Requested release of keys and mouse buttons."));
+        } else if (choice == 92 || choice == 93) {
+            session->shortcut(choice == 92 ? previousSpaceChord : nextSpaceChord);
+        } else if (choice == 82 || choice == 84) {
             setSidebar(false);
             remoteAction(choice == 84);
         }
@@ -349,11 +497,22 @@ void Window::sessionMenu(Id id) {
         }
     } else if (id == SideAudio && session->mediaActive && (choice == 4 || choice == 5)) {
         session->muted = choice == 4;
-    } else if (id == SideIme && !readOnly && !highPerformance && (choice == 8 || choice == 9)) {
-        windowsIme = choice == 8;
+    } else if (id == SideIme && !readOnly && choice >= 8 && choice <= 10) {
+        if (choice == 10 && transferRestriction()) return;
+        windowsIme = choice != 9;
+        pasteSpecial = choice == 10;
+        if (pasteSpecial)
+            return clipNotice(tr(L"特殊字符用粘贴。本次输入会替换 Mac 剪贴板，请勿输入敏感内容",
+                                 L"Special characters use the Mac clipboard. Avoid sensitive text."));
         clipNotice(windowsIme ? tr(L"已切换到 Windows 输入法。若文字未显示，请切回 Mac 输入法",
                                     L"Windows IME on. If text is missing, switch back to Mac input.")
                               : tr(L"已切回 Mac 输入法", L"Using the Mac input method"));
+    } else if (id == SideResolution && highPerformance && p.canResize && choice >= 15 && choice <= 17) {
+        if (noticeKind == NoticeKind::Display) notice.clear();
+        virtualFit = VirtualFit(choice - 15);
+        view.adapt();
+        scheduleDisplay();
+        redraw();
     } else if (id == SideResolution && p.canScale && choice >= 10 && choice <= 14) {
         session->limitPicture(resolutionLimits[choice - 10]);
         clipNotice(tr(L"已请求调整分辨率，请以实际画面为准", L"Resolution requested. Check the resulting picture."));

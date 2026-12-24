@@ -1,5 +1,7 @@
 #include "devices.hpp"
 #include "history.hpp"
+#include "shortcut_profiles.hpp"
+#include "private_file.hpp"
 
 #include <windows.h>
 #include <filesystem>
@@ -78,6 +80,50 @@ static void protection(const std::wstring& path) {
     CHECK(std::filesystem::file_size(path) == bytes.size() / 2);
 }
 
+static void shortcutProfiles(const std::wstring& path) {
+    ShortcutProfiles a(path), b(path);
+    CHECK(a.load() && a.common() == defaultShortcuts);
+    auto general = defaultShortcuts;
+    general[shortcut::ZoomIn] = {VK_F2, MOD_SHIFT};
+    CHECK(a.apply({}, false, general));
+    auto work = defaultShortcuts;
+    work[shortcut::Spotlight] = {'K', MOD_CONTROL};
+    CHECK(!b.apply({}, true, work));
+    CHECK(b.apply(L"mac.local:5900", true, work));
+    CHECK(a.load() && a.common() == general);
+    CHECK(a.device(L"MAC.local") && *a.device(L"MAC.local") == work);
+    CHECK(!a.device(L"mac.local:5901"));
+    auto invalid = work;
+    invalid[shortcut::Paste] = work[shortcut::Spotlight];
+    CHECK(!a.apply(L"mac.local", true, invalid));
+    invalid[shortcut::Paste] = {0, MOD_CONTROL};
+    CHECK(!a.apply({}, false, invalid));
+    CHECK(!a.apply(L"bad\nname", true, general));
+    CHECK(b.apply(L"mac.local:5901", true, general));
+    CHECK(a.forget(L"MAC.LOCAL"));
+    CHECK(b.load() && !b.device(L"mac.local"));
+    CHECK(b.device(L"mac.local:5901") && *b.device(L"mac.local:5901") == general);
+    CHECK(a.apply(L"mac.local:5901", false, defaultShortcuts));
+    CHECK(!std::filesystem::exists(path));
+    CHECK(b.load() && !b.device(L"mac.local:5901") && b.common() == defaultShortcuts);
+    CHECK(a.apply(L"mac.local", true, work));
+    std::wstring original;
+    {
+        PrivateFile file(path);
+        CHECK(file.read(original));
+        CHECK(!b.apply({}, false, general)); // Locked by another writer.
+        CHECK(file.write(original + original));
+    }
+    CHECK(!b.load() && !b.device(L"mac.local"));
+    CHECK(!b.apply({}, false, general)); // A broken file must not be overwritten.
+    {
+        PrivateFile file(path);
+        std::wstring text;
+        CHECK(file.read(text) && text == original + original);
+        CHECK(file.write({}));
+    }
+}
+
 static void permissions() {
     SessionTarget live{{L"mac.LOCAL", 5900}, L"alice", false, false, true, 5};
     auto request = live;
@@ -106,6 +152,7 @@ int main() {
         CHECK(GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"dev", 0, file));
         CHECK(DeleteFileW(file));
         profiles(file);
+        shortcutProfiles(file);
         protection(file);
         permissions();
         CHECK(DeleteFileW(file));

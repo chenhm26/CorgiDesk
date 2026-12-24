@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CorgiDesk
+Name[zh_CN]=CorgiDesk 柯基远程桌面
+Comment=Connect to a Mac with Screen Sharing
+Comment[zh_CN]=通过屏幕共享连接 Mac
+Exec=CorgiDesk
+Icon=corgidesk
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupWMClass=CorgiDesk

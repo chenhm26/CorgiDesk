@@ -1,5 +1,51 @@
 # 更新记录 / Changelog
 
+## 未发布 / Unreleased
+
+- 高性能单屏可在「会话设置 → 虚拟屏」选择跟随窗口、自动 Retina 或强制 2×，并查看 Mac 实际采用的尺寸。
+- 拖放文件时，支持的 Mac 会返回落点目录。核对目录和文件清单后点「发送」才会上传。
+- 鼠标和触控板可分别调整滚动速度、方向，并在本机试滚。指针大小默认跟随 Windows 屏幕缩放。
+- 快捷键支持本机通用或按已保存的 Mac 单独设置，可在发送前试按。「远程操作」可释放按键和鼠标、切换 Mac 桌面空间。
+- 开启共享、左 Ctrl 映射和跨设备快捷键后，左 Ctrl + V 可将 Windows 截图发到 Mac，核对后粘贴一次。取回重复文字时会复查，仍相同则保留 Windows 剪贴板。可按 F6 主动取回。
+- 高性能模式也可选用 Windows 输入法。新增「帮助 → 出门前检查」和「黑屏或无法操作」。
+
+- High Performance sessions can match a single virtual display to the window with automatic or forced 2× Retina scaling. Session settings show the sizes accepted by the Mac.
+- Dropping files over a supported Mac now fills in the folder reported for that location. Check the folder and file list before clicking **Send**.
+- Adjust scrolling speed and direction for the mouse and touchpad separately and test them locally. The pointer follows Windows display scaling by default.
+- Preview shortcuts and save them for this PC or a saved Mac. Remote actions can release keys and mouse buttons and switch Spaces.
+- Enable sharing, Left Ctrl to Command and cross-device shortcuts to send a Windows screenshot with Left Ctrl+V and paste it once after verification. When a second read returns the same Mac text, Windows keeps its clipboard. Press F6 to fetch the text deliberately.
+- Windows IME is available in High Performance mode. Help now includes Before leaving and Blank screen or no control.
+
+## 0.14.0-beta.9 · 开发预览 / Development preview
+
+- 连接页可直接「查找附近的 Mac」。找不到时按 Esc 返回，仍可手填地址。附近查找需要你主动点击。
+- 填好地址后可先「测试连接」，无需账号或密码。程序会提示地址解析、端口、服务响应或超时问题。测试通过后仍需核对设备，登录时才会检查账号权限。
+- 标准模式下，若 Windows 输入法漏掉表情或生僻字，可开启本次共享，再到「会话设置 → 输入法」选择「Windows 输入法 · 特殊字符用粘贴」。含这些字符的整次选词会替换 Mac 剪贴板，请勿用于敏感内容。
+- 改善高性能模式断开数秒后重新连接时声音迟迟不出的问题。每次连接仍默认静音。
+
+- Open **Find nearby Macs** directly from the connection form. Press Esc to return to manual entry. Discovery starts only when requested.
+- Enter an address and choose **Test connection** before entering credentials. The check distinguishes name, port, service and timeout problems. Check the device yourself. Account access is tested during sign-in.
+- If the Windows IME drops emoji or rare characters in Standard mode, enable sharing and choose **Session settings → Input method → Windows IME · Paste special characters**. The entire selection containing those characters replaces the Mac clipboard. Avoid sensitive text.
+- Reduced the audio startup delay when reconnecting after a few seconds in High Performance mode. New connections still start muted.
+
+## 0.14.0-beta.8 · 开发预览 / Development preview
+
+- 修复标准模式下移除正在查看的显示器后，合并画面可能只显示主屏、其余屏幕变黑的问题。当 Mac 自动回到合并视图且仍有多个独立屏幕时，客户端会重新选择所有显示器。只剩一个屏幕时直接显示它。
+- 修复同一操作偶发的 `PROTOCOL` 断开。若 Mac 先发来一个属于合并桌面的图块，客户端会等下一条布局确认移屏及图块范围，再请求完整画面。
+
+- Fixed a black area in Standard mode when the selected monitor was disconnected. If the Mac returns to the combined view with multiple displays still active, CorgiDesk reselects all displays to restore the full picture. A single remaining display needs no extra switch.
+- Fixed an intermittent `PROTOCOL` disconnect during the same operation. When a combined-desktop tile arrives early, the viewer checks the next layout for the removal and the tile bounds before requesting a full picture.
+
+## 0.14.0-beta.7 · 开发预览 / Development preview
+
+- 标准模式切换到同分辨率显示器后，请求一次完整新画面，避免依赖局部更新而残留上一块屏幕的内容。
+- 最小化或切换标签暂停画面期间，保留显示器或分辨率变化后的完整刷新请求；恢复查看时补齐画面。没有显示变化时仍使用局部更新。
+- 新增两项模拟回归，覆盖同尺寸切屏、单屏与合并画面切换、暂停时切屏或改变尺寸，以及重复布局通知。真实 Mac 上的新增副屏空白区域残留仍待单独复测。
+
+- Standard mode requests a complete picture after switching between monitors of equal size, so incremental updates do not leave content from the previous monitor behind.
+- Screen or resolution changes during suspended viewing retain a pending full refresh until viewing resumes. Resuming an unchanged desktop still uses incremental updates.
+- Two new simulated regressions cover equal-size monitor changes, combined and individual displays, changes while suspended, and repeated layout notifications. The previously observed empty-area artifact after adding a Mac display still needs a separate live retest.
+
 ## 0.14.0-beta.6 · 预发布 / Prerelease
 
 - 连接页顶栏直接切换界面语言；模式卡片区分共享屏幕与虚拟显示器。菜单勾选更清晰，界面动效始终遵循 Windows 设置。

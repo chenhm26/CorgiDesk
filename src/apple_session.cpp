@@ -1,5 +1,7 @@
 #include "apple_session.hpp"
+#include "platform.hpp"
 #include "session.hpp"
+#include "transfer_paths.hpp"
 
 #include <bit>
 
@@ -20,7 +22,12 @@ void Session::viewerInfo(Buffer& out) const {
     receive[0] = 0xa0; // desktop updates and bell
     receive[2] = 0x08; // status (20)
     if (clipboard) receive[3] = 0x01; // packed pasteboard (31)
-    if (clipboard && supports(18) && supports(34)) receive[4] = 0x20; // file transfer
+#ifdef CORGIDESK_FILES
+    if (clipboard && supports(18) && supports(34)) {
+        receive[4] = 0x20; // file transfer
+        if (supports(16) && supports(32)) receive[3] |= 0x02; // drop destination (30)
+    }
+#endif
     out.writeBytes(receive, sizeof(receive));
     // No automatic pasteboard subscription. Fetch only on local user action.
 }
@@ -118,9 +125,33 @@ void Session::scroll(Buffer& out, int x, int y, int dx, int dy) const {
 }
 
 void Session::cancel() {
-    pending = 0;
-    SecureZeroMemory(expected.data(), expected.size());
+    pending = pendingDrop = 0;
+    eraseBytes(expected.data(), expected.size());
     expected.clear();
+}
+
+void Session::drop(Buffer& out, uint32_t id) {
+    cancel();
+    auto packet = packDrop(id);
+    out.writeBytes(reinterpret_cast<const uint8_t*>(packet.data()), packet.size());
+    pendingDrop = id;
+}
+
+static ClipResult dropDirectory(std::string path) {
+    if (path.ends_with('/')) path.pop_back();
+    if (!path.starts_with('/') || path.find('\\') != path.npos || !validMacPath(path))
+        return {ClipCode::InvalidFile};
+    // Keep the reviewed path on one line and prevent text direction overrides.
+#ifdef _WIN32
+    for (auto c : toWindows(path)) {
+#else
+    for (auto p = path.c_str(); *p; p = g_utf8_next_char(p)) {
+        auto c = g_utf8_get_char(p);
+#endif
+        if (c < 32 || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069)) return {ClipCode::InvalidFile};
+    }
+    return {ClipCode::DropTarget, std::move(path)};
 }
 
 void Session::request(Buffer& out, uint32_t id, std::string upload, PasteType type) {
@@ -163,6 +194,29 @@ Session::Read Session::readMessage(Buffer& in, std::optional<ClipResult>& reply)
         if (!in.hasData(3)) return Read::Incomplete;
         in.skip(1);
         discard = in.readU16(); // Session metadata
+        return Read::Consumed;
+    }
+    if (type == 0x1e || type == 0x20) {
+        // Only a matching FileRequest can identify the folder. Opposite-
+        // direction drag data is never unpacked or placed on the clipboard.
+        const unsigned header = type == 0x1e ? 12 : 16;
+        if (!in.hasData(header)) return Read::Incomplete;
+        const auto size = in.peekU32(header - 4);
+        if (size > 100u * 1024 * 1024) throw Failure::Protocol;
+        bool matches = type == 0x1e && pendingDrop && pendingDrop == in.peekU32(4);
+        if (!matches || size > 1023) {
+            in.skip(header);
+            discard = size;
+            if (matches) {
+                cancel();
+                reply = ClipResult{ClipCode::InvalidFile};
+            }
+            return Read::Consumed;
+        }
+        if (!in.hasData(header + size)) return Read::Incomplete;
+        reply = dropDirectory(std::string(reinterpret_cast<const char*>(in.peek(size, header)), size));
+        in.skip(header + size);
+        cancel();
         return Read::Consumed;
     }
     if (type != 0x1f) return Read::Standard;

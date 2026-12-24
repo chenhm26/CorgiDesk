@@ -156,8 +156,10 @@ void Window::setSize(int w, int h) {
     hover = Empty;
     showDetails = false;
     captionHot = 0;
-    if (viewing) view.resize(viewportWidth(), std::max(0, h - top()));
-    else if (address && h > 0) {
+    if (viewing) {
+        view.resize(viewportWidth(), std::max(0, h - top()));
+        if (virtualFit == VirtualFit::Automatic || virtualFit == VirtualFit::Retina) scheduleDisplay();
+    } else if (address && h > 0) {
         int overflow = std::clamp(homeHeight + strip() - int(std::lround(h / scale)), 0, 234);
         if (overflow != homeOverflow) {
             homeOverflow = overflow;
@@ -345,10 +347,10 @@ bool Window::reviewTarget(bool connecting) {
             shareClipboard ? tr(L"\r\n开启剪贴板和文件传输", L"\r\nClipboard and file transfers on") :
                              tr(L"\r\n关闭剪贴板和文件传输", L"\r\nClipboard and file transfers off");
     text += tr(L"\r\n\r\n仅转发 TCP 或带宽较低时，建议标准模式加省流量。标准模式无声音。"
-               L"高性能预览另需双向 UDP，实体屏可能暂时黑屏。\r\n"
+               L"高性能预览另需双向 UDP，声音默认静音，实体屏可能暂时黑屏。两种模式均可选 Windows 输入法。\r\n"
                L"没有直达线路时，请先连接可信 VPN 或联系管理员。无公网中继，请勿把共享端口开放到公网。",
                L"\r\n\r\nFor TCP-only or slow links use Standard and Low bandwidth. Standard has no audio. "
-               L"High Performance preview needs two-way UDP and may blank the physical screen.\r\n"
+               L"High Performance needs two-way UDP, starts muted and may blank the Mac screen. Both modes offer Windows IME.\r\n"
                L"No route or relay? Use a trusted VPN or ask your administrator. Keep the sharing port off the public Internet.");
     Dialog panel{Dialog::Target, chinese, tr(L"核对连接目标", L"Check connection target")};
     panel.initialize = [&](HWND dialog) {
@@ -460,11 +462,14 @@ void Window::pauseInput() {
 
 void Window::checkSession() {
     if (!session) return;
-    if (auto cursor = session->takeCursor()) changeCursor(cursor.get());
+    // Only pay for a standby after WebView2 has successfully decoded audio.
+    if (session->audioFrames) workspace.audioStandby.touch(GetTickCount64());
+    if (auto cursor = session->takeCursor()) changeCursor(std::move(cursor));
     if (session->done()) {
         disconnect(session->failure());
     } else if (session->updates) {
         if (!viewing) showViewer();
+        if (highPerformance) checkDisplay();
         if (interruptions != session->interruptions) pauseInput();
         if (clip.enabled && !inputPaused()) {
             if (auto result = session->takeClipboard()) finishTransfer(std::move(*result));
@@ -483,6 +488,7 @@ void Window::showViewer() {
     if (session->mediaActive && session->muted && notice.empty())
         clipNotice(tr(L"Mac 已静音，可在「会话设置」开启声音", L"Mac audio muted. Turn it on in Session settings."));
     scale = windowDpi(hwnd) / 96.f;
+    if (cursorImage) updateCursor();
     hover = pressed = focus = Empty;
     buttons.clear();
     GetWindowRect(hwnd, &previousHome);
@@ -502,6 +508,10 @@ void Window::showViewer() {
         if (auto item = devices.find(host); item && !item->alias.empty())
             sessionAlias = item->alias;
     }
+    refreshShortcutProfile();
+    if (workspace.shortcutReadError)
+        clipNotice(tr(L"快捷键配置读取失败，已保留原文件并使用默认键位",
+                      L"Could not read shortcuts. File preserved. Using defaults."));
     endpointLabel = sessionAlias.empty() ? host : fullAddress(host);
     displayName = sessionAlias.empty() ? host : sessionAlias + L" · " + endpointLabel;
     endpointWidth = canvas.textWidth(endpointLabel, 14, true);
@@ -521,7 +531,7 @@ void Window::showViewer() {
                  w, h, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
     if (GetForegroundWindow() == hwnd) SetFocus(hwnd);
     lastTime = GetTickCount64();
-    presented = lastBytes = 0;
+    presented = lastBytes = renderedFrames = 0;
     rate.clear();
     codec.clear();
     rateWidth = codecWidth = 0;
@@ -587,6 +597,12 @@ const wchar_t* Window::phaseName(Phase phase) const {
 }
 
 const wchar_t* Window::explain(Failure reason, Phase phase) const {
+    if (phase == Phase::Resolving && reason == Failure::Timeout)
+        return tr(L"查找主机超时。请检查网络，或直接填写 Mac 的 IP 地址。",
+                  L"Name lookup timed out. Check the network or enter the Mac’s IP address.");
+    if (phase == Phase::Connecting && reason == Failure::Timeout)
+        return tr(L"连接超时。请唤醒 Mac，检查网络、端口和屏幕共享。",
+                  L"Connection timed out. Wake the Mac and check the network, port and Screen Sharing.");
     if (phase == Phase::Securing && reason == Failure::Protocol)
         return tr(L"无法建立加密桌面，已停止连接。", L"Could not secure the desktop. Connection stopped.");
     if (phase == Phase::Desktop && reason == Failure::Timeout)
@@ -596,7 +612,7 @@ const wchar_t* Window::explain(Failure reason, Phase phase) const {
     case Failure::None: return L"";
     case Failure::Dns: return tr(L"找不到主机，请检查地址或改用 IP。", L"Host not found. Check the name or try the IP address.");
     case Failure::Connect: return tr(L"连接失败，请检查网络、VPN、端口和 Mac 的屏幕共享。", L"Check your network, VPN, port and Mac Screen Sharing.");
-    case Failure::Auth: return tr(L"验证失败，请核对 Mac 短用户名并重新输入登录密码。", L"Check your Mac short name and re-enter the login password.");
+    case Failure::Auth: return tr(L"登录失败。用 whoami 核对短用户名，检查共享权限和登录密码。", L"Sign-in failed. Check whoami, Screen Sharing access and the Mac password.");
     case Failure::AppleRequired:
         return tr(L"此设备未提供 Mac 原生屏幕共享。", L"This device does not offer native macOS Screen Sharing.");
     case Failure::EncryptionRequired:
@@ -606,6 +622,9 @@ const wchar_t* Window::explain(Failure reason, Phase phase) const {
     case Failure::Size: return tr(L"远端分辨率超出限制，请调低分辨率。", L"Desktop too large. Reduce the remote resolution.");
     case Failure::Media: return tr(L"请检查 Mac、UDP 和 Windows 视频解码支持，或关闭高性能重连。",
                                    L"Check Mac, UDP and Windows video support, or turn off High Performance.");
+    case Failure::MediaNoUdp:
+        return tr(L"未收到音视频数据。请检查双向 UDP，或改用标准模式。",
+                  L"No media received. Check UDP in both directions or try Standard mode.");
     case Failure::Closed: return tr(L"连接已断开。", L"Connection lost.");
     case Failure::RemoteEnded: return tr(L"对方已结束本次共享。", L"The Mac user ended screen sharing.");
     case Failure::AppleSession:
@@ -618,6 +637,7 @@ const wchar_t* Window::explain(Failure reason, Phase phase) const {
 }
 
 void Window::disconnect(Failure reason) {
+    if (session && session->audioFrames) workspace.audioStandby.touch(GetTickCount64());
     if (reason != Failure::None && session) {
         if (reason == Failure::Connect || reason == Failure::Dns) rememberCheck(false);
         lastReport = report(reason);
@@ -633,10 +653,15 @@ void Window::disconnect(Failure reason) {
         unfinishedTransfer = false;
     }
     restoreZoom = 0;
+    virtualFit = VirtualFit::Preset;
+    displayScheduled = false;
+    displayReplies = 0;
+    KillTimer(hwnd, displayTimer);
     KillTimer(hwnd, 1);
     DragAcceptFiles(hwnd, FALSE);
     cancelTransfer();
     clip = {};
+    lastMacText.reset();
     shareClipboard = false;
     copyKeys = true;
     forceQuitViaMenu = false;
@@ -648,7 +673,7 @@ void Window::disconnect(Failure reason) {
         dismissViewerDialogs();
         viewing = false;
     }
-    windowsIme = sideOpen = false;
+    windowsIme = pasteSpecial = sideOpen = false;
     sideFocus = Empty;
     sideItems.clear();
     readOnlySwitch = {};
@@ -727,6 +752,13 @@ void Window::paint(HDC print) {
                       box(panel.left, panel.top + 7, span, 26), 15, ui.warning, true);
         canvas.center(tr(L"等待刷新画面。恢复后请核对刚才的操作。", L"Waiting for a new picture. Check your last action on return."),
                       box(panel.left, panel.top + 33, span, 24), 13, ui.muted);
+    } else if (viewing && highPerformance &&
+               (!session->mediaActive || session->picture().resizeStatus == ResizeStatus::Pending)) {
+        float span = std::min(350.f, visibleWidth() / scale - 16.f);
+        auto panel = box((visibleWidth() / scale - span) / 2, toolsBottom() / scale + 18, span, 40);
+        canvas.fill(panel, ui.surface, 9);
+        canvas.outline(panel, ui.border, 9);
+        canvas.center(tr(L"正在调整虚拟屏，键鼠已暂停", L"Resizing display. Input paused."), panel, 14, ui.ink, true);
     }
     if (viewing && !fileQueue.empty() && (scan || richTransfer)) drawFileMeter();
     else if (viewing && !notice.empty()) {
@@ -749,7 +781,10 @@ void Window::paint(HDC print) {
         redraw();
     } else if (FAILED(result)) throw result;
     else {
-        if (updated) ++presented;
+        if (updated) {
+            ++presented;
+            ++renderedFrames;
+        }
         announceFocus(focusInfo());
         if (resuming && !session->interrupted && interruptions == session->interruptions && !session->done()) {
             awaitingRefresh = false;
@@ -805,6 +840,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             if (session) session->background = true;
         } else if (selected) {
             if (session) session->background = false;
+            if (displayScheduled) scheduleDisplay();
             if (pendingReview) PostMessageW(hwnd, reviewEvent, 0, 0);
         }
         break;
@@ -841,6 +877,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DPICHANGED: {
         scale = HIWORD(wp) / 96.f;
+        if (cursorImage) updateCursor();
         auto r = reinterpret_cast<RECT*>(lp);
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -886,6 +923,8 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         // Both manual edits and selecting a recent address send EN_CHANGE.
         if ((LOWORD(wp) == Address || LOWORD(wp) == Username) && HIWORD(wp) == EN_CHANGE && !session) {
             if (LOWORD(wp) == Address) {
+                if (!departure.target.empty() && !History::same(departure.target, fullAddress(getText(address))))
+                    departure = {};
                 if (targetPort) {
                     shareClipboard = false;
                     copyKeys = true;
@@ -940,15 +979,18 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DROPFILES: {
         auto drop = reinterpret_cast<HDROP>(wp);
-        POINT at{};
-        if (current() && canTransferFiles() &&
-            (!sideOpen || (DragQueryPoint(drop, &at) && !inSidebar({int(at.x), int(at.y)})))) nativeTransfer(65, drop);
+        if (selected && IsWindowVisible(hwnd) && !IsIconic(hwnd) && IsWindowEnabled(hwnd) && canTransferFiles())
+            nativeTransfer(65, drop);
         DragFinish(drop);
         return 0;
     }
     case scanEvent: uploadScanned(wp); return 0;
     case sessionEvent: checkSession(); return 0;
     case WM_TIMER:
+        if (wp == displayTimer) {
+            applyDisplay();
+            return 0;
+        }
         if (wp == updateTimer) {
             if (workspace.updates.poll() || !workspace.updates.busy()) watchUpdates();
             return 0;
@@ -967,6 +1009,9 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             if (clipboardSequence(hwnd) != clipSequence) {
                 cancelTransfer();
                 clipStatus(ClipCode::Changed);
+            } else if (textCopy == TextCopy::Recheck && (!allowFinderKey || !clipboardFocus(hwnd))) {
+                cancelClipboardRequest();
+                clipNotice(tr(L"已停止取回文字，本机剪贴板未更改", L"Copy stopped. Windows clipboard unchanged."));
             } else if (finderRequest == FinderRequest::Pick && (!allowFinderKey || !clipboardFocus(hwnd))) {
                 finishFinderRequest({ClipCode::Changed});
             } else if (!readOnly && clip.enabled && (!transferDeadline || finderRequest == FinderRequest::Pick)) {
@@ -982,15 +1027,19 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (viewing && wp == 1) {
             auto now = GetTickCount64();
+            if (session->audioFrames) workspace.audioStandby.touch(now);
             if (pendingFiles && clipboardSequence(hwnd) != clipSequence) {
                 cancelTransfer();
                 clipStatus(ClipCode::Changed);
             }
             if (!fileQueue.empty() && (richTransfer || scanWorker.joinable())) updateFileMeter(now);
             if (transferDeadline && now >= transferDeadline) {
-                if (activeBatch && fileIndex < fileQueue.size()) fileQueue[fileIndex]->stop(ClipCode::Timeout);
-                cancelTransfer();
-                clipStatus(ClipCode::Timeout);
+                if (!pendingDropPaths.empty()) finishDrop({ClipCode::Timeout});
+                else {
+                    if (activeBatch && fileIndex < fileQueue.size()) fileQueue[fileIndex]->stop(ClipCode::Timeout);
+                    cancelTransfer();
+                    clipStatus(ClipCode::Timeout);
+                }
             }
             statistics();
             if (tabbed && !selected)
@@ -1005,7 +1054,8 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_IME_STARTCOMPOSITION:
         if (viewing && windowsIme) {
             if (focus != Empty || sideFocus != Empty || readOnly || inputPaused() || GetFocus() != hwnd) return 0;
-            resetInput();
+            if (imePasting) cancelComposition();
+            else resetInput();
             composing = true;
             positionIme();
         }
@@ -1022,8 +1072,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_IME_ENDCOMPOSITION:
-        composing = false;
-        highSurrogate = 0;
+        endComposition();
         break;
     case WM_SETFOCUS:
         redraw();
@@ -1097,6 +1146,29 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
 }
 
+// GetCurrentInputMessageSource distinguishes touchpads only when the whole UI
+// thread opts in. DefWindowProc still translates WM_POINTER into wheel messages.
+struct TouchpadRegistration {
+    using Register = BOOL (WINAPI*)(BOOL);
+    Register registered{};
+
+    TouchpadRegistration() {
+        auto user = GetModuleHandleW(L"user32.dll");
+        auto fn = GetProcAddress(user, "RegisterTouchpadCapableThread");
+        if (!fn) {
+            OSVERSIONINFOEXW os{};
+            os.dwOSVersionInfoSize = sizeof(os);
+            os.dwBuildNumber = 22000;
+            if (!VerifyVersionInfoW(&os, VER_BUILDNUMBER,
+                                    VerSetConditionMask(0, VER_BUILDNUMBER, VER_GREATER_EQUAL))) return;
+            // Documented Windows 11 ordinal for RegisterTouchpadCapableThread.
+            fn = GetProcAddress(user, MAKEINTRESOURCEA(2688));
+        }
+        if (auto enable = std::bit_cast<Register>(fn); enable && enable(TRUE)) registered = enable;
+    }
+    ~TouchpadRegistration() { if (registered) registered(FALSE); }
+};
+
 int Window::run(HINSTANCE app, int show) {
     WNDCLASSW wc{};
     wc.lpfnWndProc = procedure;
@@ -1106,6 +1178,9 @@ int Window::run(HINSTANCE app, int show) {
     wc.hIcon = LoadIconW(app, MAKEINTRESOURCEW(1));
     if (!RegisterClassW(&wc)) return 2;
     Workspace workspace;
+    workspace.shortcutReadError = !workspace.profiles.load();
+    TouchpadRegistration touchpad;
+    workspace.touchpadAvailable = touchpad.registered != nullptr;
     workspace.app = app;
     const auto module = update::executablePath();
     auto running = CreateFileW(module.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -1116,6 +1191,15 @@ int Window::run(HINSTANCE app, int show) {
         return 2;
     }
     auto& updates = workspace.updates;
+    if (!first->preferences.empty()) {
+        auto& settings = workspace.pointerSettings;
+        auto read = [&](const wchar_t* key, int fallback) {
+            return int(GetPrivateProfileIntW(L"Interface", key, fallback, first->preferences.c_str()));
+        };
+        settings.mouse = PointerSettings::checked(read(L"MouseScroll", 2));
+        settings.touchpad = PointerSettings::checked(read(L"TouchpadScroll", 2));
+        settings.scaleCursor = read(L"ScaleCursor", 1) != 0;
+    }
     auto mode = first->preferences.empty() ? 0 :
         GetPrivateProfileIntW(L"Interface", L"Updates", 0, first->preferences.c_str());
     if (mode == update::Center::OnStartup || mode == update::Center::Automatic) {
@@ -1125,6 +1209,7 @@ int Window::run(HINSTANCE app, int show) {
     }
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!msg.hwnd && msg.message == WM_TIMER) workspace.audioStandby.expire(GetTickCount64());
         // The outer loop owns the objects until all nested modal calls unwind.
         std::erase_if(workspace.windows, [](const auto& w) { return !w->hwnd; });
         auto root = GetAncestor(msg.hwnd, GA_ROOT);
@@ -1133,7 +1218,7 @@ int Window::run(HINSTANCE app, int show) {
         if (owner && msg.hwnd != root && !owner->viewing &&
             (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP) && owner->keyboard(msg)) continue;
         if (owner && owner->viewing && msg.hwnd == root)
-            recoverViewerKey(msg, owner->windowsIme, workspace.shortcuts[shortcut::ViewOnly]);
+            recoverViewerKey(msg, owner->windowsIme, owner->activeShortcuts()[shortcut::ViewOnly]);
         if (!owner || !owner->viewing || (owner->windowsIme && owner->focus == Empty && owner->sideFocus == Empty && !owner->readOnly && !owner->inputPaused() &&
                           msg.hwnd == root && msg.message == WM_KEYDOWN && msg.wParam == VK_PROCESSKEY))
             TranslateMessage(&msg);

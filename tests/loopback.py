@@ -87,8 +87,9 @@ def handshake(conn, mode, width, height, *, commands=(33,), select=False,
         assert info[:2] == pack(">H", 1)
         assert info[-32] == 0xa0  # Desktop and bell only, no legacy clipboard.
         assert bool(info[-29] & 1) == (31 in commands and clipboard)
+        assert bool(info[-29] & 2) == (sys.platform == "win32" and {16, 18, 31, 32, 34} <= set(commands) and clipboard)
         assert not (info[-28] & 0x80)  # No automatic drag capability.
-        assert bool(info[-28] & 0x20) == ({18, 31, 34} <= set(commands) and clipboard)
+        assert bool(info[-28] & 0x20) == (sys.platform == "win32" and {18, 31, 34} <= set(commands) and clipboard)
     if 10 in commands:
         assert read(conn, 4) == bytes.fromhex("0a000001")
     if mode == "bad_encryption":

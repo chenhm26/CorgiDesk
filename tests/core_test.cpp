@@ -1,7 +1,9 @@
 #include "viewport.hpp"
+#include "pointer_settings.hpp"
 #include "endpoint.hpp"
 #include "motion.hpp"
 #include "codec_status.hpp"
+#include "virtual_display.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -10,6 +12,20 @@
 using namespace fit;
 
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
+
+void virtualDisplayMatchesPhysicalWindow() {
+    CHECK(matchDisplay({1600, 900}, 96, false) == DisplayMode({1600, 900}, {1600, 900}));
+    CHECK(matchDisplay({1600, 900}, 120, false) == DisplayMode({1600, 900}, {1600, 900}));
+    CHECK(matchDisplay({1800, 1200}, 144, false) == DisplayMode({2400, 1600}, {1200, 800}));
+    CHECK(matchDisplay({2560, 1440}, 192, false) == DisplayMode({2560, 1440}, {1280, 720}));
+    CHECK(matchDisplay({1201, 801}, 96, true) == DisplayMode({2400, 1600}, {1200, 800}));
+    CHECK(matchDisplay({2400, 1600}, 96, true) == DisplayMode({3240, 2160}, {1620, 1080}));
+    CHECK(matchDisplay({5120, 1440}, 96, false) == DisplayMode({3840, 1080}, {3840, 1080}));
+    CHECK(!matchDisplay({120, 40}, 96, false));
+    CHECK(!matchDisplay({}, 144, true));
+    CHECK(!matchDisplay({1200, 800}, 0, true));
+    CHECK(!matchDisplay({8192, 200}, 96, true));
+}
 
 void fitsEveryPixel() {
     Viewport v;
@@ -164,9 +180,45 @@ void audioStatusMatchesEachReport() {
     CHECK(live.label() == L"Apple DCT   CPU");
 }
 
+void scrollPreservesSmallMovements() {
+    ScrollAccumulator wheel;
+    PointerSettings settings;
+    CHECK(wheel.take(120, false, false, true, settings) == 40);
+    CHECK(wheel.take(-120, true, true, false, settings) == -1);
+    settings.mouse = -3;
+    settings.touchpad = 1;
+    CHECK(wheel.take(120, false, false, true, settings) == -60);
+    for (int i = 0; i < 5; ++i) CHECK(wheel.take(1, false, true, true, settings) == 0);
+    CHECK(wheel.take(1, true, true, true, settings) == 0);
+    CHECK(wheel.take(1, false, false, true, settings) == 0);
+    CHECK(wheel.take(1, false, true, true, settings) == 1);
+    CHECK(wheel.take(1, false, false, true, settings) == -1);
+    wheel = {};
+    CHECK(wheel.take(120, false, true, false, settings) == 0);
+    CHECK(wheel.take(120, false, true, false, settings) == 1);
+    CHECK(wheel.take(120, true, false, false, settings) == -1);
+    CHECK(wheel.take(120, true, false, false, settings) == -2);
+    CHECK(PointerSettings::checked(-6) == -6);
+    CHECK(PointerSettings::checked(0) == 2);
+    CHECK(PointerSettings::checked(-2147483647 - 1) == 2);
+}
+
+void cursorFollowsDpi() {
+    auto normal = cursorMetrics({16, 24}, {1, 4}, 1.f);
+    CHECK(normal.size == Point(16, 24));
+    CHECK(normal.hotspot == Point(1, 4));
+    auto scaled = cursorMetrics({16, 24}, {3, 4}, 1.5f);
+    CHECK(scaled.size == Point(24, 36));
+    CHECK(scaled.hotspot == Point(5, 6));
+    auto large = cursorMetrics({240, 120}, {239, 119}, 3.f);
+    CHECK(large.size == Point(256, 128));
+    CHECK(large.hotspot == Point(255, 127));
+}
+
 int main() {
     try {
         fitsEveryPixel();
+        virtualDisplayMatchesPhysicalWindow();
         reachesAllCorners();
         zoomPreservesAnchor();
         positionsInputInsideVisibleDesktop();
@@ -175,6 +227,8 @@ int main() {
         switchMotion();
         iconFeedback();
         audioStatusMatchesEachReport();
+        scrollPreservesSmallMovements();
+        cursorFollowsDpi();
         std::cout << "Viewport and endpoint tests passed\n";
     } catch (const std::exception& ex) {
         std::cerr << "Failed: " << ex.what() << '\n';

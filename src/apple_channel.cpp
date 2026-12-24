@@ -1,4 +1,5 @@
 #include "apple_channel.hpp"
+#include "platform.hpp"
 #include "session.hpp"
 
 #include <nettle/bignum.h>
@@ -6,8 +7,13 @@
 #include <nettle/md5.h>
 #include <nettle/memops.h>
 #include <nettle/sha1.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <sys/random.h>
+#include <cerrno>
+#endif
 #include <algorithm>
 
 namespace fit::apple {
@@ -15,7 +21,7 @@ namespace {
 
 template<size_t N>
 struct Secret : std::array<uint8_t, N> {
-    ~Secret() { SecureZeroMemory(this->data(), N); }
+    ~Secret() { eraseBytes(this->data(), N); }
 };
 
 struct Integer {
@@ -27,16 +33,26 @@ struct Integer {
         auto count = mpz_size(n);
         if (count) {
             auto limbs = mpz_limbs_modify(n, count);
-            SecureZeroMemory(limbs, count * sizeof(mp_limb_t));
+            eraseBytes(limbs, count * sizeof(mp_limb_t));
             mpz_limbs_finish(n, 0);
         }
         mpz_clear(n);
     }
 };
 
-void randomBytes(uint8_t* data, ULONG length) {
+void randomBytes(uint8_t* data, uint32_t length) {
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, data, length, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
         throw std::runtime_error("Mac login random source unavailable");
+#else
+    while (length) {
+        auto n = getrandom(data, length, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) throw std::runtime_error("Mac login random source unavailable");
+        data += n;
+        length -= n;
+    }
+#endif
 }
 
 // Apple's wire format specifies a chained CBC stream per direction with
@@ -47,7 +63,7 @@ struct Cipher {
     uint32_t sequence{};
 
     explicit Cipher(const uint8_t* material) { std::copy_n(material + 16, 16, iv); }
-    ~Cipher() { SecureZeroMemory(this, sizeof(*this)); }
+    ~Cipher() { eraseBytes(this, sizeof(*this)); }
 
     void digest(uint8_t* hash, const uint8_t* data, size_t size) {
         uint8_t number[]{uint8_t(sequence >> 24), uint8_t(sequence >> 16),
@@ -76,7 +92,7 @@ Channel::Channel() = default;
 
 bool Channel::decryptRecord() {
     if (!traffic || !wireIn.hasData(2)) return false;
-    if (!started) started = GetTickCount64();
+    if (!started) started = ticks();
     size_t n = wireIn.peekU16();
     if (n < 32 || n % 16) throw Failure::Protocol;
     if (!wireIn.hasData(n + 2)) return false;
@@ -117,8 +133,8 @@ void Channel::encryptPending() {
 }
 
 Channel::~Channel() {
-    SecureZeroMemory(wrap.data(), wrap.size());
-    SecureZeroMemory(&events, sizeof(events));
+    eraseBytes(wrap.data(), wrap.size());
+    eraseBytes(&events, sizeof(events));
 }
 
 bool Channel::login(std::string_view name, std::string_view password) {
@@ -154,7 +170,7 @@ bool Channel::login(std::string_view name, std::string_view password) {
     md5_init(&digest);
     md5_update(&digest, width, bytes.data());
     md5_digest(&digest, wrap.size(), wrap.data());
-    SecureZeroMemory(&digest, sizeof(digest));
+    eraseBytes(&digest, sizeof(digest));
     Secret<128> account;
     randomBytes(account.data(), account.size());
     std::copy(name.begin(), name.end(), account.begin());
@@ -164,7 +180,7 @@ bool Channel::login(std::string_view name, std::string_view password) {
     aes128_ctx aes;
     aes128_set_encrypt_key(&aes, wrap.data());
     aes128_encrypt(&aes, account.size(), account.data(), account.data());
-    SecureZeroMemory(&aes, sizeof(aes));
+    eraseBytes(&aes, sizeof(aes));
     nettle_mpz_get_str_256(width, bytes.data(), publicValue.n);
     wireOut.writeBytes(account.data(), account.size());
     wireOut.writeBytes(bytes.data(), width);
@@ -189,8 +205,8 @@ bool Channel::open() {
     aes128_set_decrypt_key(&aes, wrap.data());
     aes128_decrypt(&aes, 32, material.data(), wireIn.peek(32));
     wireIn.skip(32);
-    SecureZeroMemory(&aes, sizeof(aes));
-    SecureZeroMemory(wrap.data(), wrap.size());
+    eraseBytes(&aes, sizeof(aes));
+    eraseBytes(wrap.data(), wrap.size());
     traffic = std::make_unique<Traffic>(material.data());
     aes128_set_encrypt_key(&events, material.data());
     return true;

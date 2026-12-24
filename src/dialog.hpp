@@ -13,7 +13,7 @@ struct Palette;
 // actions. The frame owns sizing, theme, keyboard defaults and dismissal.
 struct Dialog {
     enum Kind { About, Privacy, Clipboard, Send, Receive, SaveFiles, Legacy, Clear, Guide, Target, Diagnostics, DeviceEditor,
-                Sessions, Tasks, Manager, Conflict, Shortcuts, Compose, Updates, Wake } kind;
+                Sessions, Tasks, Manager, Conflict, Shortcuts, Compose, Updates, Wake, Departure, Troubleshoot } kind;
     bool chinese;
     std::wstring title;
     std::wstring footer{};

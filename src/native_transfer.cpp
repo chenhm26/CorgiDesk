@@ -18,14 +18,6 @@ struct Clipboard {
     bool open;
 };
 
-std::string pngClipboard(HWND hwnd) {
-    Clipboard lock(hwnd);
-    if (!lock.open) throw ClipCode::Busy;
-    auto source = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
-    if (!source) throw ClipCode::Empty;
-    return encodeBitmap(source);
-}
-
 void copyImage(HWND hwnd, DWORD sequence, std::string& data) {
     auto mem = decodeBitmap(data);
     Clipboard lock(hwnd);
@@ -153,6 +145,7 @@ ReviewChoice confirmFiles(HWND hwnd, TransferReview& review, bool pacedUpload = 
     auto updatePath = [&](HWND dialog) {
         wchar_t path[4097]{};
         GetDlgItemTextW(dialog, 403, path, std::size(path));
+        EnableWindow(GetDlgItem(dialog, IDOK), path[0] != 0);
         box.selectedButton = 0;
         for (int i = 0; i < int(std::size(folders)); ++i) {
             if (std::wstring_view(path) == folders[i].path) box.selectedButton = 407 + i;
@@ -282,7 +275,47 @@ bool Window::canTransferFiles() const {
            session->encrypted && session->appleFiles;
 }
 
-void Window::sendFiles(std::vector<std::wstring> paths, bool fromClipboard, std::string finderSelection) {
+void Window::dropFiles(HDROP drop) {
+    POINT at{};
+    if (!DragQueryPoint(drop, &at) || at.x < 0 || at.y < toolsBottom() ||
+        at.x >= visibleWidth() || at.y >= height) return;
+    auto position = view.remote(int(at.x), int(at.y) - top());
+    if (!position) return;
+    auto paths = droppedPaths(drop);
+    // The source window may still be active. Only accept a deliberate drop
+    // on the visible tab, and never forward input if activation was refused.
+    if (!current()) {
+        if (GetActiveWindow()) SetActiveWindow(hwnd);
+        else SetForegroundWindow(hwnd);
+        if (!current() || !canTransferFiles()) return;
+    }
+    if (!session->appleDrop) return sendFiles(std::move(paths));
+    if (session->picture().resizeStatus == ResizeStatus::Pending || (highPerformance && !session->mediaActive))
+        return clipNotice(tr(L"请等画面调整完成后再拖放", L"Wait for the display to update before dropping files."),
+                          NoticeKind::Display);
+    resetInput();
+    pendingDropPaths = std::move(paths);
+    transferDeadline = GetTickCount64() + 2500;
+    session->dropAt(*position, canvas.desktopSize());
+    clipNotice(tr(L"正在确认 Mac 拖放位置…", L"Checking the drop location on Mac…"), NoticeKind::Drop);
+}
+
+void Window::finishDrop(ClipResult result) {
+    auto paths = std::move(pendingDropPaths);
+    pendingDropPaths.clear();
+    if (result.code == ClipCode::Timeout) cancelClipboardRequest();
+    transferDeadline = 0;
+    if (noticeKind == NoticeKind::Drop) notice.clear();
+    if (!current() || !canTransferFiles()) return;
+    try {
+        sendFiles(std::move(paths), UploadSource::Drop,
+                  result.code == ClipCode::DropTarget ? std::move(result.text) : std::string{});
+    } catch (ClipCode error) {
+        nativeResult({error});
+    }
+}
+
+void Window::sendFiles(std::vector<std::wstring> paths, UploadSource source, std::string destination) {
     if (paths.empty() || !canTransferFiles() || transferDeadline) return;
     if (paths.size() > fileCountLimit) throw ClipCode::TooMany;
     resetInput();
@@ -298,8 +331,8 @@ void Window::sendFiles(std::vector<std::wstring> paths, bool fromClipboard, std:
         else if (*resolved != name) item->alternateName = *resolved;
         items.push_back(std::move(item));
     }
-    clipboardUpload = fromClipboard;
-    uploadDirectory = std::move(finderSelection);
+    uploadSource = source;
+    uploadDirectory = std::move(destination);
     fileQueue = std::move(items);
     scanFiles();
 }
@@ -360,7 +393,7 @@ void Window::uploadScanned(WPARAM generation) {
             nativeResult({code});
             return clipNotice((item->savedName() + L" · " + notice).c_str());
         }
-        if (clipboardUpload && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
+        if (uploadSource == UploadSource::Clipboard && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
         // The file channel needs a path. Neither the default nor a selected item
         // identifies Finder's frontmost folder, so both require explicit review.
         auto& review = scan->review;
@@ -371,6 +404,11 @@ void Window::uploadScanned(WPARAM generation) {
             review.directory = uploadDirectory;
             review.hint = tr(L"将从头重传所选项目，请确认设备和目标目录。",
                              L"Restart selected items. Check the Mac and destination.");
+        } else if (uploadSource == UploadSource::Drop) {
+            review.directory = std::move(uploadDirectory);
+            review.hint = review.directory->empty()
+                ? tr(L"Mac 未确认拖放位置，请选择目标文件夹。", L"Mac did not confirm the drop. Choose a folder.")
+                : tr(L"请核对 Mac 返回的拖放位置。", L"Check the drop location returned by the Mac.");
         } else if (uploadDirectory.empty()) {
             review.directory = "~/Downloads";
             review.hint = tr(L"无法识别访达当前目录，请核对上方路径。",
@@ -430,7 +468,7 @@ void Window::reviewUpload() {
         auto choice = confirmFiles(hwnd, batch->review, pacedUpload);
         if (batch != scan) return;
         if (choice == ReviewChoice::Cancel || !canTransferFiles() || !current()) return clearFileQueue();
-        if (clipboardUpload && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
+        if (uploadSource == UploadSource::Clipboard && clipboardSequence(hwnd) != clipSequence) throw ClipCode::Changed;
         if (choice == ReviewChoice::Finder) {
             choosingFolder = true;
             fileTitle = tr(L"在访达中单击选中一个文件夹", L"Select one folder in Finder");
@@ -453,7 +491,7 @@ void Window::reviewUpload() {
 void Window::chooseFolder(bool useSelection) {
     if (!choosingFolder) return;
     if (!canTransferFiles()) return cancelTransfer();
-    if (clipboardUpload && clipboardSequence(hwnd) != clipSequence) {
+    if (uploadSource == UploadSource::Clipboard && clipboardSequence(hwnd) != clipSequence) {
         cancelTransfer();
         return clipStatus(ClipCode::Changed);
     }
@@ -467,7 +505,7 @@ void Window::chooseFolder(bool useSelection) {
         return redraw();
     }
     resetInput();
-    if (!clipboardUpload) clipSequence = clipboardSequence(hwnd);
+    if (uploadSource != UploadSource::Clipboard) clipSequence = clipboardSequence(hwnd);
     allowFinderKey = true;
     requestFinderPath(FinderRequest::Pick);
 }
@@ -528,7 +566,7 @@ void Window::finishFinderRequest(ClipResult result) {
         if (request == FinderRequest::Destination) {
             if (result.paths.size() != 1 || !result.paths.front().starts_with('/'))
                 return clipNotice(tr(L"请在访达只选一个目标文件夹", L"Select one destination folder in Finder."));
-            return sendFiles(readWindowsFiles(hwnd), true, std::move(result.paths.front()));
+            return sendFiles(readWindowsFiles(hwnd), UploadSource::Clipboard, std::move(result.paths.front()));
         }
         if (request == FinderRequest::Copy) {
             TransferReview review{chinese, tr(L"从访达复制", L"Copy from Finder"),
@@ -657,7 +695,7 @@ void Window::showFileManager(std::vector<std::string> paths) {
     auto choice = panel.show(hwnd);
     if (!canTransferFiles() || !current() || interruptions != before || transferDeadline || pendingCopy) return;
     try {
-        if (choice == IDOK) return sendFiles(std::move(local.windows), false);
+        if (choice == IDOK) return sendFiles(std::move(local.windows));
         if (choice == 958) {
             clipSequence = clipboardSequence(hwnd);
             allowFinderKey = true;
@@ -797,7 +835,7 @@ void Window::clearFileQueue(ClipCode reason) {
     choosingFolder = false;
     uploadDirectory.clear();
     savedNames.clear();
-    clipboardUpload = false;
+    uploadSource = UploadSource::Picker;
     stopDownloadOnInput = std::stop_source{std::nostopstate};
     pendingFiles.reset();
     fileQueue.clear();
@@ -952,11 +990,12 @@ void Window::nativeTransfer(int choice, HDROP drop) {
     pasteOnSuccess = false;
     clipSequence = clipboardSequence(hwnd);
     try {
-        if (choice == 65) return sendFiles(drop ? droppedPaths(drop) : readWindowsFiles(hwnd), !drop);
+        if (drop) return dropFiles(drop);
+        if (choice == 65) return sendFiles(readWindowsFiles(hwnd), UploadSource::Clipboard);
         if (choice == 63)
-            return sendFiles(choosePaths(hwnd, false, tr(L"选择要发送的文件", L"Choose files to send")), false);
+            return sendFiles(choosePaths(hwnd, false, tr(L"选择要发送的文件", L"Choose files to send")));
         if (choice == 67)
-            return sendFiles(choosePaths(hwnd, true, tr(L"选择要发送的文件夹", L"Choose folders to send"), true), false);
+            return sendFiles(choosePaths(hwnd, true, tr(L"选择要发送的文件夹", L"Choose folders to send"), true));
         if (choice == 66 || choice == 68) {
             if (choice == 68 && !hasWindowsFiles(hwnd))
                 return clipNotice(tr(L"请先在 Windows 复制文件或文件夹", L"First copy files or folders in Windows."));
@@ -964,7 +1003,7 @@ void Window::nativeTransfer(int choice, HDROP drop) {
             return requestFinderPath(choice == 66 ? FinderRequest::Copy : FinderRequest::Destination);
         }
         if (choice == 60) session->image();
-        if (choice == 61) session->image(pngClipboard(hwnd));
+        if (choice == 61) return sendClipboardImage(clipSequence, false);
         if (choice == 62) session->macFilePath();
         transferDeadline = GetTickCount64() + 180000;
         richTransfer = true;

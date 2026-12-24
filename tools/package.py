@@ -48,6 +48,7 @@ def check_licenses(executable, ucrt):
     """Reject stale standalone builds missing the matching license texts."""
     image = executable.read_bytes()
     for path in (ROOT / "LICENSE", ROOT / "licenses/remotex-MIT.txt", ROOT / "licenses/winpthreads.txt",
+                 ROOT / "licenses/OrchardScreen-MIT.txt",
                  ucrt / "share/licenses/webview2-loader/LICENSE", ucrt / "share/licenses/zlib/LICENSE"):
         terms = path.read_bytes()
         if not terms.strip() or terms not in image:
@@ -86,24 +87,29 @@ def dependencies(build):
 READMES = ("README.md", "README.zh-CN.md") if BINARY_RELEASE else ("README.md", "README.en.md")
 GUIDES = ("USER_GUIDE.md", "USER_GUIDE.en.md") if BINARY_RELEASE else ()
 COMMON = ["VERSION", "LICENSE", "SECURITY.md", "SIGNING.md", "CHANGELOG.md", "BRANDING.md",
-          "THIRD_PARTY.md", *READMES, *GUIDES,
+          "THIRD_PARTY.md", "COMPATIBILITY.md", "docs/first-session.gif", *READMES, *GUIDES,
+          "docs/Linux.md", "docs/linux-connect.png", "docs/linux-dark.png",
           "PRIVACY.md", "PRIVACY.en.md",
           "MAC_SETUP.md", "MAC_SETUP.en.md",
           "docs/setup-zh-1.png", "docs/setup-zh-2.png", "docs/setup-zh-3.png", "docs/setup-zh-4.png",
           "docs/setup-en-1.png", "docs/setup-en-2.png", "docs/setup-en-3.png", "docs/setup-en-4.png",
           "docs/about.png", "docs/about.en.png",
           "docs/devices.png", "docs/devices.en.png",
+          "docs/smartscreen.png", "docs/smartscreen.en.png",
           "assets/icon.svg", "docs/connect.png", "docs/connect.en.png",
           "docs/clipboard.png", "docs/history.png", "docs/toolbar.png", "docs/toolbar.en.png",
           "docs/connect.dark.png", "docs/connect.dark.en.png", "docs/toolbar.dark.png", "docs/toolbar.dark.en.png",
           "docs/privacy.png", "docs/privacy.dark.png", "docs/privacy.en.png", "docs/icons.gif",
-          "licenses/winpthreads.txt", "licenses/remotex-MIT.txt"]
+          "licenses/winpthreads.txt", "licenses/remotex-MIT.txt", "licenses/OrchardScreen-MIT.txt"]
 
 SOURCE_ONLY = [".gitattributes", ".gitignore", "CMakeLists.txt", "CONTRIBUTING.md",
-               "cmake/Dependencies.cmake",
+               "assets/corgidesk.desktop", ".github/workflows/linux.yml", "licenses/appimage-runtime.txt",
+               "tools/package_linux.py",
+               "cmake/Dependencies.cmake", "cmake/Linux.cmake", "cmake/ProtocolTests.cmake",
                ".github/workflows/windows.yml", ".github/workflows/dependencies.yml",
                ".github/dependabot.yml", ".github/pull_request_template.md",
                ".github/ISSUE_TEMPLATE/bug_report.md", ".github/ISSUE_TEMPLATE/feature_request.md",
+               ".github/ISSUE_TEMPLATE/first_connection.md",
                "tools/package.py", "tools/publish_release.py", "tools/verify_release.py",
                "tools/sign.ps1", "tools/check_dependencies.py"]
 SENSITIVE = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|gh[pousr]_[\w]{30,}|github_pat_[\w]{40,}"
@@ -119,7 +125,7 @@ def source_files():
     # The offline build has no Git metadata. Use the same narrow file list in both cases.
     files = COMMON + SOURCE_ONLY
     for pattern in ("assets/*.ico", "assets/*.rc.in", "assets/*.manifest.in", "assets/*.wav",
-                    "src/*.hpp", "src/*.cpp", "tests/*.py", "tests/*.cpp"):
+                    "src/*.hpp", "src/*.cpp", "src/linux/*.hpp", "src/linux/*.cpp", "tests/*.py", "tests/*.cpp"):
         files.extend(p.relative_to(ROOT).as_posix() for p in sorted(ROOT.glob(pattern)))
     if (ROOT / ".git").exists():
         tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8").split("\0")

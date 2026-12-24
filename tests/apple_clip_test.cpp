@@ -1,4 +1,5 @@
 #include "apple_clip.hpp"
+#include "apple_session.hpp"
 
 #include <zlib.h>
 #include <iostream>
@@ -45,6 +46,8 @@ static void unicode() {
     CHECK(decode(mixed).text == "Ä\n中文🙂");
     CHECK(decode(number(1) + flavor("public.utf16-plain-text", "\xfe\xff\x4e\x2d")).text == "中");
     CHECK(decode(number(1) + flavor("public.utf16-plain-text", "\xff\xfe\x2d\x4e")).text == "中");
+    CHECK(decode(number(1) + flavor("public.utf16-plain-text", "\xd8\x3d\xde\x42")).text == "🙂");
+    CHECK(decode(number(1) + flavor("public.utf16-plain-text", "\xd8\x3d")).code == ClipCode::Invalid);
     CHECK(decode(number(1) + flavor("public.png", "pixels")).code == ClipCode::Empty);
     CHECK(decode(number(0)).code == ClipCode::Empty);
 }
@@ -164,6 +167,55 @@ static void finderPathList() {
     CHECK(paths(large + " /test/extra").code == ClipCode::TooMany);
 }
 
+static void dropTarget() {
+    apple::Session mac;
+    apple::Buffer in, out;
+    std::optional<ClipResult> reply;
+    auto feed = [&](std::string_view data) {
+        in.writeBytes(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+        return mac.readMessage(in, reply);
+    };
+    auto target = [](unsigned id, const std::string& path) {
+        return number(0x1e000000) + number(id) + field(path);
+    };
+    using Read = apple::Session::Read;
+    mac.drop(out, 17);
+    CHECK(out.peekU32() == 0x20000000 && out.peekU32(4) == 17 && out.peekU32(12) == out.size() - 16);
+    std::string raw(out.peekU32(8), '\0');
+    uLongf n = raw.size();
+    CHECK(uncompress(reinterpret_cast<Bytef*>(raw.data()), &n, out.peek(out.size() - 16, 16), out.size() - 16) == Z_OK);
+    CHECK(raw == number(1) + field("public.file-url") + number(0) + number(1) +
+                 field("com.apple.ostype") + field("furl") + field("file:///CorgiDesk/0/Item"));
+    CHECK(feed(target(16, "/Users/test/stale")) == Read::Consumed && !reply);
+    CHECK(feed("") == Read::Consumed && !in.size());
+    CHECK(feed(number(0x20000000) + number(17) + number(9) + field("ignored")) == Read::Consumed);
+    CHECK(feed("") == Read::Consumed && !reply);
+    auto valid = target(17, "/Users/test/项目 A/");
+    for (size_t i = 0; i + 1 < valid.size(); ++i)
+        CHECK(feed(valid.substr(i, 1)) == Read::Incomplete && !reply);
+    CHECK(feed(valid.substr(valid.size() - 1)) == Read::Consumed);
+    CHECK(reply && reply->code == ClipCode::DropTarget && reply->text == "/Users/test/项目 A");
+    reply.reset();
+    CHECK(feed(valid) == Read::Consumed && !reply);
+    CHECK(feed("") == Read::Consumed && !in.size());
+    mac.drop(out, 17);
+    mac.cancel();
+    CHECK(feed(valid) == Read::Consumed && !reply);
+    CHECK(feed("") == Read::Consumed && !in.size());
+    for (auto bad : std::vector<std::string>{"", "/", "~/Downloads", "file:///tmp", "/a/../b", "/a//b",
+             "/a/.", "/a\nb", "/a\tb", "/a\\b", "/a\xe2\x80\xae", "/\xc0\x80", std::string("/a\0b", 4)}) {
+        mac.drop(out, 18);
+        CHECK(feed(target(18, bad)) == Read::Consumed);
+        CHECK(reply && reply->code == ClipCode::InvalidFile && reply->text.empty());
+        reply.reset();
+    }
+    mac.drop(out, 19);
+    CHECK(feed(target(19, "/" + std::string(1023, 'x'))) == Read::Consumed);
+    CHECK(reply && reply->code == ClipCode::InvalidFile);
+    reply.reset();
+    CHECK(feed("") == Read::Consumed && !in.size());
+}
+
 static void bounds() {
     auto one = number(1) + flavor("public.utf8-plain-text", "ok");
     CHECK(decode(one, 1).code == ClipCode::Invalid);
@@ -184,6 +236,7 @@ int main() {
         copyShortcut();
         finderBatch();
         finderPathList();
+        dropTarget();
         bounds();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

@@ -1,4 +1,5 @@
 #include "windows_clip.hpp"
+#include "native_image.hpp"
 #include <shlobj.h>
 #include <cstring>
 
@@ -33,6 +34,31 @@ bool hasWindowsFiles(HWND owner) {
     return GetPropW(owner, L"CorgiDeskTestFiles") != nullptr;
 }
 
+bool hasWindowsScreenshot(HWND owner) {
+    return GetPropW(owner, L"CorgiDeskTestImage") && !GetPropW(owner, L"CorgiDeskTestMixed");
+}
+
+std::string readWindowsImage(HWND owner, DWORD expectedSequence) {
+    if (expectedSequence != clipboardSequence(owner)) throw ClipCode::Changed;
+    if (!GetPropW(owner, L"CorgiDeskTestImage")) throw ClipCode::Empty;
+    SetPropW(owner, L"CorgiDeskTestImageRead", reinterpret_cast<HANDLE>(1));
+    if (RemovePropW(owner, L"CorgiDeskTestSwitchDuringRead")) {
+        // A delayed clipboard provider can dispatch messages before it returns.
+        SendMessageW(owner, WM_KILLFOCUS, 0, 0);
+        SendMessageW(owner, WM_SETFOCUS, 0, 0);
+    }
+    DWORD pixels[]{0x123456, 0xff0000, 0x00ff00, 0x0000ff};
+    auto image = CreateBitmap(2, 2, 1, 32, pixels);
+    try {
+        auto png = encodeBitmap(image);
+        DeleteObject(image);
+        return png;
+    } catch (...) {
+        DeleteObject(image);
+        throw;
+    }
+}
+
 std::vector<std::wstring> readWindowsFiles(HWND owner) {
     if (!hasWindowsFiles(owner)) throw ClipCode::Empty;
     wchar_t local[1024]{};
@@ -56,9 +82,26 @@ std::vector<std::wstring> readWindowsFiles(HWND owner) {
     if (!drop) throw ClipCode::Failed;
     drop->pFiles = sizeof(DROPFILES);
     drop->fWide = TRUE;
+    RECT area{};
+    GetClientRect(owner, &area);
+    drop->pt = {area.right / 2, area.bottom / 2};
+    if (auto x = RemovePropW(owner, L"CorgiDeskTestDropX")) drop->pt.x = LONG(INT_PTR(x));
+    if (auto y = RemovePropW(owner, L"CorgiDeskTestDropY")) drop->pt.y = LONG(INT_PTR(y));
     std::memcpy(drop + 1, names.c_str(), bytes);
     GlobalUnlock(memory);
-    if (!PostMessageW(owner, WM_DROPFILES, reinterpret_cast<WPARAM>(memory), 0)) {
+    // Keep a separate source active until the viewer has received WM_DROPFILES.
+    HWND source = nullptr;
+    if (RemovePropW(owner, L"CorgiDeskTestDropInactive")) {
+        source = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, -100, -100,
+                                 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ShowWindow(source, SW_SHOWNOACTIVATE);
+        SetActiveWindow(source);
+        if (source && GetActiveWindow() == source)
+            SetPropW(owner, L"CorgiDeskTestSourceActive", reinterpret_cast<HANDLE>(1));
+    }
+    bool posted = PostMessageW(owner, WM_DROPFILES, reinterpret_cast<WPARAM>(memory), 0);
+    if (source) PostMessageW(source, WM_CLOSE, 0, 0);
+    if (!posted) {
         GlobalFree(memory);
         throw ClipCode::Failed;
     }

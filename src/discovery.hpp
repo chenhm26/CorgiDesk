@@ -7,6 +7,8 @@
 namespace fit {
 
 std::optional<Device> nearbyDevice(std::wstring service, std::wstring host, uint16_t port);
+enum class ScreenCheck { Pending, Ready, UnknownHost, Unreachable, TimedOut, Incompatible, Closed, Error };
+ScreenCheck checkScreenSharing(const Endpoint& target, std::stop_token stop);
 using WakePacket = std::array<uint8_t, 102>;
 std::optional<WakePacket> wakePacket(std::wstring_view hardware);
 bool sendWakePacket(const WakePacket& packet);

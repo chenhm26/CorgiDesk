@@ -8,6 +8,7 @@ from threading import Event, Lock
 import time
 
 from apple_peer import COMMANDS, FRAME, archive, message, reply, request
+from history_ui import accept_login
 from loopback import listener, secure_desktop
 from tabs_ui import visible
 from ui_smoke import (WM_KEYDOWN, WM_KEYUP, desktop, fill, find_viewer, key, side_row, check_disabled, open_settings, owned_dialog,
@@ -17,7 +18,7 @@ from ui_viewer import launch_viewer
 
 @contextmanager
 def active_desktop(server):
-    with closing(server.accept()[0]) as sock, ThreadPoolExecutor(max_workers=1) as worker:
+    with closing(accept_login(server)) as sock, ThreadPoolExecutor(max_workers=1) as worker:
         sock.settimeout(5)
         peer = secure_desktop(sock, "mac", 3840, 2160, commands=COMMANDS, clipboard=True)
         peer.sendall(desktop())
@@ -283,8 +284,14 @@ def exercise(proc, server):
         dialog = shortcuts()
         click(dialog, 1030)
         click(dialog, 1)
-        sample = "十二月报表 2026\r\n已确认。"
-        for result in ("cancel", "mismatch", "inactive", "success"):
+        sample = "十二月报表 2026\r\n已确认。骑行🙂计划，甲𠮷乙"
+        plain = sample.replace("\r\n", "\n")
+        mismatches = {
+            "mismatch": "other text",
+            "missing_emoji": plain.replace("🙂", ""),
+            "missing_han": plain.replace("𠮷", ""),
+        }
+        for result in ("cancel", *mismatches, "inactive", "success"):
             side_row(window, "text")
             dialog = owned_dialog(window, 402)
             text = user.GetDlgItem(dialog, 402)
@@ -303,13 +310,12 @@ def exercise(proc, server):
                 click(dialog, 2)
                 continue
             click(dialog, 1)
-            plain = sample.replace("\r\n", "\n")
             assert message(peer) == ("send", archive(plain))
             token = request(peer)
             if result == "inactive":
                 assert user.SetPropW(window, "CorgiDeskTestInactive", 1)
             assert user.RemovePropW(window, "CorgiDeskTestFocusChecked")
-            send_update(reply(token, "other text" if result == "mismatch" else plain))
+            send_update(reply(token, mismatches.get(result, plain)))
             wait_for(lambda: user.GetPropW(window, "CorgiDeskTestFocusChecked"))
             if result == "inactive":
                 assert user.RemovePropW(window, "CorgiDeskTestInactive")

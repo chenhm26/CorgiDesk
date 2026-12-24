@@ -8,6 +8,7 @@ import time
 
 from apple_desktop import encodings, pushing
 from apple_peer import FRAME, message
+from devices_ui import button, click
 from loopback import handshake, listener, read, secure_desktop
 from ui_smoke import (WM_LBUTTONDOWN, WM_LBUTTONUP, check_dialog, fill, find_viewer,
                       home_click, key, menu_items, owned_dialog, quiet_environment, send,
@@ -15,7 +16,66 @@ from ui_smoke import (WM_LBUTTONDOWN, WM_LBUTTONUP, check_dialog, fill, find_vie
 from ui_viewer import launch_viewer
 
 
-def exercise(proc, server):
+def check_before_login(window, field, server, target):
+    # The only peer in this test is the local listener. No account is needed.
+    fill(field(101), target)
+    click(window, 166, 151)
+    panel = owned_dialog(window, 402)
+
+    def text(item):
+        return value_of(user.GetDlgItem(panel, item))
+
+    def finished(zh, en):
+        wait_for(lambda: user.IsWindowEnabled(user.GetDlgItem(panel, 1)))
+        assert zh in text(401) or en in text(401), text(401)
+        assert target in text(402)
+        assert "身份" in text(405) or "identity" in text(405)
+
+    with closing(server.accept()[0]) as sock:
+        sock.settimeout(5)
+        sock.sendall(b"RFB 003.")
+        time.sleep(0.15)
+        assert not user.IsWindowEnabled(user.GetDlgItem(panel, 1))
+        sock.sendall(b"889\n")
+        assert not sock.recv(1), "A connection check sent data to the server"
+        finished("收到 Mac 屏幕共享响应", "Mac Screen Sharing responded")
+        snapshot(panel, "preflight-ok")
+    button(panel, 1)
+    with closing(server.accept()[0]) as sock:
+        sock.sendall(b"RFB 003.008\n")
+        finished("服务不兼容", "Incompatible service")
+        assert not sock.recv(1)
+    button(panel, 1)
+    with closing(server.accept()[0]) as sock:
+        sock.sendall(b"RFB ")
+    finished("对方提前断开", "Connection closed early")
+    button(panel, 1)
+    with closing(server.accept()[0]) as sock:
+        finished("响应超时", "Response timed out")
+        assert not sock.recv(1)
+    button(panel, 2)
+    fill(field(102), "private-user")
+    fill(field(103), "private-password")
+    click(window, 166, 151)
+    panel = owned_dialog(window, 402)
+    with closing(server.accept()[0]) as sock:
+        sock.settimeout(2)
+        assert all("private-" not in text(i) for i in (401, 402, 405))
+        button(panel, 2)
+        assert not sock.recv(1), "Closing the check must cancel it promptly"
+    click(window, 166, 151)
+    panel = owned_dialog(window, 402)
+    with closing(server.accept()[0]) as sock:
+        # The disabled parent can still receive a programmatic edit.
+        fill(field(101), "127.0.0.1:5901" if target != "127.0.0.1:5901" else "127.0.0.1:5902")
+        wait_for(lambda: not user.IsWindow(panel))
+        assert not sock.recv(1)
+    assert not value_of(field(103))
+    fill(field(101), "")
+    fill(field(102), "")
+
+
+def exercise(proc, server, profile):
     window = wait_for(lambda: find_viewer(proc.pid))
     field = lambda i: user.GetDlgItem(window, i)
     wait_for(lambda: field(101))
@@ -31,6 +91,9 @@ def exercise(proc, server):
         return len(colors) > 1
 
     assert not has_review_link("target-empty"), "Nothing to review until there is an address"
+    check_before_login(window, field, server, target)
+    for name in ("history.txt", "devices.dat"):
+        assert not (Path(profile) / "CorgiDesk" / name).exists(), "Preflight saved a target"
     fill(field(101), long_target)
     assert has_review_link("target-entered"), "Keep verification visible for long endpoints"
     fill(field(102), account)
@@ -154,7 +217,7 @@ if __name__ == "__main__":
     with closing(listener()) as server, tempfile.TemporaryDirectory() as folder:
         proc = launch_viewer(sys.argv[1], quiet_environment(folder), activate=True)
         try:
-            exercise(proc, server)
+            exercise(proc, server, folder)
         finally:
             if proc.poll() is None:
                 proc.kill()

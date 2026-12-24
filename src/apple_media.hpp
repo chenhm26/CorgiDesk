@@ -10,7 +10,7 @@ public:
     Media(fit::Session&, SOCKET tcp, Profile);
     ~Media();
     std::string display() const;
-    void layout(Point size);
+    std::string layout(DisplayMode mode);
     std::string reply(std::string_view body);
     bool active() const;
     bool poll();

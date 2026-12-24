@@ -65,7 +65,7 @@ try {
 }
 </script>)HTML";
 
-// One loader per audio worker. Never resolve a DLL from the working directory.
+// One loader per controller. Never resolve a DLL from the working directory.
 // Hold a read lock while checking the bytes against the embedded, pinned SDK.
 struct Loader {
     std::wstring path;
@@ -185,10 +185,17 @@ struct WebAudio::Impl final : EnvironmentReady, ControllerReady, Resource, Messa
         EventRegistrationToken token{};
         failed = FAILED(result) || !control || FAILED(control->put_IsVisible(FALSE)) ||
             FAILED(control->get_CoreWebView2(&view)) ||
-            FAILED(view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)) ||
+            FAILED(view->add_ProcessFailed(this, &token));
+        if (failed) return S_OK;
+        // A standby controller stays on about:blank. It never receives a
+        // session, audio packet, decoder script, or message callback.
+        if (!sink) {
+            ready = true;
+            return S_OK;
+        }
+        failed = FAILED(view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)) ||
             FAILED(view->add_WebResourceRequested(this, &token)) ||
-            FAILED(view->add_WebMessageReceived(this, &token)) ||
-            FAILED(view->add_ProcessFailed(this, &token)) || FAILED(view->Navigate(origin));
+            FAILED(view->add_WebMessageReceived(this, &token)) || FAILED(view->Navigate(origin));
         return S_OK;
     }
 
@@ -244,9 +251,30 @@ bool WebAudio::failed() const { return impl->failed; }
 bool WebAudio::send(std::string_view packet) {
     wchar_t encoded[5500]{};
     DWORD count = std::size(encoded);
-    return ready() && packet.size() <= 4096 &&
+    return impl->sink && ready() && packet.size() <= 4096 &&
            CryptBinaryToStringW(reinterpret_cast<const BYTE*>(packet.data()), DWORD(packet.size()),
                                 CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, encoded, &count) &&
            SUCCEEDED(impl->view->PostWebMessageAsString(encoded));
+}
+
+AudioStandby::~AudioStandby() {
+    if (timer) KillTimer(nullptr, timer);
+}
+
+void AudioStandby::touch(uint64_t now) {
+    // A thread timer survives closure of the tab that first played audio.
+    if (!timer) {
+        timer = SetTimer(nullptr, 0, 1000, nullptr);
+        if (!timer) return;
+        blank.emplace(WebAudio::Sink{});
+    }
+    deadline = now + idleMs;
+}
+
+void AudioStandby::expire(uint64_t now) {
+    if (!timer || now < deadline) return;
+    KillTimer(nullptr, timer);
+    timer = 0;
+    blank.reset();
 }
 } // namespace fit::apple::media

@@ -396,6 +396,25 @@ class ReleaseTests(unittest.TestCase):
         notices = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
         self.assertIn("Copyright 2026 CorgiDesk contributors", notices)
 
+    def test_trial_materials_ship_with_the_homepages_and_the_issue_template(self):
+        template = ".github/ISSUE_TEMPLATE/first_connection.md"
+        self.assertIn(template, package.SOURCE_ONLY)
+        self.assertIn("COMPATIBILITY.md", package.COMMON)
+        self.assertIn("docs/first-session.gif", package.COMMON)
+        self.assertTrue((ROOT / "docs/first-session.gif").read_bytes().startswith(b"GIF89a"))
+        for name, nearby in (("README.md", "Find nearby Macs"), ("README.zh-CN.md", "查找附近的 Mac")):
+            with self.subTest(name=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                self.assertIn("docs/first-session.gif", text.partition("\n## ")[0])
+                matrix = "COMPATIBILITY.md#english" if name == "README.md" else "COMPATIBILITY.md"
+                self.assertIn(f"({matrix})", text)
+                self.assertIn("?template=first_connection.md", text)
+                self.assertIn(nearby, text)
+        signing = (ROOT / "SIGNING.md").read_text(encoding="utf-8")
+        for illustration in ("docs/smartscreen.png", "docs/smartscreen.en.png"):
+            self.assertIn(illustration, package.COMMON)
+            self.assertIn(illustration, signing)
+
     def test_english_homepage_and_chinese_translation_link_to_matching_guides(self):
         for name, other, suffix in (("README.md", "README.zh-CN.md", ".en"),
                                     ("README.zh-CN.md", "README.md", "")):
@@ -412,6 +431,15 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn(guide, package.COMMON)
                     self.assertIn(f"({guide})", readme)
                     self.assertIn(f"({name})", (ROOT / guide).read_text(encoding="utf-8"))
+
+    def test_linux_preview_guide_matches_current_build_and_both_homepages(self):
+        guide = (ROOT / "docs/Linux.md").read_text(encoding="utf-8")
+        for extension in ("deb", "AppImage"):
+            self.assertIn(f"{package.TAG}-linux-x86_64.{extension}", guide)
+        for name in package.READMES:
+            self.assertIn("(docs/Linux.md", (ROOT / name).read_text(encoding="utf-8"))
+        for name in ("docs/Linux.md", "docs/linux-connect.png", "docs/linux-dark.png"):
+            self.assertIn(name, package.COMMON)
 
     def test_illustrated_mac_setup_is_available_offline_in_both_languages(self):
         for language, suffix in (("zh", ""), ("en", ".en")):
@@ -523,6 +551,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("cmake/build-media.sh", files)
         self.assertNotIn("cmake/AppleMedia.cmake", files)
         self.assertIn("src/media_audio.cpp", files)
+        self.assertTrue({"cmake/ProtocolTests.cmake", "cmake/Linux.cmake",
+                         "src/linux/transport.cpp", "src/linux/transport.hpp", "tools/package_linux.py",
+                         "assets/corgidesk.desktop", "docs/Linux.md", ".github/workflows/linux.yml"} <= files)
 
     def test_fictional_mac_file_url_is_not_a_windows_drive(self):
         package.check_text("tests/example.py", "file:///Users/demo/Document")

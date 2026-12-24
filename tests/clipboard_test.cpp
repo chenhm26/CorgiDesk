@@ -11,6 +11,7 @@ using namespace std::chrono_literals;
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
 
 static void conversion() {
+#ifdef _WIN32
     auto result = fromWindows(L"中文🙂\r\n第二行\r尾行\n");
     CHECK(result.code == ClipCode::Text);
     CHECK(result.text == "中文🙂\n第二行\n尾行\n");
@@ -19,6 +20,7 @@ static void conversion() {
     CHECK(fromWindows(std::wstring(clipLimit + 1, L'x')).code == ClipCode::TooLarge);
     CHECK(fromWindows(std::wstring(clipLimit, L'文')).code == ClipCode::TooLarge);
     CHECK(fromWindows(std::wstring(1, wchar_t(0xd800))).code == ClipCode::Invalid);
+#endif
     CHECK(checkedText(std::string("x\0y", 3)).code == ClipCode::Invalid);
     CHECK(checkedText("\xc0\x80").code == ClipCode::Invalid);
     CHECK(checkedText("\xe4\xb8").code == ClipCode::Invalid);

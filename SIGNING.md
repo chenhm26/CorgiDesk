@@ -2,6 +2,22 @@
 
 ## 中文
 
+### SmartScreen 提示
+
+<img src="docs/smartscreen.png" width="820" alt="SmartScreen 提示示意。看到未知发布者时先不运行，核对来源、哈希和签名，有异常就停止。">
+
+Windows 可能显示「Windows 已保护你的电脑」。先选择不运行，确认文件来自 [CorgiDesk 官方发布页](https://github.com/chenhm26/CorgiDesk/releases)。[微软对 SmartScreen 的说明](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)
+
+| 看到的提示 | 接下来怎么做 |
+| --- | --- |
+| 未识别的应用，发布者未知 | 核对下载来源、版本和文件名。当前公开 EXE 没有 Windows 代码签名。 |
+| 不确定文件是否完整 | 在下载目录打开 PowerShell，按下方方法比较 SHA-256，再验证 GPG 签名。 |
+| 哈希不同、签名失败、报告威胁或组织策略阻止 | 停止运行。不要关闭防护或添加排除项。单位设备请联系管理员。 |
+
+在 PowerShell 输入 `Get-FileHash -Algorithm SHA256 -LiteralPath `，在末尾空格后拖入下载的 ZIP，再按回车。对照**同一版本**的 `SHA256SUMS.txt` 中同名文件的完整 64 位值。ZIP 和 EXE 各有自己的哈希。哈希匹配只能说明文件与清单相符，确认清单来源仍需下方验签步骤。
+
+也可把已公开的 EXE 的 SHA-256 粘贴到 [VirusTotal 搜索框](https://www.virustotal.com/gui/home/search)，[按哈希查已有报告](https://docs.virustotal.com/docs/searching)。不需要上传文件。没有报告或未检出威胁都无法保证安全。
+
 [公开预览版 v0.14.0-beta.6](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.6) 使用 `CorgiDesk Release` 签署 SHA-256 清单，EXE 暂无 Windows 数字签名。发布公钥指纹为 `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F`。使用前请通过独立渠道确认指纹。
 
 下载便携包时，同时下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。仅下载便携包时，下面示例的最后一项换成 `CorgiDesk-v0.14.0-beta.6-windows-x64.zip`。
@@ -35,6 +51,22 @@ v0.14 起，Release 只附加 EXE、便携包及三份校验文件。同时验�
 安装需要可写且支持硬链接与原子替换的目录，例如本地 NTFS。关闭所有实例后，将当前 EXE 移至别处，再把同目录中的 `CorgiDesk.exe.previous-v版本号.exe` 复制为 `CorgiDesk.exe` 即可回退。请保留备份，确认恢复后再清理。
 
 ## English
+
+### SmartScreen on Windows
+
+<img src="docs/smartscreen.en.png" width="820" alt="Illustrated SmartScreen warning. Pause, verify the source, hash and signature, and stop if anything differs.">
+
+If you see “Windows protected your PC”, stop before running the file. Confirm it came from the [official CorgiDesk releases](https://github.com/chenhm26/CorgiDesk/releases). [Microsoft explains SmartScreen reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+
+| What you see | What to check |
+| --- | --- |
+| Unrecognized app or unknown publisher | Confirm the source, version and filename. The public EXE has no Windows code signature. |
+| Unsure whether the file is intact | Compare the SHA-256 hash in PowerShell, then verify the GPG signature below. |
+| Hash mismatch, invalid signature, malware warning or organization block | Stop. Keep protection enabled. Contact your administrator on a managed device. |
+
+In PowerShell, type `Get-FileHash -Algorithm SHA256 -LiteralPath` followed by a space, drag in the downloaded ZIP and press Enter. Compare all 64 digits against the same filename in that release’s `SHA256SUMS.txt`. The ZIP and EXE have different hashes. A matching hash only shows agreement with the manifest. Verify the manifest signature as described below.
+
+You can also paste the published EXE’s SHA-256 into [VirusTotal Search](https://www.virustotal.com/gui/home/search) to [look up an existing report](https://docs.virustotal.com/docs/searching). No upload is needed. Missing reports and zero detections cannot establish safety.
 
 Starting with v0.14, Releases attach only the EXE, Windows ZIP and three verification files. Use `--public-only` instead of `--only CorgiDesk.exe` to verify both binaries. The signed manifest retains two local source archive entries for updater compatibility; those ZIPs are not uploaded. Clone the repository at the matching version tag for source. Publishing reconstructs the repository snapshot from that tag and verifies its signed checksum.
 

@@ -395,7 +395,7 @@ def check_window_actions(window):
 # The order is from the rendered menu. Start at the closer or at Help so that an
 # optional display selector never changes the position of the input or app commands.
 SIDE_ROWS = {"view": 1, "sharing": 2, "zoom": 3, "quality": 4, "audio": 4, "resolution": 5, "displays": 6,
-             "ime": -6, "shortcuts": -5, "text": -4, "remote": -3, "app": -2, "session_help": -1}
+             "pointer": -7, "ime": -6, "shortcuts": -5, "text": -4, "remote": -3, "app": -2, "session_help": -1}
 
 
 def side_row(window, name, *, invoke=True):
@@ -534,7 +534,7 @@ def menu_items(window, control, checked=False, select=None, dark=None, branch=No
         if user.IsWindow(root):
             user.PostMessageW(window, 0x1f, 0, 0)  # WM_CANCELMODE
             wait_for(lambda: not user.IsWindow(root))
-        if side and select not in (82, 84, 87, 511, 512, 513):
+        if side and select not in (82, 84, 87, 122, 511, 512, 513, 514, 515):
             wait_for_keyboard(window)
             key(window, 0x1b)
 

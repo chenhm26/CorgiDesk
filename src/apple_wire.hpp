@@ -3,9 +3,12 @@
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace fit::apple {
+
+inline constexpr std::string_view greeting = "RFB 003.889\n";
 
 // One queue per direction. Inspect a length first and consume only complete messages.
 class Buffer {

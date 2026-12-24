@@ -14,6 +14,32 @@ using namespace fit;
 
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
 
+static void screenshots(HWND owner) {
+    CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
+    CHECK(!hasWindowsScreenshot(owner));
+    // Apps such as spreadsheets may supply text and a rendered image together.
+    DWORD pixels[]{0x1f52bb, 0x80ce56, 0xbb0022, 0x000000};
+    auto publish = [&](bool imageOnly) {
+        CHECK(OpenClipboard(owner));
+        if (imageOnly) CHECK(EmptyClipboard());
+        CHECK(SetClipboardData(CF_BITMAP, CreateBitmap(2, 2, 1, 32, pixels)));
+        CHECK(CloseClipboard());
+    };
+    publish(false);
+    CHECK(!hasWindowsScreenshot(owner));
+    auto previous = clipboardSequence(owner);
+    publish(true);
+    CHECK(hasWindowsScreenshot(owner));
+    bool changed = false;
+    try { readWindowsImage(owner, previous); }
+    catch (ClipCode error) { changed = error == ClipCode::Changed; }
+    CHECK(changed);
+    auto id = clipboardSequence(owner);
+    CHECK(readWindowsImage(owner, id).starts_with("\x89PNG\r\n\x1a\n"));
+    CHECK(clipboardSequence(owner) == id);
+    CoUninitialize();
+}
+
 static void files(HWND owner) {
     CHECK(!hasWindowsFiles(owner));
     const wchar_t names[] = L"C:\\one two.txt\0D:\\中文\\三.bin\0";
@@ -152,8 +178,46 @@ static void folderCopy(HWND owner) {
     }
 }
 
+// Windows gives unnamed stations in the same sign-in session the same name.
+// Serialize copies of this test, including runs from other build directories.
+struct ClipboardTestLock {
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\CorgiDeskClipboardTest");
+    bool owned = false;
+
+    ClipboardTestLock() = default;
+    ClipboardTestLock(const ClipboardTestLock&) = delete;
+    ClipboardTestLock& operator=(const ClipboardTestLock&) = delete;
+
+    void acquire() {
+        CHECK(mutex);
+        DWORD result = WaitForSingleObject(mutex, 5000);
+        owned = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+        CHECK(owned);
+    }
+
+    ~ClipboardTestLock() {
+        if (owned) ReleaseMutex(mutex);
+        if (mutex) CloseHandle(mutex);
+    }
+};
+
+static void waitForTestClipboard(HWND owner) {
+    // Let a previous clipboard owner finish before taking the initial sequence.
+    // Actual writes and stale-sequence checks must still succeed on the first try.
+    auto deadline = GetTickCount64() + 2000;
+    while (!OpenClipboard(owner)) {
+        auto error = GetLastError();
+        if (error != ERROR_ACCESS_DENIED || GetTickCount64() >= deadline)
+            throw std::runtime_error("Test clipboard unavailable, error " + std::to_string(error));
+        Sleep(10);
+    }
+    CHECK(CloseClipboard());
+}
+
 int main() {
     try {
+        ClipboardTestLock guard;
+        guard.acquire();
         // Each window station has a separate clipboard. Never touch the interactive one.
         auto original = GetProcessWindowStation();
         auto station = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, nullptr);
@@ -164,6 +228,7 @@ int main() {
         HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 1, 1, HWND_MESSAGE,
                                      nullptr, GetModuleHandleW(nullptr), nullptr);
         CHECK(owner);
+        waitForTestClipboard(owner);
         auto id = GetClipboardSequenceNumber();
         CHECK(writeWindowsText(owner, id, "Windows 中文🙂\nLine 2") == ClipCode::Text);
         CHECK(readWindowsText(owner).text == "Windows 中文🙂\nLine 2");
@@ -173,6 +238,7 @@ int main() {
         id = GetClipboardSequenceNumber();
         CHECK(writeWindowsText(owner, id, "") == ClipCode::Empty);
         CHECK(readWindowsText(owner).text == "Windows 中文🙂\nLine 2");
+        screenshots(owner);
         files(owner);
         publishFiles(owner);
         folderCopy(owner);

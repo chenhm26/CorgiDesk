@@ -22,9 +22,11 @@ Turn on **Screen Sharing**. Under **Allow access for**, select **Only these user
 
 Use the Mac account password. Leave the separate VNC password and open permission requests off. Sharing allows remote control of the desktop. You can turn it off here when finished.
 
-## 3　Find the Mac address and short name
+## 3　Find the Mac from Windows
 
-1. **Address** — In **System Settings → Network**, select the active Wi-Fi or Ethernet service. Open **Details → TCP/IP** and note the Mac’s IPv4 address. Leave the settings unchanged. [Apple’s TCP/IP guide](https://support.apple.com/guide/mac-help/mh14129/mac)
+Extract the ZIP and open **CorgiDesk.exe**. On the same trusted LAN, choose **Find nearby Macs** on the form or under **Devices**. Check the name, host and port before selecting a Mac. This fills in the address. You still enter the short name and password. For duplicate names, check on the Mac first.
+
+1. **Empty list or another network** — Press Esc to return to the form. On the Mac, open **System Settings → Network**, select the active Wi-Fi or Ethernet service and open **Details → TCP/IP**. Enter that Mac’s IPv4 address on Windows. [Apple’s TCP/IP guide](https://support.apple.com/guide/mac-help/mh14129/mac)
 2. **Username** — Sign in to the Mac as the user you allowed. Press **Command + Space**, open Terminal, type `whoami` and press Return. The next line shows the short name of the current account.
 
 <img src="docs/setup-en-3.png" width="646" alt="The Mac IP address goes in Mac address and the output of whoami goes in Username">
@@ -33,7 +35,7 @@ You can also find the [local hostname](https://support.apple.com/guide/mac-help/
 
 ## 4　Connect from Windows
 
-Extract the portable ZIP and open **CorgiDesk.exe**. Check the destination before signing in. The client cannot verify the identity of the Mac. Use a trusted LAN or authenticated VPN.
+Use a trusted LAN or authenticated VPN. If **Test connection** appears after you enter an address, you can check the service before typing a password. A reachable port or matching response cannot verify a Mac’s identity or confirm account permissions.
 
 | Field | What to enter |
 | --- | --- |
@@ -43,15 +45,19 @@ Extract the portable ZIP and open **CorgiDesk.exe**. Check the destination befor
 
 <img src="docs/setup-en-4.png" width="646" alt="Enter the three fields, choose Standard and Balanced and click Connect to Mac">
 
-Choose **Standard** and **Balanced**, then click **Connect to Mac**. Look for the full desktop and the encryption indicator in the toolbar. Anyone at the Mac may be able to see your actions.
+Nearby Macs start in **View only**. Check the target and clear that option if you need keyboard and mouse control. Choose **Standard** and **Balanced**, then click **Connect to Mac**. Look for the full desktop and the encryption indicator in the toolbar. Anyone at the Mac may be able to see your actions.
 
 ## Quick checks
 
 | Problem | What to try |
 | --- | --- |
-| Connection timed out | Check the Mac is awake, sharing is on and its IP address is current. Guest Wi-Fi may isolate devices. |
+| Host not found | Check spelling or enter the IP. Discovery can fail on guest Wi-Fi, across networks or over VPN. |
+| Port unreachable or timed out | Wake the Mac. Check Screen Sharing, address, port and firewall. Keep port 5900 off the public internet. |
+| Incompatible service or early close | Stop before entering credentials. Check that the host and port lead to built-in Mac Screen Sharing. |
 | Sign-in failed | Check the allowed account, run `whoami` as that user on the Mac and check Caps Lock. |
 | The desktop has missing areas | Standard mode attempts to fill the gaps automatically. If needed, choose **Session settings → Refresh screen**. |
 | Copying text | Click **Sharing off**, enable **Share clipboard and files for this session** and click **Apply**. F6 gets Mac text and F7 sends Windows text. View only and disconnecting both turn sharing off. |
 
-Click **Disconnect** when finished. To prevent new connections, turn off Screen Sharing on the Mac. [Shortcuts and file transfers](USER_GUIDE.en.md)
+Click **Disconnect** when finished. To prevent new connections, turn off Screen Sharing on the Mac.
+
+[Keyboard shortcuts](USER_GUIDE.en.md#mouse-touchpad-and-keyboard) · [File transfers](USER_GUIDE.en.md#images-and-files)
