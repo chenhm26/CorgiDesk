@@ -6,7 +6,7 @@
 
 **Use your Windows keyboard and mouse with a Mac mini, even without a monitor attached to the Mac.** Turn on macOS Screen Sharing and unzip CorgiDesk on Windows. Nothing to install on the Mac and no CorgiDesk account required.
 
-**[Download for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.6/CorgiDesk-v0.14.0-beta.6-windows-x64.zip)** · [v0.14.0-beta.6 release notes](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.6) · [Verify download](SIGNING.md)
+**[Download for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.9/CorgiDesk-v0.14.0-beta.9-windows-x64.zip)** · [v0.14.0-beta.9 release notes](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.9) · [Verify download](SIGNING.md)
 
 The EXE has no Windows code signature. You may see a [SmartScreen warning](SIGNING.md#smartscreen-on-windows). Check [tested configurations](COMPATIBILITY.md#english) before you start.
 
@@ -21,10 +21,10 @@ The EXE has no Windows code signature. You may see a [SmartScreen warning](SIGNI
 Use a trusted LAN or VPN. Check the Mac’s address before signing in. CorgiDesk requires desktop encryption but cannot verify the Mac’s identity.
 
 1. **On the Mac**, open **System Settings → General → Sharing**, turn on **Screen Sharing** and allow your account. Run `whoami` in Terminal to find your short username.
-2. **On Windows**, extract the ZIP and open `CorgiDesk.exe`. On the same LAN choose **Devices → Find nearby Macs**, or use **Find nearby Macs** directly if it appears on the form. For manual entry, press Esc and enter a hostname or IP address.
+2. **On Windows**, extract the ZIP and open `CorgiDesk.exe`. On the same LAN, choose **Find nearby Macs**. You can also enter a hostname or IP address and use **Test connection** before entering credentials.
 3. **Check the target**, then enter the Mac short name and login password. Nearby Macs start in **View only**. Clear that option for keyboard and mouse control and click **Connect to Mac**.
 
-The images show the development preview. The public build offers discovery under Devices and lacks the separate Test connection button.
+**Before you leave**, confirm that the Mac is locked. Disconnecting can leave it unlocked, even after a view-only session.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/connect.dark.en.png">
@@ -57,13 +57,6 @@ To follow the demo, enable **Share clipboard and files**. Copy text on Windows, 
 [Privacy](PRIVACY.en.md) · [Report an issue](https://github.com/chenhm26/CorgiDesk/issues) · [Security](SECURITY.md) · [Build from source](USER_GUIDE.en.md#build-from-source) · [GPL-2.0-or-later](LICENSE)
 
 Friends: [LINUX DO](https://linux.do/)
-
-## Community & Feedback
-
-- Questions / feature requests / device compatibility reports: [GitHub Discussions](https://github.com/chenhm26/CorgiDesk/discussions)
-- Bug reports: [GitHub Issues](https://github.com/chenhm26/CorgiDesk/issues) (please include your Windows/macOS versions and steps to reproduce)
-
-When reporting device compatibility, please include your Mac model and macOS version.
 
 ## Community & Feedback
 

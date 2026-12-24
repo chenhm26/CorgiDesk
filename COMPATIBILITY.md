@@ -8,7 +8,8 @@
 
 | CorgiDesk | Windows x64 | macOS | 实测范围和结果 |
 | --- | --- | --- | --- |
-| 0.14.0-beta.9 合并预览 `c5f71c2e` | 10 | 27.3 | 在有线局域网约 3.4 秒发现 Mac。预填的 `.local` 名称和手填地址均收到屏幕共享响应，未输入账号密码。仅验证连接前检查。 |
+| 0.14.0-beta.9 合并预览 `c5f71c2e` | 10 | 27.3 | 在有线局域网约 3.4 秒发现 Mac。预填的 `.local` 名称和手填地址均收到屏幕共享响应，未输入账号密码。此项只验证连接前检查。 |
+| 0.14.0-beta.9 合并预览 `c5f71c2e` | 10 和 11 | 27.3 | 两台 Windows 均完成加密登录、模拟输入法一次提交中文、主动断开后在同一进程重新登录。Win11 完成小文件往返，Win10 分别核对上传和独立样本下载。普通断开后 Mac 均未立即报告锁定。 |
 | 0.14.0-beta.9 便携预览 `0593a4cc` | 10 | 27.3 | 同一有线局域网，标准均衡、1080p。在同一进程中逐次新建会话，20/20 次在 5 秒内可操作，最慢 1.794 秒。Mac 专用窗口收到 20 次定向按键。 |
 | 0.14.0-beta.9 便携预览 `0593a4cc` | 10 | 27.3 | **断开与锁屏**　约 8 小时时，Mac 在实时活动到期后结束了共享。重新启动客户端后，一次登录成功。两次只读会话结束后，Mac 的锁屏标志都消失了，包括第二次主动断开。断开后请单独确认 Mac 是否仍锁定。 |
 | 0.14.0-beta.9 诊断预览 `b65267fb` | 11 | 27.3 | 跨网高性能连接未收到 UDP 媒体数据，实机显示 `MEDIA_NO_UDP`。标准模式仍可用，原线路的高性能画面未恢复。 |
@@ -32,7 +33,8 @@ These checks used one Apple M6 Mac mini as of 24 December 2026. Each result appl
 
 | CorgiDesk | Windows x64 | macOS | Observed result |
 | --- | --- | --- | --- |
-| 0.14.0-beta.9 merged preview `c5f71c2e` | 10 | 27.3 | Discovery took about 3.4 seconds on a wired LAN. Both the suggested `.local` name and a manual address returned a Screen Sharing greeting with the account and password fields empty. Only the preflight check was tested. |
+| 0.14.0-beta.9 merged preview `c5f71c2e` | 10 | 27.3 | Discovery took about 3.4 seconds on a wired LAN. Both the suggested `.local` name and a manual address returned a Screen Sharing greeting with the account and password fields empty. This check covered preflight only. |
+| 0.14.0-beta.9 merged preview `c5f71c2e` | 10 and 11 | 27.3 | Both PCs signed in over encrypted sessions, sent Chinese text once via a simulated IME commit and signed back in after disconnecting in the same process. Windows 11 completed a small file round trip. Windows 10 verified an upload and a separate download. The Mac did not report an immediate lock after either PC disconnected. |
 | 0.14.0-beta.9 portable preview `0593a4cc` | 10 | 27.3 | Standard, Balanced, 1080p on a wired LAN. All 20 fresh sessions in one process were usable within 5 seconds, with a maximum of 1.794 seconds. The Mac test window received all 20 key presses. |
 | 0.14.0-beta.9 portable preview `0593a4cc` | 10 | 27.3 | **Screen lock after disconnecting**　The Mac ended Screen Sharing when its Live Activity expired at about 8 hours. After restarting the client, we signed in on the first attempt. The Mac’s lock indicator cleared after both view-only sessions, including the second session’s manual disconnect. Check the Mac’s lock state separately. |
 | 0.14.0-beta.9 diagnostic preview `b65267fb` | 11 | 27.3 | High Performance received no UDP media on the routed link and displayed `MEDIA_NO_UDP`. Standard remained usable. High Performance video still failed on this route. |

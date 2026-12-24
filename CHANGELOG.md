@@ -1,32 +1,32 @@
 # 更新记录 / Changelog
 
-## 未发布 / Unreleased
+## 0.14.0-beta.9 · 预发布 / Prerelease
 
+- 连接页可直接「查找附近的 Mac」。找不到时按 Esc 返回，仍可手填地址。附近查找需要你主动点击。
+- 填好地址后可先「测试连接」，无需账号或密码。程序会提示地址解析、端口、服务响应或超时问题。测试通过后仍需核对设备，登录时才会检查账号权限。
+- 标准模式下，若 Windows 输入法漏掉表情或生僻字，可开启本次共享，再到「会话设置 → 输入法」选择「Windows 输入法 · 特殊字符用粘贴」。含这些字符的整次选词会替换 Mac 剪贴板，请勿用于敏感内容。
+- 改善高性能模式断开数秒后重新连接时声音迟迟不出的问题。每次连接仍默认静音。
+- 修复标准模式切换同分辨率显示器、暂停后恢复或移除当前显示器时可能出现的旧画面、黑屏和断线。
 - 高性能单屏可在「会话设置 → 虚拟屏」选择跟随窗口、自动 Retina 或强制 2×，并查看 Mac 实际采用的尺寸。
 - 拖放文件时，支持的 Mac 会返回落点目录。核对目录和文件清单后点「发送」才会上传。
 - 鼠标和触控板可分别调整滚动速度、方向，并在本机试滚。指针大小默认跟随 Windows 屏幕缩放。
 - 快捷键支持本机通用或按已保存的 Mac 单独设置，可在发送前试按。「远程操作」可释放按键和鼠标、切换 Mac 桌面空间。
 - 开启共享、左 Ctrl 映射和跨设备快捷键后，左 Ctrl + V 可将 Windows 截图发到 Mac，核对后粘贴一次。取回重复文字时会复查，仍相同则保留 Windows 剪贴板。可按 F6 主动取回。
 - 高性能模式也可选用 Windows 输入法。新增「帮助 → 出门前检查」和「黑屏或无法操作」。
+- 新增 Linux x86_64 桌面预览源码。标准模式支持键鼠及文字、图片共享，构建方法见 docs/Linux.md。
 
+- Open **Find nearby Macs** directly from the connection form. Press Esc to return to manual entry. Discovery starts only when requested.
+- Enter an address and choose **Test connection** before entering credentials. The check distinguishes name, port, service and timeout problems. Check the device yourself. Account access is tested during sign-in.
+- If the Windows IME drops emoji or rare characters in Standard mode, enable sharing and choose **Session settings → Input method → Windows IME · Paste special characters**. The entire selection containing those characters replaces the Mac clipboard. Avoid sensitive text.
+- Reduced the audio startup delay when reconnecting after a few seconds in High Performance mode. New connections still start muted.
+- Fixed stale frames after switching displays or resuming the viewer, and black areas or disconnects after removing the selected display in Standard mode.
 - High Performance sessions can match a single virtual display to the window with automatic or forced 2× Retina scaling. Session settings show the sizes accepted by the Mac.
 - Dropping files over a supported Mac now fills in the folder reported for that location. Check the folder and file list before clicking **Send**.
 - Adjust scrolling speed and direction for the mouse and touchpad separately and test them locally. The pointer follows Windows display scaling by default.
 - Preview shortcuts and save them for this PC or a saved Mac. Remote actions can release keys and mouse buttons and switch Spaces.
 - Enable sharing, Left Ctrl to Command and cross-device shortcuts to send a Windows screenshot with Left Ctrl+V and paste it once after verification. When a second read returns the same Mac text, Windows keeps its clipboard. Press F6 to fetch the text deliberately.
 - Windows IME is available in High Performance mode. Help now includes Before leaving and Blank screen or no control.
-
-## 0.14.0-beta.9 · 开发预览 / Development preview
-
-- 连接页可直接「查找附近的 Mac」。找不到时按 Esc 返回，仍可手填地址。附近查找需要你主动点击。
-- 填好地址后可先「测试连接」，无需账号或密码。程序会提示地址解析、端口、服务响应或超时问题。测试通过后仍需核对设备，登录时才会检查账号权限。
-- 标准模式下，若 Windows 输入法漏掉表情或生僻字，可开启本次共享，再到「会话设置 → 输入法」选择「Windows 输入法 · 特殊字符用粘贴」。含这些字符的整次选词会替换 Mac 剪贴板，请勿用于敏感内容。
-- 改善高性能模式断开数秒后重新连接时声音迟迟不出的问题。每次连接仍默认静音。
-
-- Open **Find nearby Macs** directly from the connection form. Press Esc to return to manual entry. Discovery starts only when requested.
-- Enter an address and choose **Test connection** before entering credentials. The check distinguishes name, port, service and timeout problems. Check the device yourself. Account access is tested during sign-in.
-- If the Windows IME drops emoji or rare characters in Standard mode, enable sharing and choose **Session settings → Input method → Windows IME · Paste special characters**. The entire selection containing those characters replaces the Mac clipboard. Avoid sensitive text.
-- Reduced the audio startup delay when reconnecting after a few seconds in High Performance mode. New connections still start muted.
+- The Linux x86_64 source preview supports keyboard, mouse, text and images in Standard mode. See docs/Linux.md for build instructions.
 
 ## 0.14.0-beta.8 · 开发预览 / Development preview
 

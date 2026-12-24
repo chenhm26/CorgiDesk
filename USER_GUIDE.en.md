@@ -269,6 +269,6 @@ ctest --test-dir build --output-on-failure
 py tools/package.py build
 ```
 
-To rebuild a release, run `git checkout vVERSION` before configuring it. The executable is `build/CorgiDesk.exe`. The development package is written to `dist/CorgiDesk-v0.14.0-beta.6`. See CONTRIBUTING.md in the repository for tests and publishing. BUILD.txt records Windows signing status. Follow the [download verification steps](SIGNING.md) to check the signature and checksums.
+To rebuild a release, run `git checkout vVERSION` before configuring it. The executable is `build/CorgiDesk.exe`. The development package is written to `dist/CorgiDesk-v0.14.0-beta.9`. See CONTRIBUTING.md in the repository for tests and publishing. BUILD.txt records Windows signing status. Follow the [download verification steps](SIGNING.md) to check the signature and checksums.
 
 CorgiDesk is an independent project licensed under [GPL version 2 or later](LICENSE). See [third-party notices](THIRD_PARTY.md).

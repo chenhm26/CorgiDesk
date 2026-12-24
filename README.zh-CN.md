@@ -6,7 +6,7 @@
 
 **用 Windows 的键盘和鼠标操作 Mac mini。** Mac 不接显示器也能用。开启系统自带的「屏幕共享」即可，Mac 端无需安装软件。Windows 端解压即用，无需注册。
 
-**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.6/CorgiDesk-v0.14.0-beta.6-windows-x64.zip)** · [v0.14.0-beta.6 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.6) · [验证下载](SIGNING.md)
+**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.9/CorgiDesk-v0.14.0-beta.9-windows-x64.zip)** · [v0.14.0-beta.9 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.9) · [验证下载](SIGNING.md)
 
 EXE 暂无 Windows 数字签名，首次运行可能出现 SmartScreen 提示。[如何核对下载](SIGNING.md#smartscreen-提示) · [实测兼容性](COMPATIBILITY.md)
 
@@ -21,10 +21,10 @@ EXE 暂无 Windows 数字签名，首次运行可能出现 SmartScreen 提示。
 请使用可信内网或 VPN，登录前核对 Mac 地址。CorgiDesk 要求桌面会话加密，但无法验证 Mac 的身份。
 
 1. **在 Mac 上**打开「系统设置 → 通用 → 共享」，开启「屏幕共享」，允许你的账号访问。在「终端」运行 `whoami` 可查看账号短名称。
-2. **在 Windows 上**解压并运行 `CorgiDesk.exe`。同一局域网先点「设备中心 → 查找附近的 Mac」。如果连接页已有「查找附近的 Mac」，可直接点。找不到时按 Esc，改填主机名或 IP。
+2. **在 Windows 上**解压并运行 `CorgiDesk.exe`。同一局域网可直接点「查找附近的 Mac」。也可以手填主机名或 IP，先点「测试连接」，无需输入账号和密码。
 3. **核对目标**，填短用户名和 Mac 登录密码。附近设备默认只读，需要操作时取消「只读模式」，再点「连接到 Mac」。
 
-图中为开发预览界面。公开版可从设备中心查找，未提供单独的「测试连接」。
+**离开前请单独确认 Mac 已锁屏。** 即便只查看了桌面，断开后 Mac 也可能没有锁定。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/connect.dark.png">
@@ -57,13 +57,6 @@ EXE 暂无 Windows 数字签名，首次运行可能出现 SmartScreen 提示。
 [隐私说明](PRIVACY.md) · [反馈问题](https://github.com/chenhm26/CorgiDesk/issues) · [安全反馈](SECURITY.md) · [从源码构建](USER_GUIDE.md#从源码构建) · [GPL-2.0-or-later](LICENSE)
 
 友情链接：[LINUX DO](https://linux.do/)
-
-## 社区与反馈
-
-- 使用求助 / 功能建议 / 设备兼容反馈：[GitHub Discussions](https://github.com/chenhm26/CorgiDesk/discussions)
-- Bug 报告：[GitHub Issues](https://github.com/chenhm26/CorgiDesk/issues)（请附 Windows/macOS 版本和复现步骤）
-
-反馈设备兼容情况时请注明 Mac 机型与 macOS 版本，帮助完善兼容性验收。
 
 ## 社区与反馈
 

@@ -283,6 +283,6 @@ ctest --test-dir build --output-on-failure
 py tools/package.py build
 ```
 
-需要重建某次发布时，先运行 `git checkout v版本号`。本地开发版本的程序输出为 `build/CorgiDesk.exe`，打包目录为 `dist/CorgiDesk-v0.14.0-beta.6`。具体测试和发布步骤见仓库中的 CONTRIBUTING.md。程序包内的 BUILD.txt 标明 Windows 签名状态，校验步骤见[下载验证](SIGNING.md)。
+需要重建某次发布时，先运行 `git checkout v版本号`。本地开发版本的程序输出为 `build/CorgiDesk.exe`，打包目录为 `dist/CorgiDesk-v0.14.0-beta.9`。具体测试和发布步骤见仓库中的 CONTRIBUTING.md。程序包内的 BUILD.txt 标明 Windows 签名状态，校验步骤见[下载验证](SIGNING.md)。
 
 CorgiDesk 是独立项目，按 [GNU GPL v2 或更高版本](LICENSE) 发布。依赖和版权说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。

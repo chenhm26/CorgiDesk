@@ -10,8 +10,8 @@
 
 先在下载目录运行 `sha256sum -c SHA256SUMS` 验证完整交付目录。软件包未签名。选择一种方式即可。
 
-- 推荐使用 DEB。在软件包所在目录运行 `sudo apt install ./CorgiDesk-v0.14.0-beta.6-linux-x86_64.deb`。从应用菜单打开 CorgiDesk，或执行 `CorgiDesk`。卸载前可在最近连接中清空记录，再执行 `sudo apt remove corgidesk`。
-- AppImage 已包含 Qt。先执行 `chmod +x CorgiDesk-v0.14.0-beta.6-linux-x86_64.AppImage`，再运行 `./CorgiDesk-v0.14.0-beta.6-linux-x86_64.AppImage`。没有 FUSE 时在末尾加 `--appimage-extract-and-run`。卸载时删除文件即可。
+- 推荐使用 DEB。在软件包所在目录运行 `sudo apt install ./CorgiDesk-v0.14.0-beta.9-linux-x86_64.deb`。从应用菜单打开 CorgiDesk，或执行 `CorgiDesk`。卸载前可在最近连接中清空记录，再执行 `sudo apt remove corgidesk`。
+- AppImage 已包含 Qt。先执行 `chmod +x CorgiDesk-v0.14.0-beta.9-linux-x86_64.AppImage`，再运行 `./CorgiDesk-v0.14.0-beta.9-linux-x86_64.AppImage`。没有 FUSE 时在末尾加 `--appimage-extract-and-run`。卸载时删除文件即可。
 
 需要图形桌面和中文字体。可用 `QT_QPA_PLATFORM=xcb CorgiDesk` 或 `QT_QPA_PLATFORM=wayland CorgiDesk` 选择对应的已运行桌面。系统密钥环不可用时，仍可正常连接。
 
@@ -50,4 +50,4 @@ QT_QPA_PLATFORM=xcb xvfb-run -a /usr/bin/python3 tests/linux_ui.py build/linux_u
 
 ## English
 
-Build the preview from the project root using the commands above. If you have a local package, install the DEB with `sudo apt install ./CorgiDesk-v0.14.0-beta.6-linux-x86_64.deb` or mark the AppImage executable and run it. Choose **EN** in the header. Use a trusted network and an authorized Mac with Screen Sharing enabled. Mac identity is unverified. This preview supports encrypted standard desktop sessions. File transfer, high performance video and remote audio are unavailable. Passwords are never saved. Address and username storage requires explicit selection and Secret Service. Clipboard sharing is off for every new connection.
+Build the preview from the project root using the commands above. If you have a local package, install the DEB with `sudo apt install ./CorgiDesk-v0.14.0-beta.9-linux-x86_64.deb` or mark the AppImage executable and run it. Choose **EN** in the header. Use a trusted network and an authorized Mac with Screen Sharing enabled. Mac identity is unverified. This preview supports encrypted standard desktop sessions. File transfer, high performance video and remote audio are unavailable. Passwords are never saved. Address and username storage requires explicit selection and Secret Service. Clipboard sharing is off for every new connection.
