@@ -4,11 +4,44 @@
 
 ## 简体中文
 
-截至 2026-12-28，以下真机测试使用同一台 Apple M6 Mac mini。每行只说明当次验证的功能。开发预览的结果不能直接套用到公开下载。
+截至 2026 年 12 月 29 日，以下测试使用同一台 M6 Mac mini。系统更新前后的记录分开列出。欢迎[反馈其他机型或连接问题](https://github.com/chenhm26/CorgiDesk/discussions/2)。请注明应用版本、电脑系统、Mac 机型、连接方式和实际结果。经同意后匿名整理，社区反馈与项目实测分开列出。
+
+### 公开版连接记录
+
+[0.14.0-beta.33 公开下载](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33)的 Windows EXE SHA-256 为 `331bcbb4a14ceca749d9cfd8fef4df065c7c615daee5f75e4173d88e2ac0a7ac`。
+
+| 连接端与 Mac 系统 | 首次出画面 | 同进程重连 | 验证内容 |
+| --- | ---: | ---: | --- |
+| Windows 11 x64 · macOS 27.3 | 1.217 秒 | 0.776 秒 | 共享原屏，1920 × 1080。模拟输入法提交的中文只出现一次。上传小文件并取回修改版，两端校验一致。 |
+| Debian 12 · macOS 27.3 | 1.211 秒 | 0.768 秒 | 安装 DEB 后在 Xvfb 中连接真实 Mac，核对加密首屏、重连和请求锁屏。 |
+| Debian 12 · macOS 27.3 | 1.208 秒 | 0.765 秒 | 在 Xvfb 中运行解包后的 AppImage，验证范围同上。 |
+
+每种程序只测一轮。从提交连接计到首次出画面，可能只看到登录窗口，解锁另计。Linux 文件互传和实际音频设备未在这轮真机测试中验证。**普通断开后 Mac 仍处于解锁状态。** 第二次连接时先请求锁屏，再断开，三次均核对到锁定标志。[离开前如何检查](AWAY.md)
 
 ### 虚拟屏实测
 
-**beta.31 本地预览** · Windows 11 x64，缩放 125% · macOS 27.3 · 私网，兼容 TCP，均衡预设。公开版 beta.9 没有这个 TCP 虚拟屏选项。
+**beta.33 公开版** · Windows 11 x64（缩放 125%）连接 M6 Mac mini（macOS 27.3.1）。两端均接网线，分处两个网络。分别使用可路由的私网地址和 Tailscale 地址，画质选「均衡」。以下每行各测一次。
+
+| 连接方式 | 实际像素 | 30 秒内位置变化 | 局部动画 | 按键中位数 | P95 | 最慢一次 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 私网地址 · 共享原屏 | 1920 × 1080 | 138 | 4.6 fps | 83.4 ms | 115.5 ms | 119.9 ms |
+| 私网地址 · 兼容 TCP 虚拟屏 | 1600 × 900 | 83 | 2.8 fps | 242.9 ms | 535.3 ms | 3590.8 ms |
+| Tailscale 直连 · 共享原屏 | 1920 × 1080 | 96 | 3.2 fps | 81.5 ms | 116.2 ms | 122.5 ms |
+| Tailscale 直连 · 兼容 TCP 虚拟屏 | 1600 × 900 | 897 | **29.9 fps** | **111.5 ms** | 129.9 ms | 130.6 ms |
+| 重启后复测 · 私网地址 · 共享原屏 | 1920 × 1080 | 780 | 26.0 fps | 78.9 ms | 98.8 ms | 116.6 ms |
+| 重启后复测 · Tailscale 直连 · 共享原屏 | 1920 × 1080 | 670 | 22.3 fps | 68.6 ms | 113.0 ms | 116.5 ms |
+
+**怎么测**　Mac 测试窗口以 30 Hz 为目标移动白条。从 Windows 客户端窗口采样，白条每变一次位置计一次，除以 30 秒。抽样可能漏帧，不能代表全屏视频或显示器刷新率。每组另发送 30 次右方向键，计时从 Windows 发出按键消息到读出 Mac 上色块变色，包含取样等待。每组都核对了 30 次按下和松开。P95 取从快到慢第 29 次。数值四舍五入到一位小数。
+
+**读表时注意**　前两组采样时 Windows 还在跑回归测试，其余各组在回归结束后测。两条线路的原屏结果都出现了较大波动。线路、时间和负载不同，不能据此判断哪种连接更快，也无法确定重启是否改善了表现。Tailscale 的 10 次直连探测在 9–12 ms 之间，探测时间与按键回显分开计算。
+
+**高性能 UDP**　使用跨网私网地址时，约 14.5 秒后出现 `MEDIA_NO_UDP`。点击「改用兼容 TCP」后，密码框为空，客户端没有自动登录。
+
+用 Tailscale 地址连接三次，均收到 1600 × 900 的 H.264 画面，解锁后均未取得可用的动画样本。两次复查时路径为 `direct`，Windows 的已绘制计数分别在约 9 秒和 8.5 秒内没有增加。第三次关闭了「H.264 优先硬解」，仍收到视频包，画面未恢复。一次开启声音后显示 AAC，未核实扬声器输出。建议画面停住时手动改用兼容 TCP，Mac 声音随之不可用。[从外网连接与排查](TAILSCALE.md)
+
+**虚拟屏尺寸**　兼容 TCP 下，两端核对到 1× 的 1600 × 900。Retina 2× 分别测到 1280 × 720 逻辑点对应 2560 × 1440 像素、1920 × 1080 逻辑点对应 **3840 × 2160 像素**。这是本次验证的最高尺寸。2× 只查了尺寸，未测帧率和按键。切回 1× 后再断开，复查恢复到原屏 1920 × 1080。
+
+**beta.31 本地预览** · Windows 11 x64，缩放 125% · macOS 27.3 · 私网，兼容 TCP，均衡预设。以下为历史点击样本。
 
 | 测量项目 | 结果 |
 | --- | --- |
@@ -17,9 +50,20 @@
 | Retina 2×，目标 1280 × 720 逻辑点 | Mac 确认 1280 × 720 逻辑点，Windows 收到 2560 × 1440 像素。仅查看锁屏画面，未测此档帧率和点击 |
 | Retina 2×，目标 800 × 450 逻辑点 | 这次 Mac 仍返回 1600 × 900 逻辑点和相同像素数，未切到 2× |
 
-帧率取「连接详情 → Windows 已绘制」增量除以时间。点击从 Windows 发出按下消息计到读出 Mac 测试窗口的变色标记，包含取样等待。P95 是 30 个数从小到大排第 29 个。仅一次局部动画样本，不能推算全屏视频、其他网络或实体屏的表现。
+beta.31 的帧率取「连接详情 → Windows 已绘制」增量除以时间，可能包含局部重绘。点击从 Windows 发出按下消息计到读出 Mac 测试窗口的变色标记，包含取样等待。与 beta.33 的位置变化和按键测试口径不同，请勿直接比较。
 
 **用完虚拟屏**　在会话内已切回 1600 × 900。断开后短时间内仍看到额外显示器，稍后复查已恢复原来的两路镜像。立即重连时先核对布局和指针位置。[查看实际尺寸的方法](USER_GUIDE.md#核对-retina-尺寸)
+
+### 选择连接工具
+
+以下是产品说明和公开报道。其他工具未在本轮同机测试，套餐标注的帧率不能与上面的动画样本直接比较。
+
+| 工具 | 选择时先确认 |
+| --- | --- |
+| CorgiDesk | 在 Windows 上用 Mac 自带的屏幕共享，可信局域网内无需注册。跨网需要已有的可达网络。 |
+| [TigerVNC](https://github.com/TigerVNC/tigervnc) | 开源的跨平台 VNC 客户端和服务端。已有 VNC 服务时，核对它支持的认证方式。 |
+| [RealVNC Connect Lite](https://www.realvnc.com/en/connect/plan/lite/) | 有免费非商业用途方案。涉及工作时请查看[适用范围](https://help.realvnc.com/hc/en-us/articles/360029954811-What-is-non-commercial-use)。 |
+| [UU 远程](https://www.ithome.com/1/036/865.htm) | 据 IT 之家报道，免费档标称 30 帧/秒。具体权限请以当前客户端为准。 |
 
 ### 按设备和版本查看
 
@@ -48,11 +92,44 @@
 
 ## English
 
-These checks used one Apple M6 Mac mini as of 28 December 2026. Each result applies only to the indicated build and scenario.
+As of 29 December 2026, we have tested one M6 Mac mini. We list each macOS version separately. [Report another setup or a failed connection](https://github.com/chenhm26/CorgiDesk/discussions/2). Include the app version, operating systems, Mac model, connection type and outcome. With permission, we'll summarize reports anonymously and separate them from our own tests.
+
+### Public build connection checks
+
+The Windows EXE in [public 0.14.0-beta.33](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) has SHA-256 `331bcbb4a14ceca749d9cfd8fef4df065c7c615daee5f75e4173d88e2ac0a7ac`.
+
+| Client and Mac OS version | First picture | Reconnect in the same process | What we checked |
+| --- | ---: | ---: | --- |
+| Windows 11 x64 · macOS 27.3 | 1.217 s | 0.776 s | Share Mac screen at 1920 × 1080. A simulated Chinese IME commit appeared once. A small upload and the edited return file both matched their checksums. |
+| Debian 12 · macOS 27.3 | 1.211 s | 0.768 s | Installed DEB under Xvfb, connected to a real Mac. Encrypted desktop, reconnect and lock request. |
+| Debian 12 · macOS 27.3 | 1.208 s | 0.765 s | Extracted AppImage under Xvfb. Same checks as the DEB. |
+
+One run per build. Timing starts at Connect and stops at the first picture, which may show the login window. Unlock time is separate. We didn't test Linux file transfers or audio devices against the Mac in this run. **Disconnecting left the Mac unlocked.** On the second connection, all three clients requested a lock and we confirmed the lock indicator before disconnecting. [Check before leaving](AWAY.en.md)
 
 ### Virtual display measurements
 
-**beta.31 local preview** · Windows 11 x64 at 125% scaling · macOS 27.3 · Private network, Compatible TCP, Balanced. The public beta.9 download lacks the TCP virtual display option.
+**Public beta.33** · Windows 11 x64 at 125% scaling and an M6 Mac mini on macOS 27.3.1. Both used Ethernet on separate networks. We selected Balanced and ran each case once, using either a routed private address or the Mac's Tailscale address.
+
+| Connection | Pixels | Changes in 30 s | Small animation | Median key feedback | P95 | Slowest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Private address · Share Mac screen | 1920 × 1080 | 138 | 4.6 fps | 83.4 ms | 115.5 ms | 119.9 ms |
+| Private address · Compatible TCP virtual display | 1600 × 900 | 83 | 2.8 fps | 242.9 ms | 535.3 ms | 3590.8 ms |
+| Direct Tailscale · Share Mac screen | 1920 × 1080 | 96 | 3.2 fps | 81.5 ms | 116.2 ms | 122.5 ms |
+| Direct Tailscale · Compatible TCP virtual display | 1600 × 900 | 897 | **29.9 fps** | **111.5 ms** | 129.9 ms | 130.6 ms |
+| After restart · Private address · Share Mac screen | 1920 × 1080 | 780 | 26.0 fps | 78.9 ms | 98.8 ms | 116.6 ms |
+| After restart · Direct Tailscale · Share Mac screen | 1920 × 1080 | 670 | 22.3 fps | 68.6 ms | 113.0 ms | 116.5 ms |
+
+**Method**　A small bar moved in a Mac test window at a target of 30 Hz. We counted changes in its position sampled from the Windows client window over 30 seconds. Sampling can miss frames. This measures a small animation only. For each of 30 Right Arrow presses, we timed the Windows key message to the first sample showing a color change on the Mac. The times include sampling delay. We verified 30 presses and releases per case. P95 is the 29th fastest reading. Values are rounded to one decimal place.
+
+**Limits**　Other regression tests ran on Windows during the first two samples and finished before the remaining runs. Results for Share Mac screen varied considerably on both routes. We can't rank the routes or attribute the change to a restart. Ten direct Tailscale probes took 9–12 ms each, a separate network measurement.
+
+**High Performance UDP**　The private route returned `MEDIA_NO_UDP` after about 14.5 seconds. After we clicked **Use Compatible TCP**, the password field was empty and the client did not retry sign-in.
+
+All three Tailscale sessions received a 1600 × 900 H.264 picture. None yielded a usable animation sample after unlock. Two checks showed a `direct` route while the Windows draw count stayed flat for about 9 and 8.5 seconds respectively. On the third run, with preferred H.264 hardware decoding off, video packets still arrived but the picture stalled. Enabling sound once showed AAC. Speaker output remains unverified. If the picture stalls, switch manually to Compatible TCP, which carries no Mac audio. [Remote setup and troubleshooting](TAILSCALE.en.md)
+
+**Virtual display sizes**　We confirmed 1600 × 900 at 1× on both ends over Compatible TCP. Retina 2× produced 2560 × 1440 pixels at 1280 × 720 points and **3840 × 2160 pixels** at 1920 × 1080 points, the largest size verified here. We checked size only at 2×. After switching back to 1× and disconnecting, we confirmed the original 1920 × 1080 display returned.
+
+**beta.31 local preview** · Windows 11 x64 at 125% scaling · macOS 27.3 · Private network, Compatible TCP, Balanced. These are historical click measurements.
 
 | Measurement | Result |
 | --- | --- |
@@ -61,9 +138,20 @@ These checks used one Apple M6 Mac mini as of 28 December 2026. Each result appl
 | Retina 2× targeting 1280 × 720 points | The Mac confirmed 1280 × 720 points. Windows received 2560 × 1440 pixels. We only verified the display size while locked. Frame rate and clicks at 2× remain untested. |
 | Retina 2× targeting 800 × 450 points | The Mac kept 1600 × 900 points at 1600 × 900 pixels. This change to 2× did not take effect. |
 
-We divided the change in **Connection details → Windows drawn** by elapsed time. Click timing starts when Windows sends a button press and ends when the viewer shows a color change in the Mac test window. It includes sampling overhead. P95 is the 29th of 30 sorted times. This one small animation cannot predict full-screen video, other networks or physical monitor performance.
+In beta.31 we divided the change in **Connection details → Windows drawn** by elapsed time. This can include partial redraws. We timed mouse presses to the first observed color change, including sampling overhead. The beta.33 position and keyboard measurements use a different method, so the results aren't directly comparable.
 
 **After using a virtual display** we restored the 1600 × 900 preset in the session. The Mac still reported extra displays shortly after disconnecting. A later check confirmed the original mirrored pair. If you reconnect immediately, check the layout and pointer position first. [Check actual sizes](USER_GUIDE.en.md#check-retina-dimensions)
+
+### Choosing a client
+
+These are product descriptions and published reports. We didn't benchmark the other tools on this Mac. A plan's advertised frame rate cannot be compared directly with the animation samples above.
+
+| Tool | What to check |
+| --- | --- |
+| CorgiDesk | Connect from Windows to the Mac's built-in Screen Sharing. You don't need an account with CorgiDesk on a trusted LAN. Remote access requires a network path to the Mac. |
+| [TigerVNC](https://github.com/TigerVNC/tigervnc) | An open-source, cross-platform VNC client and server. Check which authentication methods your existing VNC service supports. |
+| [RealVNC Connect Lite](https://www.realvnc.com/en/connect/plan/lite/) | A free plan for non-commercial use. Review [what qualifies](https://help.realvnc.com/hc/en-us/articles/360029954811-What-is-non-commercial-use) before using it for work. |
+| [UU Remote](https://www.ithome.com/1/036/865.htm) | IT Home reports an advertised rate of 30 frames per second for the free tier. Check the current app for plan details. |
 
 ### Checks by device and build
 

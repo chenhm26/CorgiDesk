@@ -16,20 +16,33 @@ CorgiDesk 免费开源，无需购买或激活。请从 [GitHub 官方发布页]
 
 EXE 暂无 Windows 数字签名，首次运行可能出现 [SmartScreen 提示](SIGNING.md#smartscreen-提示)。
 
-| 你的设备 | [兼容性实测](COMPATIBILITY.md) · 同一台 Mac mini，macOS 27.3 |
+**[跨网实测 · 公开版 beta.33](COMPATIBILITY.md#虚拟屏实测)**　Windows 11 x64 通过 Tailscale 直连 M6 Mac mini（macOS 27.3.1）。两端接网线，分处两个网络。
+
+| 连接方式 | 30 秒局部动画 | 30 次按键回显中位数 |
+| --- | ---: | ---: |
+| 共享原屏 · 1920 × 1080 | 3.2 fps | 81.5 ms |
+| 重启后复测原屏 · 1920 × 1080 | 22.3 fps | 68.6 ms |
+| 兼容 TCP 虚拟屏 · 1600 × 900 | 29.9 fps | 111.5 ms |
+| 高性能 UDP 虚拟屏 · 1600 × 900 | 解锁后画面停住 | 未测得 |
+
+每项只代表本次线路和画面。兼容 TCP 下，Retina 2× 最高实测 **3840 × 2160** 像素，未测 4K 帧率。
+
+[出门在外怎么连](TAILSCALE.md) · [锁屏、睡眠与重启](AWAY.md) · [快捷键速查](SHORTCUTS.md) · [与 TigerVNC、RealVNC 和 UU 远程对照](COMPATIBILITY.md#选择连接工具)
+
+| 已验证配置 | [同一台 M6 Mac mini 的其他测试](COMPATIBILITY.md) |
 | --- | --- |
-| Windows 10 / Windows 11 x64 | beta.9 合并预览均通过登录、重连和模拟中文输入。Win11 另测小文件往返。 |
-| Intel Mac、其他 macOS 大版本 | 尚未验证。实体多屏混合缩放也待测。 |
+| Windows 11 x64 · macOS 27.3 | 公开版 beta.33 共享原屏首次出画面 **1.217 秒**，重连 **0.776 秒**，不含解锁。中文输入和小文件往返通过。 |
+| Windows 10 x64 · macOS 27.3 | beta.9 本地预览通过登录、重连和模拟中文输入，尚未复测 beta.33。 |
 
-**[beta.31 本地预览实测](COMPATIBILITY.md#虚拟屏实测)** · 私网 TCP 虚拟屏 1600 × 900（1×），局部动画 **29.9 fps**，30 次点击回显中位数 **103.1 ms**。另测 Retina 2×，1280 × 720 逻辑点成功渲染为 2560 × 1440 像素，800 × 450 逻辑点未生效。
+**普通断开后，Mac 可能仍处于解锁状态。** 请先请求锁屏并检查结果。
 
-[用 Tailscale 从外网连接](TAILSCALE.md) · [锁屏、睡眠和重启](AWAY.md) · [快捷键速查](SHORTCUTS.md)
+[反馈你的设备和连接结果](https://github.com/chenhm26/CorgiDesk/discussions/2)。尤其欢迎 Intel Mac、MacBook 和其他 macOS 版本。连不上也欢迎反馈。
 
 **30 秒操作示意** · 在 Mac 上修改骑行计划，再把文件带回 Windows。动图使用示例数据，最后在资源管理器粘贴的画面为示意。
 
 <img src="docs/first-session.gif" width="820" alt="连接已保存的 Mac，先只开启文字互传，粘贴骑行计划，把时间改成十点并保存。允许本次共享文件后，把 Ride.txt 复制回 Windows。">
 
-**想请 5–10 位新用户试一次。** 5 分钟内能自己连上、看到桌面并退出吗？[告诉我们结果或卡住的那一步](https://github.com/chenhm26/CorgiDesk/issues/new?template=first_connection.md)。请带上软件版本、Windows 版本、Mac 芯片和 macOS 版本，别贴地址、账号或密码。
+**第一次使用？** 试试能否在 5 分钟内独立连上、认出桌面并断开。也可用[首次连接表单](https://github.com/chenhm26/CorgiDesk/issues/new?template=first_connection.md)记录结果。只需选一个地方反馈，请勿贴地址、账号、日志或截图。
 
 ## 从 Windows 首次连接
 

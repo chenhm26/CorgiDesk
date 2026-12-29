@@ -16,20 +16,33 @@ CorgiDesk is free and open source. No purchase or activation is required. Get of
 
 The EXE has no Windows code signature. You may see a [SmartScreen warning](SIGNING.md#smartscreen-on-windows).
 
-| Your setup | [Compatibility checks](COMPATIBILITY.md#english) on one Mac mini running macOS 27.3 |
+**[Across networks on public beta.33](COMPATIBILITY.md#virtual-display-measurements)**　Windows 11 x64 connected directly over Tailscale to an M6 Mac mini running macOS 27.3.1. Both used Ethernet on separate networks.
+
+| Mode | Small animation over 30 s | Median feedback for 30 key presses |
+| --- | ---: | ---: |
+| Share Mac screen · 1920 × 1080 | 3.2 fps | 81.5 ms |
+| Share Mac screen after restart · 1920 × 1080 | 22.3 fps | 68.6 ms |
+| Compatible TCP virtual display · 1600 × 900 | 29.9 fps | 111.5 ms |
+| High Performance UDP virtual display · 1600 × 900 | Picture stalled after unlock | Unavailable |
+
+These results apply to this route and workload. Separately, we verified up to **3840 × 2160** pixels at Retina 2× over Compatible TCP. We didn't measure 4K frame rate.
+
+[Connect over Tailscale](TAILSCALE.en.md) · [Lock, sleep and restart](AWAY.en.md) · [Keyboard shortcuts](SHORTCUTS.en.md) · [Compare TigerVNC, RealVNC and UU Remote](COMPATIBILITY.md#choosing-a-client)
+
+| Tested setup | [Other checks on the same M6 Mac mini](COMPATIBILITY.md#english) |
 | --- | --- |
-| Windows 10 / Windows 11 x64 | Both passed sign-in, reconnect and simulated Chinese input on a beta.9 preview. A small file also made a round trip on Windows 11. |
-| Intel Macs, other macOS major versions | Untested. Physical displays with mixed scaling also need testing. |
+| Windows 11 x64 · macOS 27.3 | On public beta.33, Share Mac screen showed the first picture in **1.217 s** and reconnected in **0.776 s**, excluding unlock time. Chinese input and a small file round trip worked. |
+| Windows 10 x64 · macOS 27.3 | A beta.9 local preview passed sign-in, reconnect and simulated Chinese input. We haven't retested this setup on beta.33. |
 
-**[beta.31 local preview measurements](COMPATIBILITY.md#virtual-display-measurements)** · A small animation averaged **29.9 fps** on a private-network TCP virtual display at 1600 × 900 (1×). Median feedback for 30 clicks was **103.1 ms**. Separately, Retina 2× worked at 1280 × 720 points (2560 × 1440 pixels) but failed at 800 × 450 points.
+**Disconnecting can leave the Mac unlocked.** Request a lock first and verify the result.
 
-[Connect over Tailscale](TAILSCALE.en.md) · [Lock, sleep and restart](AWAY.en.md) · [Keyboard shortcuts](SHORTCUTS.en.md)
+[Report your setup and result](https://github.com/chenhm26/CorgiDesk/discussions/2). We're looking for Intel Macs, MacBooks and other macOS versions. Failed connections help too.
 
 **30-second demo** · Edit a cycling plan on the Mac and bring it back to Windows. The demo uses sample data and illustrates the final paste in File Explorer.
 
 <img src="docs/first-session.gif" width="820" alt="Connect to a saved Mac, share text only, paste the plan, change the time to 10:00 and save. Allow files for this session, then copy Ride.txt back to Windows.">
 
-**Trying this for the first time?** We’re looking for 5–10 people to try connecting, viewing the desktop and disconnecting in five minutes. [Tell us what worked or where you stopped](https://github.com/chenhm26/CorgiDesk/issues/new?template=first_connection.md). Include the app version, Windows version, Mac chip and macOS version. Leave out addresses and credentials.
+**First time here?** Try connecting, identifying the desktop and disconnecting on your own in five minutes. You can also use the [first connection form](https://github.com/chenhm26/CorgiDesk/issues/new?template=first_connection.md). One report is enough. Omit addresses, credentials, logs and screenshots.
 
 ## Connect from Windows
 

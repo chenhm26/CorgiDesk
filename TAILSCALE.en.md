@@ -2,7 +2,9 @@
 
 [Home](README.md) · [Mac setup](MAC_SETUP.en.md) · [Access while away](AWAY.en.md) · [简体中文](TAILSCALE.md)
 
-This optional CorgiDesk guide uses Tailscale to connect two computers over a private network. CorgiDesk still uses built-in Mac Screen Sharing. A trusted LAN or an existing VPN with a route to your Mac works without Tailscale. **Keep port 5900 off the public internet.**
+If your Windows PC can already reach the Mac on a trusted LAN or VPN, enter the Mac’s private address directly. Otherwise, Tailscale can connect the computers over a private network. CorgiDesk still uses built-in Mac Screen Sharing. **Keep port 5900 off the public internet.**
+
+**If work devices block installation**, check whether your organization permits access to personal devices. Use an approved VPN that can reach your Mac. If there’s no approved route, use a personal device and network where this is permitted.
 
 ## Set up and test
 
@@ -10,7 +12,11 @@ This optional CorgiDesk guide uses Tailscale to connect two computers over a pri
 2. **Join the same Tailscale network.** Install Tailscale for [Windows](https://tailscale.com/download/windows) and [Mac](https://tailscale.com/download/mac). Sign in and approve the system prompts. For personal use, you can use the same account on both. On managed devices, check installation permission, device approval and rules allowing this Windows PC to reach Screen Sharing on this Mac.
 3. **Copy the Mac’s address.** Identify the Mac in the Tailscale device list. Copy its Tailscale IPv4 address, usually starting with `100.`, or use its [MagicDNS name](https://tailscale.com/docs/how-to/connect-to-devices) if enabled. Avoid the PC’s own address, the router’s public address and LAN-only `.local` names.
 4. **Try another network.** Leave the Mac awake, signed in and online. Switch Windows to a phone hotspot. Check that both devices are connected to Tailscale. Type the Mac’s address into CorgiDesk and click **Test connection**. The default is TCP 5900. You can skip nearby discovery.
-5. **Verify the device and sign in.** Choose **Share Mac screen**. In the older beta.9, choose **Standard**. Enter your Mac short username and Mac login password. Start in view-only mode. Check the desktop before enabling control. The test checks a service response. It cannot confirm device identity or account access.
+5. **Verify the device and sign in.** Choose **Share Mac screen**. Enter your Mac short username and Mac login password. Start in view-only mode. Check the desktop before enabling control. The test checks a service response. It cannot confirm device identity or account access.
+
+## Hear your Mac
+
+Disconnect and choose **Virtual display → Customize → High perf. UDP**. Reconnect and turn on sound in the session. It starts muted. Make sure no one is working at the Mac because its physical display may go dark. If you hear nothing, check mute, the Windows output device and **Connection details**. AAC indicates that the viewer recognized an audio stream.
 
 ## Find where a connection stops
 
@@ -37,11 +43,19 @@ Test-NetConnection -ComputerName $macAddress -Port 5900 -InformationLevel Quiet
 
 | CorgiDesk build | If High Performance has no picture |
 | --- | --- |
+| beta.33 | Click **Use Compatible TCP** to keep a virtual display or **Share Mac screen** for the existing desktop. If the Mac does not confirm the virtual display, use **Share Mac screen**. |
 | Older beta.9 | Click **Use standard mode** or choose **Standard** on the connection page. Try **Low bandwidth** if needed. |
-| Current beta.33 | Click **Use Compatible TCP** to keep a virtual display or **Share Mac screen** for the existing desktop. If the Mac does not confirm the virtual display, use **Share Mac screen**. |
 
-**Recheck the target, enter the password and connect again.** The client does not retry sign-in automatically. These alternatives have no Mac audio. A virtual display may temporarily blank the physical screen. Check that nobody is using the Mac in person.
+**Recheck the target, enter the password and connect again.** The client does not retry sign-in automatically. Neither TCP option carries Mac audio. If the picture stalls after unlock, disconnect, choose **Compatible TCP** on the connection page and reconnect.
 
 Before leaving, try reconnecting after a lock. Verify locally that authentication is still required after disconnecting. [Tailscale on macOS runs in the user session](https://tailscale.com/docs/how-to/run-unattended). Signing out or restarting can cut off access. Avoid testing a remote restart without a backup route.
 
-**Test scope**　The menus and error paths match the two client builds. [UDP failure and TCP recovery](COMPATIBILITY.md#english) were observed on other routed networks. This Tailscale walkthrough still needs an end-to-end test. When reporting a problem, share the error code, version and route type. Omit addresses, device names and accounts.
+## What happened in our test
+
+We connected Windows 11 to macOS 27.3.1 across networks using Tailscale. On public beta.33, all three High Performance UDP sessions received an H.264 picture. One showed AAC when we enabled sound. We didn't check speaker output. None yielded a usable animation sample after unlock. Two checks showed a stalled picture even though the route remained `direct`.
+
+In a separate Compatible TCP session, a small animation on a 1600 × 900 virtual display reached **29.9 fps**. Median key feedback was **111.5 ms**. TCP carries no Mac audio. We didn't observe a DERP relay, so frame rate and sound over DERP remain untested. [Measurements by route](COMPATIBILITY.md#virtual-display-measurements)
+
+**Connected but unreachable after a restart?** In one test, registration timed out on the Mac. Check that a user is signed in and you have local help or another way in. Quit and reopen Tailscale on the Mac, wait for both devices to appear online and test again. This restored a direct connection and desktop access in our test.
+
+When reporting a problem, share the error code, version and route type. Omit addresses, device names and accounts.
