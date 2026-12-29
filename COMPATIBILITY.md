@@ -20,7 +20,20 @@
 
 ### 虚拟屏实测
 
-**beta.33 公开版** · Windows 11 x64（缩放 125%）连接 M6 Mac mini（macOS 27.3.1）。两端均接网线，分处两个网络。分别使用可路由的私网地址和 Tailscale 地址，画质选「均衡」。以下每行各测一次。
+**Tailscale 直连复测**　Windows 11 x64 与 M6 Mac mini（macOS 27.3.1），两端分别接入不同的有线网络。使用同一份公开版 beta.33，画质选「均衡」。开始时 Mac 的两路 4K 显示器处于镜像模式。每行各测一次，每组统计 30 秒局部动画和 30 次按键。
+
+| 模式和初始状态 | 实际像素 | 30 秒内位置变化 | 局部动画 | 按键中位数 | P95 | 最慢一次 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 高性能 UDP · 已解锁 | 1600 × 900 | 869 | 29.0 fps | 143.3 ms | 178.6 ms | 179.2 ms |
+| 高性能 UDP · 从锁屏进入 | 1600 × 900 | 868 | 28.9 fps | 142.1 ms | 160.8 ms | 177.3 ms |
+| 兼容 TCP · 从锁屏进入 | 1600 × 900 | 802 | 26.7 fps | 109.8 ms | 144.1 ms | 211.4 ms |
+| 共享原屏 · 现场解锁后 | 3840 × 2160 | 833 | 27.8 fps | 79.3 ms | 126.2 ms | 128.9 ms |
+
+前三行测的是虚拟屏，Windows 缩放为 125%。最后一行测的是共享原屏，Windows 缩放为 200%。首次连接 4K 原屏后尝试远程解锁，等待期间 Mac 仍显示锁定。表中这轮由现场人员先解锁。
+
+两次 UDP 续测都收到 H.264 画面。动画结束时，连接详情分别显示收到 1193 和 31762 个视频包，缺失均为 0。两次都能完成按键测试。更早的测试出现过停画，单靠锁屏状态无法解释这些差异。
+
+**较早的测试**　同一版本和设备，Mac 使用单屏 1920 × 1080。分别使用可路由的私网地址和 Tailscale 地址，画质选「均衡」。以下每行各测一次。
 
 | 连接方式 | 实际像素 | 30 秒内位置变化 | 局部动画 | 按键中位数 | P95 | 最慢一次 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -33,13 +46,15 @@
 
 **怎么测**　Mac 测试窗口以 30 Hz 为目标移动白条。从 Windows 客户端窗口采样，白条每变一次位置计一次，除以 30 秒。抽样可能漏帧，不能代表全屏视频或显示器刷新率。每组另发送 30 次右方向键，计时从 Windows 发出按键消息到读出 Mac 上色块变色，包含取样等待。每组都核对了 30 次按下和松开。P95 取从快到慢第 29 次。数值四舍五入到一位小数。
 
-**读表时注意**　前两组采样时 Windows 还在跑回归测试，其余各组在回归结束后测。两条线路的原屏结果都出现了较大波动。线路、时间和负载不同，不能据此判断哪种连接更快，也无法确定重启是否改善了表现。Tailscale 的 10 次直连探测在 9–12 ms 之间，探测时间与按键回显分开计算。
+**读表时注意**　较早测试的前两组采样时，Windows 还在跑回归测试，其余各组在回归结束后测。两条线路的原屏结果都出现了较大波动。线路、时间和负载不同，不能据此判断哪种连接更快，也无法确定重启是否改善了表现。Tailscale 的 10 次直连探测在 9–12 ms 之间，探测时间与按键回显分开计算。
 
 **高性能 UDP**　使用跨网私网地址时，约 14.5 秒后出现 `MEDIA_NO_UDP`。点击「改用兼容 TCP」后，密码框为空，客户端没有自动登录。
 
-用 Tailscale 地址连接三次，均收到 1600 × 900 的 H.264 画面，解锁后均未取得可用的动画样本。两次复查时路径为 `direct`，Windows 的已绘制计数分别在约 9 秒和 8.5 秒内没有增加。第三次关闭了「H.264 优先硬解」，仍收到视频包，画面未恢复。一次开启声音后显示 AAC，未核实扬声器输出。建议画面停住时手动改用兼容 TCP，Mac 声音随之不可用。[从外网连接与排查](TAILSCALE.md)
+早前用 Tailscale 地址连接三次，均收到 1600 × 900 的 H.264 画面，解锁后均未取得可用的动画样本。两次复查时路径为 `direct`，Windows 的已绘制计数分别在约 9 秒和 8.5 秒内没有增加。第三次关闭了「H.264 优先硬解」，仍收到视频包，画面未恢复。画面停住时可手动改用兼容 TCP，Mac 声音随之不可用。[从外网连接与排查](TAILSCALE.md)
 
-**虚拟屏尺寸**　兼容 TCP 下，两端核对到 1× 的 1600 × 900。Retina 2× 分别测到 1280 × 720 逻辑点对应 2560 × 1440 像素、1920 × 1080 逻辑点对应 **3840 × 2160 像素**。这是本次验证的最高尺寸。2× 只查了尺寸，未测帧率和按键。切回 1× 后再断开，复查恢复到原屏 1920 × 1080。
+**高性能模式的声音**　另开一次 Tailscale 直连，启用声音后连接详情显示 AAC。Mac 播放两段测试音，起点相隔 1600 ms。Windows 的 CorgiDesk 音频会话检测到两段信号，起点相隔 1594 ms。未试听扬声器，也未测试持续中继时的声音。
+
+**虚拟屏尺寸**　兼容 TCP 下，两端核对到 1× 的 1600 × 900。Retina 2× 分别测到 1280 × 720 逻辑点对应 2560 × 1440 像素、1920 × 1080 逻辑点对应 **3840 × 2160 像素**。这是本次验证的最高尺寸。2× 虚拟屏只查了尺寸，未测帧率和按键。切回 1× 后再断开，复查恢复到原屏 1920 × 1080。
 
 **beta.31 本地预览** · Windows 11 x64，缩放 125% · macOS 27.3 · 私网，兼容 TCP，均衡预设。以下为历史点击样本。
 
@@ -108,7 +123,20 @@ One run per build. Timing starts at Connect and stops at the first picture, whic
 
 ### Virtual display measurements
 
-**Public beta.33** · Windows 11 x64 at 125% scaling and an M6 Mac mini on macOS 27.3.1. Both used Ethernet on separate networks. We selected Balanced and ran each case once, using either a routed private address or the Mac's Tailscale address.
+**Direct Tailscale follow-up**　Windows 11 x64 and an M6 Mac mini on macOS 27.3.1 used Ethernet on separate networks. We used the same public beta.33 build and Balanced preset. The Mac started with two mirrored 4K displays. Each row covers one 30-second animation sample and 30 key presses.
+
+| Mode and initial state | Pixels | Changes in 30 s | Small animation | Median key feedback | P95 | Slowest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| High Performance UDP · Unlocked | 1600 × 900 | 869 | 29.0 fps | 143.3 ms | 178.6 ms | 179.2 ms |
+| High Performance UDP · Locked | 1600 × 900 | 868 | 28.9 fps | 142.1 ms | 160.8 ms | 177.3 ms |
+| Compatible TCP · Locked | 1600 × 900 | 802 | 26.7 fps | 109.8 ms | 144.1 ms | 211.4 ms |
+| Share Mac screen · Unlocked locally | 3840 × 2160 | 833 | 27.8 fps | 79.3 ms | 126.2 ms | 128.9 ms |
+
+Windows scaling was 125% for the first three rows (virtual displays) and 200% for the last row (the Mac’s existing 4K screen). The Mac stayed locked during our first remote unlock attempt on the 4K screen. For the sample above, someone unlocked the Mac locally.
+
+Both UDP follow-ups showed H.264 video. At the end of the animation, Connection details reported 1193 and 31762 video packets received respectively, with zero missing in both cases. Both sessions completed the key tests. Earlier sessions stalled, so lock state alone doesn't explain the difference.
+
+**Earlier runs**　The same build and devices, with a single 1920 × 1080 display on the Mac. We selected Balanced and ran each case once using either a routed private address or the Mac's Tailscale address.
 
 | Connection | Pixels | Changes in 30 s | Small animation | Median key feedback | P95 | Slowest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -121,13 +149,15 @@ One run per build. Timing starts at Connect and stops at the first picture, whic
 
 **Method**　A small bar moved in a Mac test window at a target of 30 Hz. We counted changes in its position sampled from the Windows client window over 30 seconds. Sampling can miss frames. This measures a small animation only. For each of 30 Right Arrow presses, we timed the Windows key message to the first sample showing a color change on the Mac. The times include sampling delay. We verified 30 presses and releases per case. P95 is the 29th fastest reading. Values are rounded to one decimal place.
 
-**Limits**　Other regression tests ran on Windows during the first two samples and finished before the remaining runs. Results for Share Mac screen varied considerably on both routes. We can't rank the routes or attribute the change to a restart. Ten direct Tailscale probes took 9–12 ms each, a separate network measurement.
+**Limits**　Other regression tests ran on Windows during the first two samples in the earlier table and finished before the remaining runs. Results for Share Mac screen varied considerably on both routes. We can't rank the routes or attribute the change to a restart. Ten direct Tailscale probes took 9–12 ms each, a separate network measurement.
 
 **High Performance UDP**　The private route returned `MEDIA_NO_UDP` after about 14.5 seconds. After we clicked **Use Compatible TCP**, the password field was empty and the client did not retry sign-in.
 
-All three Tailscale sessions received a 1600 × 900 H.264 picture. None yielded a usable animation sample after unlock. Two checks showed a `direct` route while the Windows draw count stayed flat for about 9 and 8.5 seconds respectively. On the third run, with preferred H.264 hardware decoding off, video packets still arrived but the picture stalled. Enabling sound once showed AAC. Speaker output remains unverified. If the picture stalls, switch manually to Compatible TCP, which carries no Mac audio. [Remote setup and troubleshooting](TAILSCALE.en.md)
+All three earlier Tailscale sessions received a 1600 × 900 H.264 picture. None yielded a usable animation sample after unlock. Two checks showed a `direct` route while the Windows draw count stayed flat for about 9 and 8.5 seconds respectively. On the third run, with preferred H.264 hardware decoding off, video packets still arrived but the picture stalled. If the picture stalls, switch manually to Compatible TCP, which carries no Mac audio. [Remote setup and troubleshooting](TAILSCALE.en.md)
 
-**Virtual display sizes**　We confirmed 1600 × 900 at 1× on both ends over Compatible TCP. Retina 2× produced 2560 × 1440 pixels at 1280 × 720 points and **3840 × 2160 pixels** at 1920 × 1080 points, the largest size verified here. We checked size only at 2×. After switching back to 1× and disconnecting, we confirmed the original 1920 × 1080 display returned.
+**Sound in High Performance mode**　In a separate direct Tailscale session, enabling sound showed AAC in Connection details. We played two test tones on the Mac, starting 1600 ms apart. The CorgiDesk audio session on Windows registered two signals starting 1594 ms apart. We did not check speaker output or sound over a sustained relay.
+
+**Virtual display sizes**　We confirmed 1600 × 900 at 1× on both ends over Compatible TCP. Retina 2× produced 2560 × 1440 pixels at 1280 × 720 points and **3840 × 2160 pixels** at 1920 × 1080 points, the largest size verified here. We checked only the size of the 2× virtual display. After switching back to 1× and disconnecting, we confirmed the original 1920 × 1080 display returned.
 
 **beta.31 local preview** · Windows 11 x64 at 125% scaling · macOS 27.3 · Private network, Compatible TCP, Balanced. These are historical click measurements.
 

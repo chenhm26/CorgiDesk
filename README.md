@@ -20,12 +20,13 @@ The EXE has no Windows code signature. You may see a [SmartScreen warning](SIGNI
 
 | Mode | Small animation over 30 s | Median feedback for 30 key presses |
 | --- | ---: | ---: |
-| Share Mac screen · 1920 × 1080 | 3.2 fps | 81.5 ms |
-| Share Mac screen after restart · 1920 × 1080 | 22.3 fps | 68.6 ms |
-| Compatible TCP virtual display · 1600 × 900 | 29.9 fps | 111.5 ms |
-| High Performance UDP virtual display · 1600 × 900 | Picture stalled after unlock | Unavailable |
+| Compatible TCP virtual display · Started locked | 26.7 fps | 109.8 ms |
+| High Performance UDP virtual display · Started locked | 28.9 fps | 142.1 ms |
+| High Performance UDP virtual display · Unlocked | 29.0 fps | 143.3 ms |
+| Share Mac screen · Unlocked locally, 3840 × 2160 | 27.8 fps | 79.3 ms |
+| Share Mac screen · Two earlier runs at 1920 × 1080 | 3.2 fps / 22.3 fps | 81.5 ms / 68.6 ms |
 
-These results apply to this route and workload. Separately, we verified up to **3840 × 2160** pixels at Retina 2× over Compatible TCP. We didn't measure 4K frame rate.
+We counted visible changes in a bar’s position on Windows. The bar moved at a target of 30 Hz. All virtual displays in the table ran at 1600 × 900. Both UDP follow-ups completed. Earlier sessions stalled after unlock. If this happens, switch manually to Compatible TCP. Load and display layout varied between runs. We also verified a **3840 × 2160** Retina 2× virtual display over Compatible TCP. We checked only its size.
 
 [Connect over Tailscale](TAILSCALE.en.md) · [Lock, sleep and restart](AWAY.en.md) · [Keyboard shortcuts](SHORTCUTS.en.md) · [Compare TigerVNC, RealVNC and UU Remote](COMPATIBILITY.md#choosing-a-client)
 

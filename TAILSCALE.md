@@ -52,9 +52,11 @@ Test-NetConnection -ComputerName $macAddress -Port 5900 -InformationLevel Quiet
 
 ## 这台 Mac 上测到了什么
 
-Windows 11 和 macOS 27.3.1 跨网使用 Tailscale。公开版 beta.33 三次高性能 UDP 连接都收到 H.264 画面，一次打开声音后显示 AAC，未核对扬声器。解锁后没能完成动画采样。两次复查时路径仍为 `direct`，画面已经停住。
+Windows 11 与 macOS 27.3.1 跨网使用公开版 beta.33。Tailscale 直连时，两次高性能 UDP 续测都完成了 1600 × 900 的局部动画和按键测试。Mac 已解锁时测到 **29.0 fps**、按键回显中位数 **143.3 ms**。从锁屏进入时为 **28.9 fps**、**142.1 ms**。同一布局从锁屏进入兼容 TCP，测到 **26.7 fps**、**109.8 ms**。
 
-另接一次兼容 TCP 虚拟屏，1600 × 900 的局部动画测到 **29.9 fps**，按键回显中位数 **111.5 ms**，无 Mac 声音。[查看测量方法和其他线路](COMPATIBILITY.md#虚拟屏实测)
+早前的三次 UDP 连接都收到 H.264 画面，但解锁后没有完成采样。两次复查时路径仍为 `direct`，画面已经停住。另一次独立的兼容 TCP 测试达到 29.9 fps，无 Mac 声音。[查看各轮数据和限制](COMPATIBILITY.md#虚拟屏实测)
+
+**声音**　另开一次高性能 UDP 直连，启用 Mac 声音后显示 AAC。Mac 播放两段测试音，起点相隔 1600 ms。Windows 上的 CorgiDesk 音频会话检测到两段信号，起点相隔 1594 ms。未试听实体扬声器。
 
 复查时，第一次 `tailscale ping` 经 DERP 中继，用时 341 ms，下一次已转为直连，用时 6 ms。这两个值只反映网络探测。没有在持续中继下测到帧率或声音。
 

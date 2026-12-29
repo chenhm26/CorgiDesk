@@ -52,9 +52,11 @@ Before leaving, try reconnecting after a lock. Verify locally that authenticatio
 
 ## What happened in our test
 
-We connected Windows 11 to macOS 27.3.1 across networks using Tailscale. On public beta.33, all three High Performance UDP sessions received an H.264 picture. One showed AAC when we enabled sound. We didn't check speaker output. None yielded a usable animation sample after unlock. Two checks showed a stalled picture even though the route remained `direct`.
+We used public beta.33 on Windows 11 and macOS 27.3.1 across networks. Both direct Tailscale follow-ups completed a small animation and key test on a 1600 × 900 High Performance UDP display. With the Mac unlocked, we measured **29.0 fps** and **143.3 ms** median key feedback. Starting from the lock screen, we measured **28.9 fps** and **142.1 ms**. With the same display layout, Compatible TCP from the lock screen measured **26.7 fps** and **109.8 ms**.
 
-In a separate Compatible TCP session, a small animation on a 1600 × 900 virtual display reached **29.9 fps**. Median key feedback was **111.5 ms**. TCP carries no Mac audio. [Measurements by route](COMPATIBILITY.md#virtual-display-measurements)
+Three earlier UDP sessions received H.264 video but didn't complete the test after unlock. Two checks showed a stalled picture even though the route remained `direct`. A separate Compatible TCP session reached 29.9 fps with no Mac audio. [All measurements and limits](COMPATIBILITY.md#virtual-display-measurements)
+
+**Sound**　Enabling Mac audio in a separate direct High Performance UDP session showed AAC. Two test tones on the Mac started 1600 ms apart. The CorgiDesk audio session on Windows registered two signals starting 1594 ms apart. We didn’t check physical speaker output.
 
 In a later check, the first `tailscale ping` took 341 ms through DERP. The next took 6 ms over a direct route. These times measure network probes only. We didn't test frame rate or sound over a sustained relay.
 
