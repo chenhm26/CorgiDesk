@@ -13,7 +13,7 @@ from ui_viewer import launch_viewer
 from loopback import handshake, listener, secure_desktop
 from ui_smoke import (check_dialog, check_grouped_fields, desktop, fill, find_viewer, home_click, home_point, key,
                       menu_items, owned_dialog, paint_controls, quiet_environment, send, size, snapshot, user,
-                      value_of, wait_for, system_dark,
+                      value_of, wait_for, wait_for_chimes, system_dark, login_options, mac_list_visible,
                       WM_LBUTTONDOWN, WM_LBUTTONUP)
 
 
@@ -41,8 +41,8 @@ def records(path):
 
 
 @contextmanager
-def viewer(folder, upgrade=None, keep_center=False):
-    proc = launch_viewer(sys.argv[1], quiet_environment(folder))
+def viewer(folder, upgrade=None, keep_center=False, keep_home=False, activate=False):
+    proc = launch_viewer(sys.argv[1], quiet_environment(folder), activate=activate)
     try:
         window = wait_for(lambda: find_viewer(proc.pid))
         wait_for(lambda: user.GetDlgItem(window, 101))
@@ -55,13 +55,13 @@ def viewer(folder, upgrade=None, keep_center=False):
             send(user.GetDlgItem(dialog, upgrade), 0xf5, 0, 0)
             wait_for(lambda: user.IsWindowEnabled(window))
         if keep_center:
-            # The connection form is created before the saved devices load.
+            wait_for(lambda: mac_list_visible(window))
+            paint_controls(window)
+            home_click(window, "devices")
             wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 200)))
-        else:
+        elif not keep_home:
             time.sleep(0.15)
-            if user.IsWindowVisible(user.GetDlgItem(window, 200)):
-                key(window, 0x1b)  # Leave the new home page before testing the original form.
-                wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
+            login_options(window)
         paint_controls(window)
         yield window
         send(window, 0x10, 0, 0)
@@ -100,11 +100,7 @@ def accept_login(server):
             assert not peer.recv(1), "A port check must not send credentials"
 
 
-def login(window, server, ok=True, mode="denied", changed=False):
-    password = user.GetDlgItem(window, 103)
-    assert value_of(user.GetDlgItem(window, 101)) == endpoint(server)
-    username = value_of(user.GetDlgItem(window, 102)).encode()
-    fill(password, "fixture-secret")
+def submit_login(window, server, changed=False):
     if changed:
         user.PostMessageW(window, 0x111, 1, 0)
         review = owned_dialog(window, 402)
@@ -112,6 +108,14 @@ def login(window, server, ok=True, mode="denied", changed=False):
         send(user.GetDlgItem(review, 1), 0xf5, 0, 0)
     else:
         send(window, 0x111, 1, 0)
+
+
+def login(window, server, ok=True, mode="denied", changed=False):
+    password = user.GetDlgItem(window, 103)
+    assert value_of(user.GetDlgItem(window, 101)) == endpoint(server)
+    username = value_of(user.GetDlgItem(window, 102)).encode()
+    fill(password, "fixture-secret")
+    submit_login(window, server, changed)
     with closing(accept_login(server)) as peer:
         if ok:
             channel = secure_desktop(peer, "mac", 3840, 2160, username=username, password=b"fixture-secret")
@@ -159,7 +163,10 @@ def setup_guide(window, language):
         wait_for(lambda: word in value_of(instructions))
         assert bool(user.IsWindowEnabled(back)) == (page > 0)
         if page == 3:
-            assert ("标准" if language == "zh" else "Standard") in value_of(instructions)
+            labels = ("Mac 短用户名", "仅查看屏幕", "共享原屏") if language == "zh" else (
+                "Mac short name", "View only", "Share Mac screen")
+            for label in labels:
+                assert label in value_of(instructions), label
         if page == 1:
             send(back, 0xf5, 0, 0)
             assert words[0] in value_of(instructions)
@@ -211,9 +218,13 @@ def about(window, language):
     assert value_of(dialog) == ("关于 CorgiDesk" if language == "zh" else "About CorgiDesk")
     content = value_of(user.GetDlgItem(dialog, 301))
     assert ("GitHub 项目主页" if language == "zh" else "GitHub project") in content
+    notice = ("官方下载", "免费开源", "无需购买或激活", "第三方收费服务与项目作者无关") if language == "zh" else (
+        "Official downloads", "free and open source", "No purchase or activation",
+        "Paid third-party services are independent of the project")
+    assert "https://github.com/chenhm26/CorgiDesk/releases" in content.splitlines()
     assert "本地开发预览版" not in content and "Local development preview" not in content
     version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="ascii").strip()
-    for item in ("CorgiDesk v" + version, "GPL-2.0-or-later", "Media Foundation", "WebView2", "THIRD_PARTY.md",
+    for item in (*notice, "CorgiDesk v" + version, "GPL-2.0-or-later", "Media Foundation", "WebView2", "THIRD_PARTY.md",
                  "Copyright", "GitHub", "https://github.com/chenhm26/CorgiDesk", "SECURITY.md"):
         assert item in content, item
     time.sleep(0.35)
@@ -271,7 +282,7 @@ def preferences(folder):
     path.parent.mkdir()
     path.write_text("[Interface]\nMotion=1\nChimes=0\nTheme=1\n", encoding="ascii")
     with viewer(folder) as win:
-        assert menu_items(win, "settings", checked=True) == {502}
+        assert menu_items(win, "settings", checked=True) == {502, 516}
         assert snapshot(win, "light-start")(8, 8)[2] > 225
         pressed = pressed_settings(win, "legacy-motion-on")
     path.write_text("[Interface]\nMotion=2\nChimes=0\nTheme=1\n", encoding="ascii")
@@ -279,13 +290,15 @@ def preferences(folder):
         send(win, 0x1a, 0, 0)  # WM_SETTINGCHANGE
         assert pressed_settings(win, "legacy-motion-off") == pressed, "Only Windows controls motion"
         menu_items(win, "settings", select=503)
+        menu_items(win, "settings", select=517)
+        menu_items(win, "settings", select=516)  # New sessions should keep software decoding after restart.
         click(win, "chime")
-        assert "Chimes=1" in path.read_text(encoding="ascii")
+        wait_for_chimes(path, True)
     with viewer(folder) as win:
-        assert menu_items(win, "settings", checked=True) == {503, 507}
+        assert menu_items(win, "settings", checked=True) == {503, 507, 517}
         assert snapshot(win, "dark-start")(8, 8)[2] < 100
         click(win, "chime")
-        assert "Chimes=0" in path.read_text(encoding="ascii")
+        wait_for_chimes(path, False)
     assert not (path.parent / "history.txt").exists()
 
 
@@ -373,7 +386,7 @@ def accounts(folder, one, two):
         assert not value_of(user.GetDlgItem(win, 102))
 
 
-def exercise(folder, stack):
+def exercise(folder):
     # Keep using the same profile directory, including after Clear all.
     path = Path(folder) / "FrameFit" / "history.txt"
     path.parent.mkdir()
@@ -437,6 +450,10 @@ def exercise(folder, stack):
         setup_guide(win, second_language)
         assert not path.exists()
 
+
+def migration(folder, stack):
+    path = Path(folder) / "FrameFit" / "history.txt"
+    path.parent.mkdir(exist_ok=True)
     examples = [reserved(stack, ipv6=(i == 3)) for i in range(9)]
     path.write_text(f"{examples[0]}\talex\n{examples[1]}\ttaylor\n{examples[2]}\n{examples[3]}\n",
                     encoding="utf-16")
@@ -498,10 +515,12 @@ def exercise(folder, stack):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as settings:
-        preferences(settings)
-    with tempfile.TemporaryDirectory() as settings, closing(listener()) as one, closing(listener()) as two:
-        accounts(settings, one, two)
+    scenario = sys.argv[3] if len(sys.argv) > 3 else "all"
+    assert scenario in ("all", "history_ui", "history_upgrade_ui")
     with tempfile.TemporaryDirectory() as settings, ExitStack() as stack:
-        exercise(settings, stack)
-    print("Opt-in, DPAPI, immediate deletion, plaintext import and bilingual privacy notice passed")
+        if scenario in ("all", "history_ui"):
+            exercise(settings)
+            print("Opt-in, DPAPI, immediate deletion and bilingual privacy notice passed")
+        if scenario in ("all", "history_upgrade_ui"):
+            migration(settings, stack)
+            print("Plaintext import, discard and previous-profile precedence passed")

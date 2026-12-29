@@ -62,6 +62,14 @@ static void native(int port, const std::string& mode) {
         waitForFrame(2);
         return;
     }
+    // A caller bypassing the toolbar still cannot send a picture or ask for
+    // Finder paths on the text grant. The peer must see no packets for these.
+    client.setClipboardScope(ClipboardScope::Text);
+    client.image("not an allowed image");
+    CHECK(receive(client).code == ClipCode::Unsupported);
+    client.macFilePath();
+    CHECK(receive(client).code == ClipCode::Unsupported);
+    client.setClipboardScope(ClipboardScope::All);
     client.viewOnly(true);
     client.pushClipboard("blocked");
     CHECK(receive(client).code == ClipCode::Unsupported);

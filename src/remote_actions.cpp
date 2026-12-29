@@ -41,7 +41,7 @@ bool Window::remoteAction(bool restart) {
     const auto network = workspace.network.current();
     auto target = sessionAlias.empty() ? L"" : sessionAlias + L"\r\n";
     target += fullAddress(host) + L"\r\n" + sessionUser;
-    target += highPerformance ? tr(L" · 高性能", L" · High Performance") : tr(L" · 标准", L" · Standard");
+    target += std::wstring(L" · ") + modeName();
     target += tr(L"\r\n此会话的传输：", L"\r\nTransfers in this session: ");
     target += !fileQueue.empty() || pendingCopy || transferDeadline || scan ?
         tr(L"正在进行。请先等传输结束。", L"In progress. Wait for completion.") : tr(L"无", L"None");
@@ -60,8 +60,8 @@ bool Window::remoteAction(bool restart) {
         SetDlgItemTextW(d, 405, restart ?
             tr(L"客户端无法核验重启权限或结果。若菜单未展开，请手动点苹果标志。断线后不会重发。",
                L"Permission and restart cannot be verified here. Click the Apple logo if needed. No retry on disconnect.") :
-            tr(L"将发送 Control + Command + Q。请查看远程画面确认锁屏结果。",
-               L"Send Control + Command + Q. Check the remote screen to verify the result."));
+            tr(L"将发送 Control + Command + Q。断开后请在 Mac 上确认解锁需要认证。",
+               L"Sends Control + Command + Q. Check locally that unlocking requires authentication after disconnecting."));
         SetDlgItemTextW(d, IDCANCEL, tr(L"取消", L"Cancel"));
         SetDlgItemTextW(d, IDOK, restart ? tr(L"打开苹果菜单", L"Open Apple menu") : tr(L"请求锁屏", L"Request lock"));
     };
@@ -88,11 +88,16 @@ bool Window::lockBeforeLeaving() {
     const auto start = GetTickCount64();
     Dialog check{Dialog::Sessions, chinese, tr(L"尚未确认锁屏", L"Lock not confirmed")};
     check.cancelOnDeactivate = true;
+    check.primaryButton = IDCANCEL;
+    bool dispatched = false;
     check.initialize = [&](HWND d) {
         SetDlgItemTextW(d, 401, paused ?
             tr(L"连接已暂停，无法请求锁屏。", L"Connection paused. Cannot request a lock.") :
-            tr(L"已请求锁屏，请核对远程画面。", L"Lock requested. Check the remote screen."));
-        SetDlgItemTextW(d, 402, (fullAddress(host) + L"\r\n" + sessionUser).c_str());
+            tr(L"正在发送锁屏快捷键…", L"Sending lock shortcut…"));
+        auto target = fullAddress(host) + L"\r\n" + sessionUser;
+        target += tr(L"\r\n\r\n请在 Mac「系统设置 → 锁屏」核对屏保启动或显示器关闭后需要密码的时间。断开后请在现场确认解锁需要认证。",
+                     L"\r\n\r\nOn the Mac, check the password delay in System Settings → Lock Screen. After disconnecting, verify locally that unlocking requires authentication.");
+        SetDlgItemTextW(d, 402, target.c_str());
         SetDlgItemTextW(d, 405, tr(L"Mac 未提供锁屏回执。返回查看会保留连接，仍然断开可能留下未锁定的桌面。",
                                      L"No lock receipt is available. Go back to inspect the screen. Disconnecting may leave the Mac unlocked."));
         SetDlgItemTextW(d, IDCANCEL, tr(L"返回查看", L"Go back to check"));
@@ -100,8 +105,13 @@ bool Window::lockBeforeLeaving() {
         EnableWindow(GetDlgItem(d, IDOK), paused);
     };
     check.tick = [&](HWND d) {
-        if (viewing && (session->locksSent != sent || GetTickCount64() - start >= 3000))
-            EnableWindow(GetDlgItem(d, IDOK), TRUE);
+        if (!viewing || paused || dispatched) return;
+        dispatched = session->locksSent != sent;
+        if (!dispatched && GetTickCount64() - start < 3000) return;
+        SetDlgItemTextW(d, 401, dispatched ?
+            tr(L"快捷键已发出，锁屏结果未确认。", L"Shortcut sent. Screen lock unconfirmed.") :
+            tr(L"未确认快捷键已发出，Mac 可能未锁定。", L"Shortcut delivery unconfirmed. The Mac may be unlocked."));
+        EnableWindow(GetDlgItem(d, IDOK), TRUE);
     };
     return check.show(hwnd) == IDOK && viewing && current() && !readOnly &&
            before == interruptions && !session->done();

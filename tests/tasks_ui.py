@@ -11,7 +11,7 @@ import zlib
 from apple_desktop import setup
 from apple_records import Records
 from loopback import handshake, listener, read, rect, update
-from ui_smoke import (confirm_retry_exit, fill, find_viewer, home_click, key, menu_items, owned_dialog, quiet_environment,
+from ui_smoke import (confirm_retry_exit, fill, find_viewer, home_click, key, menu_items, mouse, owned_dialog, quiet_environment,
                       send, size, snapshot, transfer_dialog, user, value_of, wait_for, wait_for_desktop, wait_for_keyboard)
 from ui_viewer import launch_viewer
 
@@ -219,10 +219,13 @@ def exercise(proc, server, root):
         def select_for_download(selection, path_text=None):
             menu_items(window, "transfer", select=69)
             dialog = owned_dialog(window, 953)
+            title = value_of(user.GetDlgItem(dialog, 962))
+            assert "访达已选项目" in title or "Finder selection" in title, title
             fill(user.GetDlgItem(dialog, 953), str(local))
             button(dialog, 958)
             finder("\n".join(selection) if path_text is None else path_text)
             dialog = owned_dialog(window, 953)
+            assert value_of(user.GetDlgItem(dialog, 962)) == title
             assert value_of(user.GetDlgItem(dialog, 952)).splitlines() == selection
             return dialog
 
@@ -355,12 +358,41 @@ def exercise(proc, server, root):
         wait_for(lambda: (local / "a (2).txt").exists())
         assert (local / "a.txt").read_bytes() == b"original"
         picture()
+        time.sleep(.25)
         snapshot(window, "tasks-skipped")
+        opened = "CorgiDeskTestOpenedFolder"
+        assert not user.GetPropW(window, opened), "A download must never launch Explorer automatically"
+        scale = user.GetDpiForWindow(window) / 96
+        mouse(window, width // 2 + round(195 * scale), height - round(53 * scale))
+        assert user.GetPropW(window, opened) == 1, "Open only the final local parent directory"
+        picture()  # A local button must not send a mouse click to the Mac.
         dialog = tasks()
         summary = value_of(user.GetDlgItem(dialog, 401))
         assert "剩余 0" in summary or "Remaining 0" in summary, summary
         assert "已跳过 1" in summary or "Skipped 1" in summary, summary
-        close(dialog)
+        assert "a (2).txt" in select(dialog, 1)
+        assert value_of(user.GetDlgItem(dialog, 907)) in ("打开所在文件夹", "Open folder")
+        button(dialog, 907)
+        wait_for(lambda: user.GetPropW(window, opened) == 2)
+
+        # By default typing during a download sends the key immediately, completes
+        # the current item and leaves a short gap before requesting the next one.
+        pair = ["/Users/test/first.txt", "/Users/test/second.txt"]
+        button(select_for_download(pair), 959)
+        button(transfer_dialog(window), 1)
+        tx = download(pair[0])
+        wait_for_keyboard(window)
+        started = time.monotonic()
+        key(window, ord("C"))
+        assert packet(16) == b"".join(pack(">BBxxI", 4, down, 99) for down in (1, 0))
+        conn.send_record(record(104, tx))
+        tx = download(pair[1])
+        assert .08 <= time.monotonic() - started < 3
+        conn.send_record(record(104, tx))
+        wait_for(lambda: all((local / Path(path).name).exists() for path in pair))
+        picture()
+        assert user.GetPropW(window, opened) == 2
+        snapshot(window, "tasks-complete")
 
         # Duplicate basenames from different Windows folders need an explicit decision too.
         (root / "sub").mkdir()

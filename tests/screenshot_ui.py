@@ -8,7 +8,7 @@ import zlib
 
 from apple_peer import archive, field, message, reply, request
 from loopback import listener
-from paste_ui import control
+from paste_ui import control, copy_shortcut
 from shortcuts_ui import active_desktop
 from tabs_ui import tap, visible
 from ui_smoke import (fill, find_viewer, key, menu_items, open_settings, quiet_environment,
@@ -103,9 +103,7 @@ def exercise(proc, server):
         assert clear("Mixed")
 
         def copy_again(second):
-            control(win, "C")
-            assert [message(peer) for _ in range(4)] == [
-                down, ("key", 1, ord("c")), ("key", 0, ord("c")), up]
+            transmit(reply(copy_shortcut(win, peer), "table"))
             transmit(reply(request(peer), "table"))
             # What we just pasted can still be on the Mac. One delayed recheck
             # must not issue another Command+C or overwrite the local clipboard.

@@ -10,7 +10,7 @@ This optional CorgiDesk guide uses Tailscale to connect two computers over a pri
 2. **Join the same Tailscale network.** Install Tailscale for [Windows](https://tailscale.com/download/windows) and [Mac](https://tailscale.com/download/mac). Sign in and approve the system prompts. For personal use, you can use the same account on both. On managed devices, check installation permission, device approval and rules allowing this Windows PC to reach Screen Sharing on this Mac.
 3. **Copy the Mac’s address.** Identify the Mac in the Tailscale device list. Copy its Tailscale IPv4 address, usually starting with `100.`, or use its [MagicDNS name](https://tailscale.com/docs/how-to/connect-to-devices) if enabled. Avoid the PC’s own address, the router’s public address and LAN-only `.local` names.
 4. **Try another network.** Leave the Mac awake, signed in and online. Switch Windows to a phone hotspot. Check that both devices are connected to Tailscale. Type the Mac’s address into CorgiDesk and click **Test connection**. The default is TCP 5900. You can skip nearby discovery.
-5. **Verify the device and sign in.** Choose **Standard** in public beta.9 or **Share Mac screen** in development preview beta.31. Enter your Mac short username and Mac login password. Start in view-only mode. Check the desktop before enabling control. The test checks a service response. It cannot confirm device identity or account access.
+5. **Verify the device and sign in.** Choose **Share Mac screen**. In the older beta.9, choose **Standard**. Enter your Mac short username and Mac login password. Start in view-only mode. Check the desktop before enabling control. The test checks a service response. It cannot confirm device identity or account access.
 
 ## Find where a connection stops
 
@@ -37,8 +37,8 @@ Test-NetConnection -ComputerName $macAddress -Port 5900 -InformationLevel Quiet
 
 | CorgiDesk build | If High Performance has no picture |
 | --- | --- |
-| Public download beta.9 | Click **Use standard mode** or choose **Standard** on the connection page. Try **Low bandwidth** if needed. |
-| Development preview beta.31 | Click **Use Compatible TCP** to keep a virtual display or **Share Mac screen** for the existing desktop. If the Mac does not confirm the virtual display, use **Share Mac screen**. |
+| Older beta.9 | Click **Use standard mode** or choose **Standard** on the connection page. Try **Low bandwidth** if needed. |
+| Current beta.32 | Click **Use Compatible TCP** to keep a virtual display or **Share Mac screen** for the existing desktop. If the Mac does not confirm the virtual display, use **Share Mac screen**. |
 
 **Recheck the target, enter the password and connect again.** The client does not retry sign-in automatically. These alternatives have no Mac audio. A virtual display may temporarily blank the physical screen. Check that nobody is using the Mac in person.
 

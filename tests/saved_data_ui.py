@@ -8,8 +8,8 @@ from devices_ui import button, click, open_devices
 from history_ui import accept_login, endpoint, login, records, reserved, viewer
 from loopback import listener, secure_desktop
 from tabs_ui import accept, tap, visible
-from ui_smoke import (desktop, fill, find_viewer, home_click, key, owned_dialog, quiet_environment,
-                      send, user, value_of, wait_for, wait_for_desktop)
+from ui_smoke import (desktop, fill, find_viewer, home_click, key, mac_list_visible, owned_dialog, quiet_environment,
+                      send, snapshot, user, value_of, wait_for, wait_for_desktop)
 from ui_viewer import launch_viewer
 
 
@@ -120,7 +120,8 @@ def revoked_in_other_tab(folder, server):
     proc = launch_viewer(sys.argv[1], quiet_environment(folder), activate=True)
     try:
         first = wait_for(lambda: find_viewer(proc.pid))
-        wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(first, 200)))
+        wait_for(lambda: mac_list_visible(first))
+        snapshot(first, "daily-history")
         key(first, 0x7b)
         other = wait_for(lambda: visible(proc.pid, first))
         fill(wait_for(lambda: user.GetDlgItem(other, 101)), endpoint(server))

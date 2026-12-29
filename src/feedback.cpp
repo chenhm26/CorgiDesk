@@ -105,6 +105,10 @@ void Window::appMenu(Id anchor) {
         CheckMenuRadioItem(menu, 501, 503, themeMode + 501, MF_BYCOMMAND);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | (chimes ? MF_CHECKED : 0), 507, tr(L"连接提示音", L"Connection chimes"));
+        AppendMenuW(menu, MF_STRING | (preferHardwareDecode ? MF_CHECKED : 0), 516,
+                    tr(L"H.264 优先硬解（新连接）", L"Prefer H.264 hardware decoding (new sessions)"));
+        AppendMenuW(menu, MF_STRING | (askLockOnLeave ? MF_CHECKED : 0), 517,
+                    tr(L"断开前询问锁屏（新控制会话）", L"Ask to lock before leaving (new control sessions)"));
         AppendMenuW(menu, MF_STRING, 87, tr(L"版本更新…", L"Updates…"));
     }
     if (anchor == Language || anchor == SideApp) {
@@ -123,7 +127,16 @@ void Window::appMenu(Id anchor) {
 void Window::applySetting(int choice) {
     if (choice >= 501 && choice <= 503) setTheme(choice - 501);
     else if (choice == 507) toggleChimes();
-    else if (choice >= 508 && choice <= 510) {
+    else if (choice == 516 || choice == 517) {
+        const bool decoder = choice == 516;
+        const bool enabled = !(decoder ? preferHardwareDecode : askLockOnLeave);
+        savePreference(decoder ? L"HardwareDecode" : L"AskLockOnLeave", enabled);
+        for (auto& w : workspace.windows) {
+            if (decoder) w->preferHardwareDecode = enabled;
+            else w->askLockOnLeave = enabled;
+            w->redraw();
+        }
+    } else if (choice >= 508 && choice <= 510) {
         workspace.languageMode = choice - 508;
         for (auto& w : workspace.windows) {
             if (!w->hwnd) continue;

@@ -38,7 +38,7 @@ void Window::departureCheck() {
     panel.initialize = [&](HWND d) {
         const wchar_t* items[]{
             tr(L"换到外部网络后，我能通过可信网络或 VPN 连回这台 Mac", L"I reconnected from another network using a trusted route or VPN."),
-            tr(L"我已在现场锁屏、断开，再从 Windows 登录成功", L"I locked the Mac, disconnected and signed back in from Windows."),
+            tr(L"我已在现场确认断开后解锁需要认证，并从 Windows 重新登录", L"I verified that unlocking after disconnect needs authentication and reconnected."),
             tr(L"睡眠后能唤醒并重连，或已确认 Mac 不会自动睡眠", L"I tested wake and reconnect, or verified the Mac stays awake."),
             tr(L"我已核对重启后的网络、磁盘解锁和备用入口", L"I checked startup networking, disk unlock and backup access.")
         };
@@ -53,11 +53,13 @@ void Window::departureCheck() {
             state = tr(L"服务尚未测试。只检查屏幕共享响应，不发送账号和密码。响应成功也不能核验 Mac 身份或登录权限。",
                        L"Service not tested. This checks Screen Sharing without sending credentials. A response cannot verify identity or login access.");
         }
-        state += highPerformance ?
+        state += tcpVirtual ?
+            tr(L"\r\n虚拟屏幕使用兼容 TCP 时无声音，实体屏可能暂时黑屏。", L"\r\nCompatible TCP has no audio and may blank the Mac screen.") :
+            highPerformance ?
             tr(L"\r\n高性能需要双向 UDP，默认静音，实体屏可能暂时黑屏。",
                L"\r\nHigh Performance requires two-way UDP, starts muted and may blank the Mac display.") :
-            tr(L"\r\n标准模式无声音。两种模式均可选 Windows 输入法。",
-               L"\r\nStandard has no audio. Both modes offer Windows IME.");
+            tr(L"\r\n共享原屏无声音。可使用 Windows 输入法。",
+               L"\r\nScreen sharing has no audio. Windows IME is available.");
         SetDlgItemTextW(d, 402, state.c_str());
         for (int i = 0; i < 4; ++i) {
             SetDlgItemTextW(d, 1201 + i, items[i]);
@@ -151,8 +153,8 @@ void Window::troubleshoot() {
             details += input ?
                 tr(L"连接前检查「只读」。只读时无法发送按键、移动鼠标或使用共享。\r\n\r\n连接后在会话设置里检查控制权限。需要 Command 时用映射后的左 Ctrl，终端中断用右 Ctrl+C。",
                    L"Check View only before connecting. It blocks remote input and sharing.\r\n\r\nIn Session settings, check control access. Use mapped Left Ctrl for Command and Right Ctrl+C to interrupt a terminal.") :
-                tr(L"先测试 Mac 屏幕共享。如果服务无响应，核对地址、网络和睡眠状态。服务正常仍可能缺少登录权限。\r\n\r\n高性能还需要双向 UDP。若只转发 TCP，请手动选择标准模式再连接。",
-                   L"Test Mac Screen Sharing first. If it does not respond, check the address, network and sleep state. A response does not confirm login access.\r\n\r\nHigh Performance also needs two-way UDP. For TCP-only links, choose Standard before reconnecting.");
+                tr(L"先测试 Mac 屏幕共享。如果服务无响应，核对地址、网络和睡眠状态。服务正常仍可能缺少登录权限。\r\n\r\n高性能还需要双向 UDP。若只转发 TCP，请选共享原屏或虚拟屏幕的兼容 TCP。",
+                   L"Test Mac Screen Sharing first. If it does not respond, check the address, network and sleep state. A response does not confirm login access.\r\n\r\nHigh Performance also needs two-way UDP. For TCP-only links, choose Share Mac screen or Compatible TCP.");
             action = tr(L"测试屏幕共享", L"Test Screen Sharing");
             enabled = !session && !target.empty();
             tip = enabled ? tr(L"只检查服务响应，不发送账号或密码。", L"The service test sends no credentials.") :
@@ -189,24 +191,38 @@ void Window::troubleshoot() {
                 arrived ? tr(L"收到新画面，等待 Windows 重绘", L"Picture received. Waiting for Windows to redraw.") :
                 waiting ? tr(L"已请求刷新，正在等待新画面", L"Waiting for a fresh picture") :
                           tr(L"刷新后尚未收到新画面", L"No new picture since refresh");
-            details = highPerformance ? tr(L"高性能   ", L"High Performance   ") : tr(L"标准模式   ", L"Standard   ");
-            details += dimensions(canvas.desktopSize()) + L"    " + codec.label() + L"\r\n";
-            if (!highPerformance) details += tr(L"标准模式不传输声音。", L"Standard does not stream audio.");
-            else if (codec.muted) details += tr(L"已静音，可在会话设置中播放声音。", L"Audio muted. Enable it in Session settings.");
-            else if (codec.soundError) details += tr(L"声音播放异常，请检查 WebView2 和输出设备。", L"Audio error. Check WebView2 and the output device.");
-            else if (!codec.audioFrames) details += tr(L"尚未收到 Mac 音频。", L"No Mac audio frames received yet.");
-            else details += tr(L"已收到音频。请回到桌面核对实际声音。", L"Audio received. Return to the desktop to check playback.");
+            details = std::wstring(modeName()) + L"   ";
+            details += dimensions(canvas.desktopSize()) + L"    " + codec.label(chinese) + L"\r\n";
+            if (!highPerformance) details += tr(L"此模式不传输声音。", L"This mode has no audio.");
+            else switch (codec.audioState()) {
+            case AudioState::Muted:
+                details += tr(L"已静音，可在会话设置中播放声音。", L"Audio muted. Enable it in Session settings.");
+                break;
+            case AudioState::OutputError:
+                details += tr(L"已收到 Mac 声音。请在 Windows 中选择扬声器或耳机，软件会自动重试播放。",
+                              L"Mac audio received. Select a speaker or headphones in Windows. Playback will retry automatically.");
+                break;
+            case AudioState::Unavailable:
+                details += tr(L"暂时收不到声音，请检查连接和 WebView2。", L"Audio unavailable. Check the connection and WebView2.");
+                break;
+            case AudioState::Waiting:
+                details += tr(L"正在等待 Mac 音频。", L"Waiting for Mac audio.");
+                break;
+            case AudioState::Playing:
+                details += tr(L"已收到音频。请回到桌面核对实际声音。", L"Audio received. Return to the desktop to check playback.");
+                break;
+            }
             details += L"\r\n\r\n";
             if (painted)
-                details += tr(L"若仍黑屏，请检查 Mac 锁屏状态。标准模式可尝试切换显示器。收到画面不能证明画面内容正常。",
-                              L"If still blank, check the Mac lock screen. In Standard, try another display. A redraw does not verify the content.");
+                details += tr(L"若仍黑屏，请检查 Mac 锁屏状态。共享原屏时可尝试切换显示器。收到画面不能证明画面内容正常。",
+                              L"If still blank, check the Mac lock screen. When sharing the Mac screen, try another display. A redraw does not verify the content.");
             else if (arrived)
                 details += tr(L"画面已到达客户端。关闭检查并调整窗口大小，若仍无变化，请查看连接详情与 Windows 显示设置。",
                               L"The client received a picture. Close this check and resize the window. If unchanged, review Connection details and Windows display settings.");
             else if (requested && !waiting)
                 details += highPerformance ?
-                    tr(L"检查双向 UDP 路径。必要时断开，手动选择标准模式再连接。",
-                       L"Check UDP in both directions. If needed, disconnect and manually reconnect in Standard.") :
+                    tr(L"检查双向 UDP 路径。必要时断开，手动选择兼容 TCP 或共享原屏再连接。",
+                       L"Check UDP in both directions. If needed, reconnect with Compatible TCP or Share Mac screen.") :
                     tr(L"检查网络和 Mac 睡眠状态。静止桌面也可能长时间没有更新，请先核对现场状态。",
                        L"Check the network and Mac sleep state. A static desktop can also go without updates. Verify the Mac locally if possible.");
             else

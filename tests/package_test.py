@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 import io
 import importlib.util
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -514,6 +515,67 @@ class BinaryPublicationTests(unittest.TestCase):
             publish_release.check_release(release, hashes)
 
 
+class PreviewAuditTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.preview = Path(folder.name)
+        (self.preview / "package-lock.json").write_text(
+            '{"packages":{"":{},"node_modules/demo":{"version":"1.0.0","dev":true}}}', encoding="utf-8")
+        output = patch("check_dependencies.print")
+        self.addCleanup(output.stop)
+        output.start()
+
+    @staticmethod
+    def result(total=1, issues=0):
+        report = {"metadata": {"dependencies": {"total": total}, "vulnerabilities": {"total": issues}},
+                  "vulnerabilities": {"demo": {}} if issues else {}}
+        return subprocess.CompletedProcess([], 0, json.dumps(report).encode())
+
+    @patch("check_dependencies.subprocess.run")
+    def test_retry_without_installing_or_omitting_dev_dependencies(self, run):
+        run.side_effect = [subprocess.CompletedProcess([], 1, b'{"message":"ETIMEDOUT"}'), self.result()]
+        self.assertEqual(check_dependencies.audit_preview(self.preview), 0)
+        for invocation in run.call_args_list:
+            self.assertEqual(invocation.kwargs["cwd"], self.preview)
+            args = invocation.args[0]
+            self.assertEqual(args[1], "audit")
+            self.assertNotIn("fix", args)
+            self.assertTrue({"--package-lock-only", "--include=dev", "--ignore-scripts",
+                             "--no-offline", "--audit"} <= set(args))
+
+    @patch("check_dependencies.subprocess.run")
+    def test_unavailable_registry_is_not_a_clean_report(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, b'{"error":{"code":"ETIMEDOUT"}}')
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            check_dependencies.audit_preview(self.preview)
+        self.assertEqual(run.call_count, 2)
+
+    @patch("check_dependencies.subprocess.run")
+    def test_incomplete_json_is_retried(self, run):
+        run.side_effect = [subprocess.CompletedProcess([], 1, b'{"metadata":'), self.result()]
+        self.assertEqual(check_dependencies.audit_preview(self.preview), 0)
+        self.assertEqual(run.call_count, 2)
+
+    @patch("check_dependencies.subprocess.run")
+    def test_missing_lockfile_entries_fail_the_check(self, run):
+        run.return_value = self.result(total=0)
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            check_dependencies.audit_preview(self.preview)
+
+    @patch("check_dependencies.subprocess.run")
+    def test_advisories_fail_even_when_npm_returns_zero(self, run):
+        run.return_value = self.result(issues=1)
+        self.assertNotEqual(check_dependencies.audit_preview(self.preview), 0)
+        run.assert_called_once()
+
+    @patch("check_dependencies.subprocess.run")
+    def test_npm_failure_is_preserved_even_with_zero_advisories(self, run):
+        run.return_value = self.result()
+        run.return_value.returncode = 1
+        self.assertNotEqual(check_dependencies.audit_preview(self.preview), 0)
+
+
 class ReleaseTests(unittest.TestCase):
     def test_portable_archive_includes_licenses_linked_in_third_party_notices(self):
         notices = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
@@ -570,6 +632,57 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn(f"({guide})", readme)
                     self.assertIn(f"({name})", (ROOT / guide).read_text(encoding="utf-8"))
 
+    def test_homepage_shows_test_scope_and_links_to_offline_reference_cards(self):
+        for home, suffix in (("README.md", ".en"), ("README.zh-CN.md", "")):
+            intro = (ROOT / home).read_text(encoding="utf-8").partition("docs/first-session.gif")[0]
+            with self.subTest(home=home):
+                self.assertIn("Mac mini", intro)
+                self.assertIn("Windows 10", intro)
+                self.assertIn("Windows 11", intro)
+                self.assertIn("Intel", intro)
+            for topic, examples in (("SHORTCUTS", ("F6", "F7", "F10", "Ctrl+Tab", "Command")),
+                                    ("AWAY", ("FileVault", "VPN", "Mac mini"))):
+                name = f"{topic}{suffix}.md"
+                with self.subTest(name=name):
+                    self.assertIn(f"({name})", intro)
+                    self.assertIn(name, package.COMMON)
+                    text = (ROOT / name).read_text(encoding="utf-8")
+                    self.assertIn(f"({home})", text)
+                    for example in examples:
+                        self.assertIn(example, text)
+
+    def test_remote_guide_separates_network_relay_and_viewer_fallback(self):
+        for suffix, home, actions in (
+                ("", "README.zh-CN.md", ("切换为标准模式", "改用兼容 TCP", "切换为共享原屏")),
+                (".en", "README.md", ("Use standard mode", "Use Compatible TCP", "Share Mac screen"))):
+            page = f"TAILSCALE{suffix}.md"
+            with self.subTest(page=page):
+                self.assertIn(page, package.COMMON)
+                for entry in (home, f"MAC_SETUP{suffix}.md", f"AWAY{suffix}.md"):
+                    self.assertIn(f"({page})", (ROOT / entry).read_text(encoding="utf-8"))
+                text = (ROOT / page).read_text(encoding="utf-8")
+                for term in ("tailscale ping", "DERP", "5900", "MEDIA_NO_UDP", "beta.9", *actions):
+                    self.assertIn(term, text)
+
+    def test_homepage_measurements_link_to_the_matching_test_conditions(self):
+        matrix = (ROOT / "COMPATIBILITY.md").read_text(encoding="utf-8")
+        for name, heading, scope in (("README.zh-CN.md", "虚拟屏实测", "本地预览"),
+                                     ("README.md", "Virtual display measurements", "local preview")):
+            with self.subTest(home=name):
+                intro = (ROOT / name).read_text(encoding="utf-8").partition("docs/first-session.gif")[0]
+                anchor = heading.lower().replace(" ", "-")
+                self.assertIn(f"(COMPATIBILITY.md#{anchor})", intro)
+                section = matrix.partition(f"### {heading}\n")[2].partition("\n##")[0]
+                self.assertIn(scope, intro)
+                self.assertIn(scope, section)
+                self.assertIn("Retina", intro)
+                self.assertIn("Retina", section)
+                for unit in ("fps", "ms"):
+                    readings = re.findall(rf"\d+(?:\.\d+)? {unit}\b", intro)
+                    self.assertTrue(readings, f"Missing {unit} on {name}")
+                    for reading in readings:
+                        self.assertIn(reading, section)
+
     def test_linux_preview_guide_matches_current_build_and_both_homepages(self):
         guide = (ROOT / "docs/Linux.md").read_text(encoding="utf-8")
         for extension in ("deb", "AppImage"):
@@ -589,6 +702,43 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(art, text)
                 self.assertTrue((ROOT / art).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
+    def test_guides_and_privacy_summary_explain_optional_password_storage(self):
+        for suffix, label, default, storage, remove, stale in (
+                ("", "在本机记住密码", "默认关闭", "Windows 凭据管理器", "移除密码",
+                 ("程序不保存密码", "CorgiDesk 不保存登录密码", "CorgiDesk 不保存密码")),
+                (".en", "Remember password", "off by default", "Windows Credential Manager", "Remove password",
+                 ("CorgiDesk never saves",))):
+            for doc in ("MAC_SETUP", "USER_GUIDE", "PRIVACY"):
+                name = f"{doc}{suffix}.md"
+                text = (ROOT / name).read_text(encoding="utf-8")
+                summary = text.split("\n\n")[1] if doc == "PRIVACY" else text
+                terms = (storage,) if doc == "PRIVACY" else (f"(PRIVACY{suffix}.md)",)
+                if doc == "MAC_SETUP":
+                    terms += (storage, remove)
+                with self.subTest(name=name):
+                    for term in (label, default, *terms):
+                        self.assertTrue(term in summary, f"{name} is missing {term!r}")
+                    for claim in stale:
+                        self.assertFalse(claim in text, f"{name} still says {claim!r}")
+
+    def test_first_connection_guides_cover_text_and_file_permissions(self):
+        for suffix, home, labels in (
+                ("", "README.zh-CN.md", ("仅查看屏幕", "开启文字互传", "共享设置")),
+                (".en", "README.md", ("View only", "Share text", "Sharing settings"))):
+            for name in (home, f"MAC_SETUP{suffix}.md", f"USER_GUIDE{suffix}.md"):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                for label in labels:
+                    with self.subTest(name=name, label=label):
+                        self.assertTrue(label in text, f"{name} is missing the control {label!r}")
+
+    def test_repeated_copy_explains_how_to_retrieve_the_same_finder_selection(self):
+        for guide, route in (("USER_GUIDE.md", "传输 → 接收到 Windows → 从访达复制到剪贴板"),
+                             ("USER_GUIDE.en.md", "Transfer → Receive on Windows → Copy from Finder to clipboard")):
+            with self.subTest(guide=guide):
+                paragraphs = (ROOT / guide).read_text(encoding="utf-8").split("\n\n")
+                self.assertTrue(any("F6" in text and route in text for text in paragraphs),
+                                f"Missing separate text and file recovery instructions in {guide}")
+
     def test_device_help_and_data_location_are_available_offline(self):
         for suffix in ("", ".en"):
             with self.subTest(suffix=suffix):
@@ -599,6 +749,9 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(f"({image})", guide)
                 privacy = (ROOT / f"PRIVACY{suffix}.md").read_text(encoding="utf-8")
                 self.assertIn("devices.dat", privacy)
+                self.assertIn("devices.dat.ime", privacy)
+                self.assertIn("devices.dat.logins", privacy)
+                self.assertIn("Windows Credential Manager" if suffix else "Windows 凭据管理器", privacy)
 
     def test_embedded_notices_explain_device_checks_and_temporary_wake_addresses(self):
         for suffix, topics in (
@@ -610,9 +763,20 @@ class ReleaseTests(unittest.TestCase):
                 for topic in topics:
                     self.assertIn(topic, notice)
 
+    def test_copy_checks_are_explained_in_both_languages(self):
+        for suffix, terms in (("", ("复制前后", "Mac 剪贴板")), (".en", ("before and after", "Mac clipboard"))):
+            illustration = f"docs/clipboard{suffix}.png"
+            self.assertIn(illustration, package.COMMON)
+            self.assertIn(illustration, (ROOT / f"USER_GUIDE{suffix}.md").read_text(encoding="utf-8"))
+            for name in ("PRIVACY", "USER_GUIDE"):
+                with self.subTest(language=suffix, document=name):
+                    text = (ROOT / f"{name}{suffix}.md").read_text(encoding="utf-8")
+                    for term in terms:
+                        self.assertIn(term, text)
+
     def test_both_guides_cover_the_session_sidebar_and_the_keyboard_path(self):
-        for suffix, topics in (("", ("聚焦工具栏", "会话设置", "共享已关")),
-                               (".en", ("Focus Toolbar", "Session settings", "Sharing off"))):
+        for suffix, topics in (("", ("聚焦工具栏", "会话设置", "开启文字互传", "文字互传已开", "打开所在文件夹")),
+                               (".en", ("Focus Toolbar", "Session settings", "Share text", "Text on", "Open folder"))):
             with self.subTest(language=suffix):
                 guide = (ROOT / f"USER_GUIDE{suffix}.md").read_text(encoding="utf-8")
                 for topic in topics:
@@ -634,6 +798,17 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotIn("-repository.zip", readme)
                 self.assertIn(f"]({project}/releases/tag/{tag})", header)
                 self.assertIn(f"{project}/issues", readme)
+
+    def test_homepages_explain_free_downloads_and_third_party_services(self):
+        for name, terms in (
+                ("README.zh-CN.md", ("免费开源", "无需购买或激活", "第三方收费服务与项目作者无关")),
+                ("README.md", ("free and open source", "No purchase or activation",
+                               "Paid third-party services are independent of the project"))):
+            with self.subTest(name=name):
+                intro = (ROOT / name).read_text(encoding="utf-8").partition("\n## ")[0]
+                self.assertIn("](https://github.com/chenhm26/CorgiDesk/releases)", intro)
+                for term in terms:
+                    self.assertIn(term, intro)
 
     def test_security_reports_use_private_advisories(self):
         project = "https://github.com/chenhm26/CorgiDesk"
@@ -738,12 +913,20 @@ class ReleaseTests(unittest.TestCase):
                 license_dir = root / "_deps/ucrt64/share/licenses" / component
                 license_dir.mkdir(parents=True)
                 (license_dir / "LICENSE").write_bytes(b"fixture")
-            with patch.multiple(package, check_version=DEFAULT, check_licenses=DEFAULT, check_documents=DEFAULT,
-                                dependencies=DEFAULT,
+            with patch.multiple(package, check_version=DEFAULT, check_licenses=DEFAULT,
+                                check_documents=DEFAULT, dependencies=DEFAULT,
                                 stage_public_key=DEFAULT, verify_rebuild=DEFAULT, sign=DEFAULT,
                                 sign_manifest=DEFAULT) as calls:
                 yield root, calls
             self.assertEqual((root / "CorgiDesk.exe").read_bytes(), b"original")
+
+    def test_stale_embedded_documents_block_unsigned_bundle(self):
+        with self.release_build() as (root, calls):
+            calls["check_documents"].side_effect = ValueError("Outdated CHANGELOG.md")
+            with self.assertRaisesRegex(ValueError, "CHANGELOG"):
+                package.bundle(root, root)
+            calls["verify_rebuild"].assert_not_called()
+            self.assertFalse((root / package.TAG).exists())
 
     def test_rebuild_failure_blocks_both_signers(self):
         windows = {"thumbprint": "A" * 40, "timestamp": "https://example.invalid"}

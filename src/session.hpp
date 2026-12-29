@@ -2,6 +2,7 @@
 
 #include "endpoint.hpp"
 #include "cliptext.hpp"
+#include "codec_status.hpp"
 #include "file_progress.hpp"
 #include "frames.hpp"
 #include "viewport.hpp"
@@ -18,12 +19,21 @@
 namespace fit {
 
 enum class Profile { Balanced, Bandwidth, Local };
+// TCP connect through the complete sharing banner, excluding DNS. A slow
+// response is a conservative hint, never a measurement of available bandwidth.
+inline constexpr Profile recommendedProfile(uint64_t responseMs, bool virtualDisplay, bool slowUpdates = false) {
+    // A TCP virtual display keeps its initial geometry as the link fills up.
+    // Start smaller sooner. Shared screens can adapt the transmitted resolution.
+    const uint64_t thresholdMs = virtualDisplay ? 60 : 120;
+    return slowUpdates || responseMs >= thresholdMs ? Profile::Bandwidth : Profile::Balanced;
+}
+
 inline Point virtualPreset(Profile profile) {
     return profile == Profile::Bandwidth ? Point{1280, 720} :
            profile == Profile::Local ? Point{1920, 1080} : Point{1600, 900};
 }
-enum class Failure { None, Dns, Connect, Timeout, Auth, Method, Size, Protocol, Closed,
-                     AppleRequired, AppleSession, EncryptionRequired, Media, RemoteEnded, MediaNoUdp };
+enum class Failure { None, Dns, Connect, Timeout, Auth, SavedPassword, Method, Size, Protocol, Closed,
+                     AppleRequired, AppleSession, EncryptionRequired, Media, RemoteEnded, MediaNoUdp, MediaNoPicture, VirtualDisplay };
 
 enum class Phase { Resolving, Connecting, Account, Securing, Waiting, Desktop };
 
@@ -39,6 +49,9 @@ struct ConnectionProgress {
     }
 };
 
+struct SocketAddresses;
+using PasswordReader = std::function<bool(const SocketAddresses&, std::string&)>;
+
 struct Options {
     Endpoint endpoint;
     std::string username;
@@ -46,7 +59,10 @@ struct Options {
     Profile profile = Profile::Balanced;
     bool advertiseClipboard{}; // Protocol support only. Transfers require setClipboardEnabled().
     bool viewOnly{};
-    bool highPerformance{};
+    bool highPerformance{}, tcpVirtual{};
+    bool preferHardwareDecode = true;
+    bool automaticProfile{};
+    PasswordReader readPassword{};
 };
 
 struct CursorImage {
@@ -55,19 +71,24 @@ struct CursorImage {
 };
 
 struct Picture {
-    struct Screen { uint32_t id; Point pixels; bool main; };
+    struct Screen {
+        uint32_t id;
+        Point pixels;
+        bool main;
+        Point origin{};
+        bool operator==(const Screen&) const = default;
+    };
     std::vector<Screen> screens;
     uint32_t selected{}; // 0 = combined
     int limit = -1; // profile default, 0 = native, positive = longest edge
     Profile profile = Profile::Balanced;
-    bool available{}, canSelect{}, canScale{}, lossless{};
+    bool available{}, canSelect{}, canScale{}, scaled{}, lossless{};
     bool canResize{};
     DisplayMode display{};
     ResizeStatus resizeStatus{};
     unsigned resizeReplies{};
 };
 
-struct SocketAddresses;
 class ClipboardFiles;
 struct UploadPlan;
 
@@ -78,8 +99,8 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
-    void pointer(Point position, int buttons, bool movement = false, unsigned clicks = 0);
-    void scroll(Point position, int dx, int dy);
+    void pointer(Point position, int buttons, bool movement = false, unsigned clicks = 0, Point frame = {});
+    void scroll(Point position, int dx, int dy, Point frame = {});
     void viewOnly(bool enabled);
     void suspend(bool paused);
     void key(int id, uint32_t symbol, bool down, bool repeat = false);
@@ -96,7 +117,8 @@ public:
     void limitPicture(int edge);
     void fullQuality(bool enabled);
     void lowBandwidth(bool enabled);
-    void setClipboardEnabled(bool enabled);
+    void setClipboardScope(ClipboardScope scope);
+    void setClipboardEnabled(bool enabled) { setClipboardScope(enabled ? ClipboardScope::All : ClipboardScope::Off); }
     void pullClipboard();
     void copyFromMac();
     void pushClipboard(std::string text);
@@ -125,12 +147,17 @@ public:
 
     Frames frames;
     std::atomic<uint64_t> updates{}, bytes{};
+    std::atomic<uint64_t> rttUs{}, decodeUs{}, videoReceived{}, videoMissing{}, videoRecovered{}, keyRequests{};
+    std::atomic<uint64_t> videoUnits{}, waitingSince{}, recoveryMs{}, updateMs{};
+    std::atomic<uint32_t> pushIntervalUs{}, reorderWaitMs{};
+    std::atomic<bool> slowUpdates{};
     std::atomic<bool> interrupted{};
     std::atomic<unsigned> interruptions{};
     std::atomic<int> encoding{-1};
     std::atomic<bool> appleClipboard{}, appleFiles{}, appleDrop{}, encrypted{}, preciseScroll{};
     bool silent() const { return muted || background; }
-    std::atomic<bool> mediaActive{}, muted{}, background{}, soundError{};
+    std::atomic<bool> mediaActive{}, hardwareDecode{}, muted{}, background{}, soundError{};
+    std::atomic<AudioState> audioOutput{AudioState::Waiting};
     std::atomic<uint64_t> audioFrames{};
 
 private:
@@ -166,7 +193,7 @@ private:
     std::vector<Command> commands;
     Picture currentPicture;
     std::unique_ptr<CursorImage> cursor;
-    std::atomic<bool> clipboardEnabled{};
+    std::atomic<ClipboardScope> clipboardScope{ClipboardScope::Off};
     std::atomic<uint32_t> clipId{};
     std::optional<ClipResult> clipboard;
     FileProgress progress;

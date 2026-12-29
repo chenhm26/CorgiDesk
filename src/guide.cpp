@@ -17,12 +17,18 @@ void Window::showGuide() {
             L"Turn on Screen Sharing. Set Allow access for to Only these users.\r\n"
             L"Click +, select your Mac user, click Select, then Done.")},
         {tr(L"查找 Mac 地址和短用户名", L"Find the Mac address and short name"),
-         tr(L"同一局域网内，在 Windows 点「查找附近的 Mac」。找不到时，在 Mac 的「网络 → 详细信息 → TCP/IP」查看地址。用获授权的账号在终端运行 whoami。",
-            L"On the same LAN, click Find nearby Macs. For manual entry, see Network → Details → TCP/IP on the Mac. Run whoami in Terminal as the allowed user.")},
+         tr(L"同一局域网内，在 Windows 点「查找附近的 Mac」。\r\n"
+            L"找不到时，在 Mac 的「网络 → 详细信息 → TCP/IP」查看地址。\r\n"
+            L"用获授权的账号打开 Mac 终端，运行 whoami 查看短用户名。",
+            L"On the same LAN, click Find nearby Macs in Windows.\r\n"
+            L"For the IP address, see Network → Details → TCP/IP on the Mac.\r\n"
+            L"Run whoami in Terminal as the allowed user to find the Mac short name.")},
         {tr(L"回到 Windows 连接 Mac", L"Connect from Windows"),
-         tr(L"请在可信网络核对地址，可先点「测试连接」。再填短用户名和 Mac 登录密码。\r\n"
-            L"首次使用选「标准」和「均衡」，点「连接到 Mac」。",
-            L"On a trusted LAN, check the address and try Test connection. Enter your Mac short name and password. Choose Standard and Balanced, then click Connect to Mac.")},
+         tr(L"在可信网络核对地址，填入 Mac 短用户名和登录密码。\r\n"
+            L"需要操作键鼠时，取消「仅查看屏幕」。\r\n"
+            L"保留「共享原屏」和自动画质，点「连接到 Mac」。",
+            L"Check the address on a trusted LAN. Enter your Mac short name and password. "
+            L"Clear View only for keyboard and mouse control. Keep Share Mac screen and Auto, then click Connect to Mac.")},
     };
     Dialog guide{Dialog::Guide, chinese, steps[0].title};
     auto show = [&](HWND dialog) {
@@ -125,7 +131,7 @@ void Dialog::drawGuide(Canvas& c, const Palette& ui) const {
         c.label(text(L"终端", L"Terminal"), box(382, 178, 210, 28), 15, ui.ink, true);
         c.label(L"whoami", box(353, 221, 247, 28), 15, ui.muted);
         selected(box(353, 256, 244, 42), L"alex");
-        c.label(text(L"填入「用户名」", L"Use for Username"), box(354, 310, 246, 32), 14, ui.ink);
+        c.label(text(L"填入「Mac 短用户名」", L"Use for Mac short name"), box(354, 310, 246, 32), 14, ui.ink);
         hint(L"图中地址和用户名仅为示例。请用自己的 IP 地址，别填成路由器地址。",
              L"Use your own IP address and username. The router address is a different field.");
     } else {
@@ -138,16 +144,16 @@ void Dialog::drawGuide(Canvas& c, const Palette& ui) const {
             c.label(value, box(62, y + 24, 228, 33), 14, ui.ink);
         };
         field(0, text(L"Mac 地址", L"Mac address"), L"192.168.1.20");
-        field(1, text(L"用户名", L"Username"), L"alex");
+        field(1, text(L"Mac 短用户名", L"Mac short name"), L"alex");
         field(2, text(L"密码", L"Password"), L"• • • • • • • •");
-        c.label(text(L"连接模式", L"Connection mode"), box(344, 171, 248, 23), 13, ui.muted);
-        selected(box(342, 194, 252, 36), text(L"标准", L"Standard"));
-        c.label(text(L"画面预设", L"Picture preset"), box(344, 234, 248, 23), 13, ui.muted);
-        selected(box(342, 257, 252, 36), text(L"均衡", L"Balanced"));
+        c.label(text(L"显示方式", L"Display"), box(344, 171, 248, 23), 13, ui.muted);
+        selected(box(342, 194, 252, 36), text(L"共享原屏", L"Share Mac screen"));
+        c.label(text(L"画质", L"Picture"), box(344, 234, 248, 23), 13, ui.muted);
+        selected(box(342, 257, 252, 36), text(L"自动选择", L"Auto"));
         c.fill(box(342, 308, 252, 42), ui.primary, 8);
         c.center(text(L"连接到 Mac   →", L"Connect to Mac   →"), box(342, 308, 252, 42), 15, ui.primaryInk, true);
-        hint(L"点顶栏「共享已关」可开启本次共享。切换只读或断开连接会关闭共享。",
-             L"Click Sharing off to share. View only or disconnecting turns sharing off.");
+        hint(L"左 Ctrl+C / V 默认在 Mac 内复制粘贴。跨设备时点顶栏「开启文字互传」。",
+             L"Left Ctrl+C / V works on the Mac. Click Share text to copy across devices.");
     }
 }
 

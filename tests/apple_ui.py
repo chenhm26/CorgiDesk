@@ -60,6 +60,7 @@ def exercise(proc, server):
     wait_for(lambda: field(101))
     time.sleep(0.12)
     dpi = user.GetDpiForWindow(window) / 96
+    home_click(window, "customize")
     home_click(window, "bandwidth")
     home_click(window, "clipboard")
     fill(field(101), "127.0.0.1:" + str(server.getsockname()[1]))

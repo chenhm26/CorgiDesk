@@ -6,41 +6,60 @@
 
 **用 Windows 的键盘和鼠标操作 Mac mini。** Mac 不接显示器也能用。开启系统自带的「屏幕共享」即可，Mac 端无需安装软件。Windows 端解压即用，无需注册。
 
-**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.9/CorgiDesk-v0.14.0-beta.9-windows-x64.zip)** · [v0.14.0-beta.9 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.9) · [验证下载](SIGNING.md)
+**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-windows-x64.zip)** · [v0.14.0-beta.32 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.32) · [验证下载](SIGNING.md)
 
-EXE 暂无 Windows 数字签名，首次运行可能出现 SmartScreen 提示。[如何核对下载](SIGNING.md#smartscreen-提示) · [实测兼容性](COMPATIBILITY.md)
+**Linux x86_64** · [DEB](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-linux-x86_64.AppImage) · [安装和验签](docs/Linux.md#安装)
 
-[Linux x86_64 桌面预览版](docs/Linux.md)可从源码构建，适用于 X11 和 Wayland。标准模式支持键鼠操作和文字、图片共享。
+Linux 预览版支持 X11 和 Wayland，可在标准模式下操作键鼠、互传文字和图片。传文件、用虚拟屏或播放远端声音，请选 Windows 版。
 
-<img src="docs/first-session.gif" width="820" alt="30 秒操作示意。开启本次共享，从 Windows 复制周末骑行计划，粘贴到 Mac，把集合时间改为十点，最后把 Ride.txt 复制回 Windows。">
+CorgiDesk 免费开源，无需购买或激活。请从 [GitHub 官方发布页](https://github.com/chenhm26/CorgiDesk/releases) 下载。第三方收费服务与项目作者无关。
+
+EXE 暂无 Windows 数字签名，首次运行可能出现 [SmartScreen 提示](SIGNING.md#smartscreen-提示)。
+
+| 你的设备 | [兼容性实测](COMPATIBILITY.md) · 同一台 Mac mini，macOS 27.3 |
+| --- | --- |
+| Windows 10 / Windows 11 x64 | beta.9 合并预览均通过登录、重连和模拟中文输入。Win11 另测小文件往返。 |
+| Intel Mac、其他 macOS 大版本 | 尚未验证。实体多屏混合缩放也待测。 |
+
+**[beta.31 本地预览实测](COMPATIBILITY.md#虚拟屏实测)** · 私网 TCP 虚拟屏 1600 × 900（1×），局部动画 **29.9 fps**，30 次点击回显中位数 **103.1 ms**。另测 Retina 2×，1280 × 720 逻辑点成功渲染为 2560 × 1440 像素，800 × 450 逻辑点未生效。
+
+[用 Tailscale 从外网连接](TAILSCALE.md) · [锁屏、睡眠和重启](AWAY.md) · [快捷键速查](SHORTCUTS.md)
+
+**30 秒操作示意** · 在 Mac 上修改骑行计划，再把文件带回 Windows。动图使用示例数据，最后在资源管理器粘贴的画面为示意。
+
+<img src="docs/first-session.gif" width="820" alt="连接已保存的 Mac，先只开启文字互传，粘贴骑行计划，把时间改成十点并保存。允许本次共享文件后，把 Ride.txt 复制回 Windows。">
 
 **想请 5–10 位新用户试一次。** 5 分钟内能自己连上、看到桌面并退出吗？[告诉我们结果或卡住的那一步](https://github.com/chenhm26/CorgiDesk/issues/new?template=first_connection.md)。请带上软件版本、Windows 版本、Mac 芯片和 macOS 版本，别贴地址、账号或密码。
 
-## 首次连接
+## 从 Windows 首次连接
 
 请使用可信内网或 VPN，登录前核对 Mac 地址。CorgiDesk 要求桌面会话加密，但无法验证 Mac 的身份。
 
 1. **在 Mac 上**打开「系统设置 → 通用 → 共享」，开启「屏幕共享」，允许你的账号访问。在「终端」运行 `whoami` 可查看账号短名称。
 2. **在 Windows 上**解压并运行 `CorgiDesk.exe`。同一局域网可直接点「查找附近的 Mac」。也可以手填主机名或 IP，先点「测试连接」，无需输入账号和密码。
-3. **核对目标**，填短用户名和 Mac 登录密码。附近设备默认只读，需要操作时取消「只读模式」，再点「连接到 Mac」。
+3. **核对目标**，填 Mac 短用户名和登录密码。附近设备默认只能查看。需要控制键鼠时，取消「仅查看屏幕」，再点「连接到 Mac」。
 
 **离开前请单独确认 Mac 已锁屏。** 即便只查看了桌面，断开后 Mac 也可能没有锁定。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/connect.dark.png">
-  <img src="docs/connect.png" width="680" alt="连接窗口左侧填写 Mac 地址、用户名和密码，右侧已选中均衡模式">
+  <img src="docs/connect.png" width="680" alt="Windows 连接页。左侧填写地址、Mac 短用户名和密码，右侧可选仅查看屏幕">
 </picture>
 
-## 连接后常用操作
+## Windows 端常用操作
 
-要按动图操作，先在连接页勾选「共享剪贴板与文件」，或连接后手动开启。在 Windows 复制文字，到 Mac 文稿按 **左 Ctrl + V**。修改保存后，在访达选中文件，按 **左 Ctrl + C**，等文件就绪再回 Windows 文件夹按 **Ctrl + V**。
+跟着动图在 Windows 上试用时，连接前保持共享关闭。
+
+1. 在顶栏点「开启文字互传」。在 Windows 复制文字，到 Mac 文稿按 **左 Ctrl + V** 粘贴。编辑后按 **左 Ctrl + S** 保存。
+2. 点「文字互传已开」旁的箭头，勾选「本次也允许图片和文件」，再点「应用」。
+3. 在访达选中 `Ride.txt`，按 **左 Ctrl + C**。看到「文件已就绪」后，到 Windows 文件夹按 **Ctrl + V** 粘贴。
 
 | 想做什么 | 怎么操作 |
 | --- | --- |
 | [切换多台 Mac](USER_GUIDE.md#设备中心与多会话) | 按 **F12** 新建标签，按 **Ctrl+Tab** 切换标签。 |
-| [复制文字](USER_GUIDE.md#在-windows-和-mac-之间复制文字) | 共享默认关闭。在「传输 → 共享设置」开启剪贴板共享，点击「应用」。 |
-| [互传文件和文件夹](USER_GUIDE.md#传图片和文件) | 开启剪贴板共享并退出只读模式，打开「传输 → 文件管理器」即可收发。 |
-| [使用 Mac 快捷键](USER_GUIDE.md#远程桌面与快捷操作) | **左 Ctrl** 默认对应 **Command**。在「会话设置 → 快捷键」中可更改按键。 |
+| [复制文字](USER_GUIDE.md#在-windows-和-mac-之间复制文字) | 点「开启文字互传」，仅本次连接有效。图片和文件需另行授权。 |
+| [互传文件和文件夹](USER_GUIDE.md#传图片和文件) | 取消「仅查看屏幕」，在「共享设置」允许文件后，打开「传输 → 文件管理器」。 |
+| [使用 Mac 快捷键](SHORTCUTS.md) | **左 Ctrl** 默认对应 **Command**。在「会话设置 → 快捷键」中可更改按键。 |
 
 <details>
 <summary>哪种连接方式适合我？</summary>

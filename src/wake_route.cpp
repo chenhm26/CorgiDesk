@@ -1,6 +1,8 @@
 #include "wake_route.hpp"
 #include "discovery.hpp"
 
+#include <objbase.h>
+#include <wincrypt.h>
 #include <algorithm>
 #include <cstring>
 
@@ -103,6 +105,45 @@ std::wstring directHardware(const SocketAddresses& socket) {
     peer.InterfaceLuid = nic.InterfaceLuid;
     if (GetIpNetEntry2(&peer)) return {};
     return neighborAddress(socket, nic, peer);
+}
+
+// Use the actual TCP endpoints. This detects changes, not an authenticated
+// remote identity. A name, a discovery result or a wake address is insufficient.
+std::wstring passwordRoute(const SocketAddresses& socket) {
+    auto destination = socket.peer;
+    MIB_IF_ROW2 nic{};
+    MIB_IPFORWARD_ROW2 route{};
+    SOCKADDR_INET source{};
+    if (GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&destination), &nic.InterfaceIndex) ||
+        GetIfEntry2(&nic) ||
+        GetBestRoute2(&nic.InterfaceLuid, 0, &socket.local, &socket.peer, 0, &route, &source) ||
+        !sameIp(socket.local, source)) return {};
+    wchar_t adapter[40]{}, network[40]{}, local[80]{}, peer[80]{};
+    auto numeric = [](const SOCKADDR_INET& ip, wchar_t (&out)[80]) {
+        int len = ip.si_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+        return !GetNameInfoW(reinterpret_cast<const sockaddr*>(&ip), len, out, 80, nullptr, 0, NI_NUMERICHOST);
+    };
+    if (!StringFromGUID2(nic.InterfaceGuid, adapter, 40) || !StringFromGUID2(nic.NetworkGuid, network, 40) ||
+        !numeric(socket.local, local) || !numeric(socket.peer, peer)) return {};
+    auto path = std::wstring(adapter) + network + L"/" + local + L"/" + peer;
+    if (!route.Loopback && (nic.Type == IF_TYPE_ETHERNET_CSMACD || nic.Type == IF_TYPE_IEEE80211) &&
+        directLink(socket, localPrefix(socket, nic.InterfaceLuid), nic, route)) {
+        auto hardware = directHardware(socket);
+        if (hardware.empty()) return {};
+        path += L"/" + hardware;
+    }
+    // Do not persist the observed hardware address or interface identifiers.
+    BYTE digest[32]{};
+    DWORD bytes = sizeof(digest);
+    if (!CryptHashCertificate2(L"SHA256", 0, nullptr, reinterpret_cast<const BYTE*>(path.data()),
+                               DWORD(path.size() * sizeof(wchar_t)), digest, &bytes)) return {};
+    std::wstring fingerprint;
+    constexpr wchar_t hex[] = L"0123456789abcdef";
+    for (auto byte : digest) {
+        fingerprint += hex[byte >> 4];
+        fingerprint += hex[byte & 15];
+    }
+    return fingerprint;
 }
 
 } // namespace fit

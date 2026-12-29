@@ -9,7 +9,8 @@ enum class VideoResult { NeedKeyframe, Buffered, Published, PublishedAndWake };
 // Created, used and released on the network thread.
 class VideoDecoder {
 public:
-    VideoDecoder();
+    explicit VideoDecoder(bool allowHardware = true);
+    bool hardwareActive() const;
     ~VideoDecoder();
     bool supportsHevc() const;
     void reset();

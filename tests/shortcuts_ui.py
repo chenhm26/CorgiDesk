@@ -43,7 +43,7 @@ def active_desktop(server):
             updates.result()
 
 
-def exercise(proc, server):
+def exercise(proc, server, scenario=None):
     window = wait_for(lambda: find_viewer(proc.pid))
     wait_for(lambda: user.GetDlgItem(window, 101))
     time.sleep(0.12)
@@ -91,9 +91,18 @@ def exercise(proc, server):
                 got = message(peer)
                 assert got == ("key", down, symbol), (got, down, symbol)
 
-    with active_desktop(server) as (peer, send_update):
-        wait_for_desktop(window)
-        time.sleep(0.15)
+    def apple_menu():
+        chord(0xffe4, 0xffbf)
+        chord(0xff54)
+
+    def side(button, where=None):
+        if where is None:
+            width, height = size(window)
+            where = (height // 2 << 16) | (width // 2)
+        send(window, 0x20b, button << 16, where)
+        send(window, 0x20c, button << 16, where)
+
+    def menu_commands():
         check_disabled(window, "text")
         for index, symbols in enumerate([(0xffeb, 0xff09), (0xffeb, 32), (0xffe7, 0xffeb, 0xff1b),
                                          (0xffc5,), (0xffc6,), (0xffc7,), (0xffc8,), (0xffe4, 0xffbf)]):
@@ -103,10 +112,6 @@ def exercise(proc, server):
             chord(*symbols)
         # Try opening the Apple menu without changing the saved preference.
         # No click or confirmation may follow the arrow.
-        def apple_menu():
-            chord(0xffe4, 0xffbf)
-            chord(0xff54)
-
         dialog = shortcuts()
         click(dialog, 1031)
         assert "F2" in value_of(user.GetDlgItem(dialog, 1002))
@@ -137,6 +142,8 @@ def exercise(proc, server):
         click(dialog, 1)
         key(window, 0x72)
         chord(0xffc0)
+
+    def bindings():
         dialog = shortcuts()
         assert binding(dialog, 0) in ("仅菜单", "Menu only")
         click(dialog, 1051)
@@ -152,19 +159,40 @@ def exercise(proc, server):
         choose(dialog, 0, 0x79)  # conflict across groups
         assert binding(dialog, 0) in ("仅菜单", "Menu only")
         choose(dialog, 0, 0x71)
+        normal_hint = value_of(user.GetDlgItem(dialog, 405))
+        assert user.IsWindowEnabled(user.GetDlgItem(dialog, 1040))
         choose(dialog, 1, 0x71)
+        assert binding(dialog, 0) == "F2"
         assert binding(dialog, 1) in ("仅菜单", "Menu only")
+        assert not user.IsWindowEnabled(user.GetDlgItem(dialog, 1041))
+        assert value_of(user.GetDlgItem(dialog, 405)) != normal_hint
         snapshot(dialog, "shortcut-conflict")
         choose(dialog, 1, ord("K"), (0x11, 0x10))
         assert binding(dialog, 1) == "Ctrl + Shift + K"
+        assert user.IsWindowEnabled(user.GetDlgItem(dialog, 1041))
+        assert value_of(user.GetDlgItem(dialog, 405)) == normal_hint
         choose(dialog, 3, 5)
         choose(dialog, 4, ord("J"))
         choose(dialog, 4, 0x1b)
         assert binding(dialog, 4) == "J"  # Esc cancels recording
+        assert value_of(user.GetDlgItem(dialog, 405)) == normal_hint
+        preview = user.GetDlgItem(dialog, 1033)
+        preview_label = value_of(preview)
+        click(dialog, 1033)
+        key(preview, ord("J"))
+        assert value_of(preview) == preview_label and "F9" in value_of(user.GetDlgItem(dialog, 405))
+        assert binding(dialog, 4) == "J"
         choose(dialog, 5, 0x72)
         click(dialog, 1045)
+        assert not user.IsWindowEnabled(user.GetDlgItem(dialog, 1045))
+        assert binding(dialog, 4) == "J"
         snapshot(dialog, "shortcut-settings")
         click(dialog, 1051)
+        assert not user.IsWindowEnabled(user.GetDlgItem(dialog, 1022))
+        choose(dialog, 2, 6)
+        click(dialog, 1022)
+        assert binding(dialog, 2) == "F10"
+        assert not user.IsWindowEnabled(user.GetDlgItem(dialog, 1022))
         choose(dialog, 2, 6)
         choose(dialog, 7, ord("P"))
         click(dialog, 1050)
@@ -190,10 +218,6 @@ def exercise(proc, server):
         chord(0xffeb, ord("z"))
         width, height = size(window)
         center = (height // 2 << 16) | (width // 2)
-
-        def side(button, where=center):
-            send(window, 0x20b, button << 16, where)
-            send(window, 0x20c, button << 16, where)
 
         side(1, 1)
         side(1)
@@ -238,6 +262,7 @@ def exercise(proc, server):
         key(window, 0x71)
         chord(0xffbf)
 
+    def sharing():
         settings = open_settings(window)
         click(settings, 211)
         click(settings, 1)
@@ -272,7 +297,10 @@ def exercise(proc, server):
         send_update(reply(request(peer), "first"))
         time.sleep(0.15)
         side(1)
-        chord(0xffeb, ord("c"))
+        assert message(peer) == ("key", 1, 0xffeb)
+        send_update(reply(request(peer), "first"))
+        chord(ord("c"))
+        assert message(peer) == ("key", 0, 0xffeb)
         send_update(reply(request(peer), "second"))
         wait_for(lambda: user.RemovePropW(window, "CorgiDeskTestCopied"))
         side(2)
@@ -303,8 +331,8 @@ def exercise(proc, server):
             fill(text, sample)
             click(dialog, 1)
             assert value_of(text) == sample and user.GetWindowLongW(text, -16) & 0x800  # ES_READONLY
-            snapshot(dialog, "text-preview")
             if result == "cancel":
+                snapshot(dialog, "text-preview")
                 click(dialog, 701)
                 assert value_of(text) == sample and not user.GetWindowLongW(text, -16) & 0x800
                 click(dialog, 2)
@@ -323,6 +351,17 @@ def exercise(proc, server):
                 chord(0xffeb, ord("v"))
             key(window, 0x25)
             chord(0xff51)  # no extra Return or paste
+
+    cases = {"shortcut_menu_ui": menu_commands, "shortcuts_ui": bindings, "shortcut_sharing_ui": sharing}
+    with active_desktop(server) as (peer, send_update):
+        wait_for_desktop(window)
+        time.sleep(0.15)
+        if scenario is None:
+            # Keep the single-connection workflow for a direct run.
+            for case in cases.values():
+                case()
+        else:
+            cases[scenario]()
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
     send(window, 0x10, 0, 0)
     assert proc.wait(timeout=5) == 0
@@ -333,7 +372,7 @@ if __name__ == "__main__":
     with closing(listener()) as server, tempfile.TemporaryDirectory() as folder:
         proc = launch_viewer(sys.argv[1], quiet_environment(folder))
         try:
-            exercise(proc, server)
+            exercise(proc, server, sys.argv[3] if len(sys.argv) > 3 else None)
         finally:
             if proc.poll() is None:
                 proc.kill()

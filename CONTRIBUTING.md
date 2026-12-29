@@ -21,11 +21,23 @@ CorgiDesk 从 Windows 或 Linux 桌面连接 macOS 原生「屏幕共享」。�
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCORGIDESK_UI_TESTS=ON
 cmake --build build --parallel 4
+$env:CORGIDESK_ISOLATED_UI = '1'
 ctest --test-dir build --output-on-failure
 py tools/package.py build
 ```
 
-在交互式桌面上才启用窗口测试。测试会打开本项目的客户端，切换全屏后退出。不要同时操作这个测试窗口。若键鼠操作干扰弹出菜单，可在运行 ctest 前设置 `$env:CORGIDESK_ISOLATED_UI='1'`，让客户端测试窗口在独立的 Windows 桌面运行，不切换当前显示的桌面。默认运行 75 项，加上窗口测试共 105 项。完整测试机需具备 Media Foundation 的 H.264 解码能力和 WebView2 运行时。自动化连接测试只使用本机回环端口和虚构凭据。唤醒测试将请求截留在独立测试目录，等待 30 秒后用回环端口复查，确认不重新广播或自动登录。测试窗口截图位于构建目录的 `captures`，不会自动进入发布包。
+窗口测试需要已登录的交互式 Windows 会话。上面的命令让测试窗口在独立桌面运行，避免日常键鼠操作干扰弹出菜单。没有交互式桌面时，用 `-DCORGIDESK_UI_TESTS=OFF` 构建并注明未测窗口交互。用 `ctest --test-dir build -N` 查看当前用例。完整测试机需具备 Media Foundation 的 H.264 解码能力和 WebView2 运行时。自动化连接测试只使用本机回环端口和虚构凭据。唤醒测试将请求截留在独立测试目录，等待 30 秒后用回环端口复查，确认不重新广播或自动登录。测试窗口截图位于构建目录的 `captures`，不会自动进入发布包。
+
+改动时可先用 `ctest --test-dir build -R '^(copy_ui|clipboard_windows)$' --output-on-failure` 复现单个场景，提交前再跑完整测试。常用入口如下。
+
+| 要复核的行为 | CTest 用例 |
+| --- | --- |
+| 首次连接、双语教程、离线手册 | `history_ui`、`release_safeguards` |
+| 中文改名、文字粘贴、授权取件、核对和取消 | `office_trial_ui` |
+| 同一地址多个标签、只读与切换 | `reuse_ui`、`tabs_ui` |
+| 复制内容是否过期、清理时保留同名替换文件 | `copy_freshness_ui`、`copy_ui`、`clipboard_windows` |
+| 传输中断、重名、重试 | `apple_desktop_transfer`、`transfer_ui`、`tasks_ui` |
+| 反复建立和关闭网络连接、空闲与恢复 | `socket_lifetime`、`apple_desktop_idle`、`apple_desktop_recover` |
 
 ### v0.14 验收与兼容性
 
@@ -135,7 +147,7 @@ Windows 直接输入表情暂缓开发，不纳入 v1.0 验收。通过远端 Ma
 
 `tools/package.py` 生成便携包、同版本离线源码包、无 Git 历史的仓库快照、单独的 EXE 和 SHA-256 清单。离线包提供 `vendor-cache`，无需重新下载依赖。编译器和系统 SDK 由构建环境提供。要从源码重建静态依赖，可用 CMake 的 `cmake -E tar xf` 解开每个 `.src.tar.zst`，在 MSYS2 UCRT64 环境中按各自的 PKGBUILD 构建。
 
-构建版本以根目录 VERSION 为准，例如 0.14.0-beta.9。CMake 生成 Windows 资源和程序清单，预览版序号为 1 至 65534，正式版的第四段为 65535。更新开发版本时同步修改双语使用手册的构建示例、[Linux 安装说明](docs/Linux.md#安装)中的包名和更新记录。发布前解压本地离线源码重新构建，再从便携包启动程序并跑窗口测试。公开源码通过同版本 Git 标签提供。
+构建版本以根目录 VERSION 为准，例如 0.14.0-beta.32。CMake 生成 Windows 资源和程序清单，预览版序号为 1 至 65534，正式版的第四段为 65535。更新开发版本时同步修改双语使用手册的构建示例、[Linux 安装说明](docs/Linux.md#安装)中的包名和更新记录。发布前解压本地离线源码重新构建，再从便携包启动程序并跑窗口测试。公开源码通过同版本 Git 标签提供。
 
 普通推送和拉取请求只做构建和检查。手动运行 Windows x64 可以下载未签名测试包。向本仓库推送新版本标签会触发自动发布，必须配套使用下方的本地签名命令。版本标签的 CI 测试包只供排查问题。公开下载使用发布机签过名的那组文件。
 
@@ -146,7 +158,7 @@ Windows 直接输入表情暂缓开发，不纳入 v1.0 验收。通过远端 Ma
 - 每次分发新构建都递增 VERSION，预览版也有独立序号。核对 Windows 属性、双语说明和更新记录后，用 `git tag v0.12.0-beta.1` 这样的本地标签标记对应提交。请勿移动已交付的标签。复测同一版本时可指定不同的 `--output-root build-check/dist`。
 - 本地 `*-repository.zip` 仅收录构建、测试、文档、许可和维护文件，不含提交记录、个人设置或 vendor-cache。使用固定文件顺序、时间和无压缩 ZIP 格式，可在另一台机器上从 Git 标签重建出完全相同的字节。发布任务核对其签名摘要，仍会拒绝源码不符。打包检查常见的私钥、令牌、个人路径及邮箱格式，截图和文字仍需人工复核。
 - 本地 `*-source.zip` 另含固定的依赖归档和构建脚本，保留用于签名前的离线重建。v0.14 起，两份源码 ZIP 都不上传为 Release 附件。用户通过 `git clone` 和对应版本标签取得源码；构建脚本下载并核验固定依赖。
-- 公开附件为 EXE、Windows 便携 ZIP、SHA256SUMS.txt、其 GPG 签名和发布公钥，共五项。签名清单保留四项摘要，以兼容已有客户端；其中两份源码归档用于本地审计。公开下载用 `verify_release.py --public-only` 检查，完整本地归档不加该选项。v0.13 及更早版本的七项附件规则仍受支持。
+- 自 beta.32 起，Windows 的清单仍保留原有四项摘要，兼容现有更新器。用 `verify_release.py --public-only` 核对两个 Windows 下载件。Linux 清单记录 DEB、AppImage 和 Windows 清单的摘要。使用 `--linux` 核对这三项。发布工具还会将 Linux 源码逐文件对照同一次构建的仓库快照。
 - 发布前检查 [私密漏洞报告](https://github.com/chenhm26/CorgiDesk/security/advisories/new)、SECURITY.md、关于窗口和双语说明。实机兼容性记录应注明具体系统、架构、模式和测试范围，模拟连接单列。
 
 ### 签名前核对源码
@@ -163,14 +175,14 @@ Windows 直接输入表情暂缓开发，不纳入 v1.0 验收。通过远端 Ma
 
 #### 首次发布前
 
-1. 使用支持 [`--assert-signer`](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html) 的 GnuPG。脚本先从 PATH 中的绝对目录查找 `gpg.exe`，也支持 Git for Windows 默认安装位置。确保当前环境只使用已核对的程序和密钥库。
+1. 使用 GnuPG 2.2 或更高版本。验证脚本核对签名状态和主密钥指纹。支持 [`--assert-signer`](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html) 时还会传入指定指纹。脚本先从 PATH 中的绝对目录查找 `gpg.exe`，也支持 Git for Windows 默认安装位置。确保当前环境只使用已核对的程序和密钥库。
 2. 先检查已有主密钥。若没有专用密钥，发布负责人在受控设备上执行下方单独列出的生成命令。通过 GPG 提示设置强口令，离线保管加密备份和撤销证书。切勿把口令写进命令行、仓库、日志或普通 CI。打包时只接受主指纹匹配且唯一用户标识为 `CorgiDesk Release` 的专用公钥。不要填写邮箱、姓名或注释。打包脚本在内存中核对导出结果，排除照片属性。发现其他身份时直接停止，不修改原密钥。
 3. 通过另一条可信渠道告知下载者完整主密钥指纹和验签工具来源。更换或撤销密钥时，先通过可信渠道公告。只有通过独立渠道核对后才可将指纹用于验签。
 
 ```powershell
 $gpg = Get-Command gpg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
 if (-not $gpg) { $gpg = "$env:ProgramFiles\Git\usr\bin\gpg.exe" }
-& $gpg --dump-options | Select-String -SimpleMatch '--assert-signer'
+& $gpg --version
 & $gpg --list-secret-keys --fingerprint
 ```
 
@@ -183,33 +195,37 @@ if (-not $gpg) { $gpg = "$env:ProgramFiles\Git\usr\bin\gpg.exe" }
 
 #### 打包与复核
 
-从源码根目录运行 `python tests/gpg_release.py build`，将 `build` 换成已编译的 Release 目录。演练只用临时密钥和临时输出目录，覆盖错误指纹、额外身份、源码无法编译、同版本构建不一致、签名损坏、文件被改或缺失和单文件验签。完成后删除临时密钥和产物。此步骤需要同目录下的 GPG 和 gpgconf。
+先按 [Linux 构建说明](docs/Linux.md#从源码构建)核对 Linux 构建和测试。将 `tools/package_linux.py` 生成的整个目录复制到发布机，以下用 `$linux` 指向此目录。保持两端源码逐字节一致。
+
+从源码根目录运行 `python tests/gpg_release.py build "$linux"`，将 `build` 换成已编译的 Release 目录。演练只用临时密钥和临时输出目录，覆盖错误指纹、额外身份、源码无法编译、同版本构建不一致、签名损坏、文件被改或缺失和单文件验签。完成后删除临时密钥和产物。此步骤需要同目录下的 GPG 和 gpgconf。
 
 下列命令只写本地文件。使用已审核的构建目录和新版本号，保持签名密钥由 GPG 管理。在 GPG 提示框中解锁密钥。
 
 ```powershell
 $fp = Read-Host '经独立确认的 GPG 主密钥完整指纹'
-python tools/package.py build --output-root dist/approved --gpg-fingerprint "$fp"
+python tools/package.py build --output-root dist/approved --linux-dir "$linux" --gpg-fingerprint "$fp"
 if ($LASTEXITCODE -ne 0) { throw '打包失败' }
 $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
 python tools/verify_release.py "dist/approved/CorgiDesk-v$version" --fingerprint "$fp"
+if ($LASTEXITCODE -ne 0) { throw 'Windows 验签失败' }
+python tools/verify_release.py "dist/approved/CorgiDesk-v$version" --fingerprint "$fp" --linux
 ```
 
-只在完整验签成功后分发五个公开文件：EXE、便携 ZIP、校验清单、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。离线源码包和仓库快照在本地保留。签名后不改动文件或清单换行符。签名、导出或复验失败会停止打包。请排查失败原因，保留签名选项。
+完整验签成功后分发九个文件，包括 EXE、便携 ZIP、DEB、AppImage、两份校验清单、两份分离签名和一份公钥。离线源码包和仓库快照在本地保留。签名后不改动文件或清单换行符。签名、导出或复验失败会停止打包。请排查失败原因，保留签名选项。
 
 #### 同步发布到 GitHub
 
 在发布机安装 GitHub CLI 并登录维护账号。确保 `origin` 指向本项目的 GitHub HTTPS 地址。先将 `.github/workflows` 和 `tools` 的变更单独审查并合入主分支。再从最新的公开主分支准备一个仅含公开文件的版本提交，核对邮箱、版本号、发布说明和双语下载链接。保留内部历史。发布说明放在构建目录，保持工作区干净。此时暂不推送主分支和标签。
 
-在该版本提交的干净工作区完成构建和验收，用已核对的指纹执行下列命令。它会自动从本地离线源码包重建、对比程序、在本机用 GPG 签署清单，随后推送标签并上传五个公开文件到 Release 草稿。如果已按上节完成签名，把 `--build build` 换成 `--folder "dist/approved/CorgiDesk-v$version"`，可直接使用已验证的文件。
+在该版本提交的干净工作区完成构建和验收，用已核对的指纹执行下列命令。它会自动从本地离线源码包重建、对比程序、在本机用 GPG 签署清单，随后推送标签并上传九个公开文件到 Release 草稿。如果已按上节完成签名，把 `--build build --linux-dir "$linux"` 换成 `--folder "dist/approved/CorgiDesk-v$version"`，可直接使用已验证的文件。
 
 ```powershell
 $commit = git rev-parse HEAD
-python tools/publish_release.py publish --build build --fingerprint "$fp" --commit "$commit" --notes build/release-notes.md
+python tools/publish_release.py publish --build build --linux-dir "$linux" --fingerprint "$fp" --commit "$commit" --notes build/release-notes.md
 if ($LASTEXITCODE -ne 0) { throw '发布准备失败，请核对签名、标签和草稿附件' }
 ```
 
-命令成功表示草稿已就绪。打开 [Windows x64](https://github.com/chenhm26/CorgiDesk/actions/workflows/windows.yml) 查看该标签的运行结果。只有 Windows 构建、测试和打包都通过后，`publish` 作业才会下载草稿，核对标签、提交、签名、全部文件哈希和仓库快照，随后公开 Release。带 `-beta.` 的版本标为预发布。公开文件重新下载验签通过后才快进更新 `main`。主分支的普通推送还会只读核对当前版本的公开下载。签名私钥只保留在发布机。
+命令成功表示草稿已就绪。打开 [Windows x64](https://github.com/chenhm26/CorgiDesk/actions/workflows/windows.yml) 查看该标签的运行结果。只有 Windows 构建、测试和打包以及 Linux 构建和测试都通过后，`publish` 作业才会下载草稿，核对标签、提交、签名、全部文件哈希和仓库快照，随后公开 Release。带 `-beta.` 的版本标为预发布。公开文件重新下载验签通过后才快进更新 `main`。主分支的普通推送还会只读核对当前版本的公开下载。签名私钥只保留在发布机。
 
 如果测试失败，草稿不会公开。如果只有标签，缺少签名草稿或附件，工作流会停止。修复上传问题时，核对原签名文件，只补齐缺失附件，再重跑原标签的失败作业。公开后检查失败时，先核对公开附件和主分支，再重跑。工具不会覆盖已有附件或强制更新分支。需要修改已推送的代码时使用新版本号，保留原标签。
 
@@ -229,6 +245,10 @@ py tools/package.py build --sign-with $env:CORGIDESK_CERT_THUMBPRINT --timestamp
 
 ### 依赖维护
 
-`py tools/check_dependencies.py` 只读取 MSYS2 发布目录，比较固定的 WebView2 Loader、Nettle、GMP 和 zlib 版本。检测到新版本时返回 1 并列出差异。网络或索引异常需要检查错误输出。脚本不安装程序，也不修改锁定值。
+在完整仓库的根目录按需运行以下两项联网检查。它们都不会安装软件或修改锁文件。离线源码包不含分栏原型，只有第一项适用。
 
-在 GitHub Actions 中，`.github/workflows/dependencies.yml` 每月检查一次，Dependabot 每月检查工作流所用的 Actions。本地构建与测试无需启动这些服务。升级前核对上游版本说明、安全公告、许可证和源码。同步 CMake、打包脚本、二进制与源码哈希和 THIRD_PARTY.md。使用新构建目录完成测试和离线重建。涉及登录、加密和媒体解码时重点回归失败断开、加密传输和音视频播放。
+| 命令 | 检查内容 | 如何处理结果 |
+| --- | --- | --- |
+| `py tools/check_dependencies.py` | 比较 MSYS2 发布目录和固定的 WebView2 Loader、Nettle、GMP、zlib 版本 | 有新版时返回 1。先核对版本说明和安全公告，网络或索引异常时查看错误输出 |
+
+[依赖检查工作流](.github/workflows/dependencies.yml)每月独立运行这两项检查，也可以手动触发。Dependabot 每月检查工作流使用的 Actions。本地构建 Windows 客户端不需要 npm。升级前核对上游版本说明、安全公告、许可证和源码。同步 CMake、打包脚本、二进制与源码哈希和 THIRD_PARTY.md。使用新构建目录完成测试和离线重建。涉及登录、加密和媒体解码时重点回归失败断开、加密传输和音视频播放。

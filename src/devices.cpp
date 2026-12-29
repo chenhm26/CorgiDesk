@@ -3,6 +3,7 @@
 #include "private_file.hpp"
 
 #include <algorithm>
+#include <optional>
 
 namespace fit {
 namespace {
@@ -69,6 +70,26 @@ std::wstring serialize(const std::vector<Device>& items) {
     }
     return data;
 }
+
+// Keep the v1 book readable by earlier clients. The encrypted companion contains
+// only saved address / account pairs that explicitly chose the Windows IME.
+bool imePreference(const std::wstring& path, std::wstring_view address, std::wstring_view username,
+                   std::optional<bool> enabled = {}) {
+    PrivateFile file(path + L".ime");
+    std::wstring text;
+    std::vector<Device> selected;
+    if (!file.read(text) || !parse(text, selected)) return false;
+    auto it = lookup(selected, address);
+    if (!enabled) return it != selected.end() && it->username == username;
+    if (*enabled) {
+        if (it != selected.end()) it->username = username;
+        else selected.push_back({std::wstring(address), {}, {}, std::wstring(username)});
+    } else if (it != selected.end()) {
+        selected.erase(it);
+    }
+    auto data = serialize(selected);
+    return text == data || file.write(std::move(data));
+}
 } // namespace
 
 std::wstring fullAddress(std::wstring_view address) {
@@ -91,6 +112,26 @@ bool Device::matches(std::wstring_view query) const {
 const Device* Devices::find(std::wstring_view address) const {
     auto it = lookup(items, History::normalize(address));
     return it == items.end() ? nullptr : &*it;
+}
+
+std::vector<Device> Devices::homeRows(const History& history) const {
+    Entries rows;
+    for (const auto& recent : history.entries()) {
+        Device row;
+        if (auto saved = find(recent.address)) row = *saved;
+        else row.address = recent.address;
+        if (recent.lastUsed >= row.lastUsed) {
+            if (!recent.username.empty()) row.username = recent.username;
+            row.lastUsed = recent.lastUsed;
+        }
+        rows.push_back(std::move(row));
+    }
+    for (const auto& item : items)
+        if (!history.find(item.address)) rows.push_back(item);
+    std::stable_sort(rows.begin(), rows.end(), [](const Device& a, const Device& b) {
+        return a.lastUsed > b.lastUsed;
+    });
+    return rows;
 }
 
 bool Devices::update(const std::function<bool(Entries&)>& change) {
@@ -119,14 +160,47 @@ bool Devices::save(Device value, std::wstring_view previous) {
         auto target = lookup(current, value.address);
         if (previous.empty()) {
             if (target != current.end()) return false;
+            if (!removeLogin(value.address) || !imePreference(path, value.address, {}, false)) return false;
             current.push_back(std::move(value));
         } else {
             auto old = lookup(current, History::normalize(previous));
             if (old == current.end() || (target != current.end() && target != old)) return false;
+            if (target != old || old->username != value.username) {
+                if (!removeLogin(old->address) || !imePreference(path, old->address, {}, false)) return false;
+                if (target != old && !removeLogin(value.address)) return false;
+            }
             value.lastUsed = target == old ? old->lastUsed : 0;
             *old = std::move(value);
         }
         return true;
+    });
+}
+
+bool Devices::setLoginAccount(std::wstring_view address, std::wstring_view username) {
+    if (username.empty() || !validUsername(username)) return false;
+    return update([&](Entries& current) {
+        auto it = lookup(current, History::normalize(address));
+        if (it == current.end() || !it->username.empty() || !removeLogin(it->address)) return false;
+        it->username = username;
+        return true;
+    });
+}
+
+bool Devices::windowsIme(std::wstring_view address, std::wstring_view username) const {
+    if (username.empty()) return false;
+    Devices latest(path);
+    if (!latest.load()) return false;
+    auto item = latest.find(address);
+    return item && item->username == username && imePreference(path, item->address, username);
+}
+
+bool Devices::setWindowsIme(std::wstring_view address, std::wstring_view username, bool enabled) {
+    if (username.empty()) return false;
+    // Recheck the saved account under the same lock as an edit or a forget.
+    return update([&](Entries& current) {
+        auto it = lookup(current, History::normalize(address));
+        return it != current.end() && it->username == username &&
+               imePreference(path, it->address, it->username, enabled);
     });
 }
 
@@ -150,6 +224,8 @@ bool Devices::connected(std::wstring_view address, std::time_t now) {
 bool Devices::forget(std::wstring_view address) {
     return update([&](Entries& current) {
         auto it = lookup(current, History::normalize(address));
+        if (!removeLogin(History::normalize(address)) ||
+            !imePreference(path, History::normalize(address), {}, false)) return false;
         if (it != current.end()) current.erase(it);
         return true;
     });
@@ -168,9 +244,11 @@ std::vector<Difference> differences(const SessionTarget& live, const SessionTarg
     if (!History::same(live.endpoint.host, request.endpoint.host)) result.push_back(Difference::Address);
     if (live.endpoint.port != request.endpoint.port) result.push_back(Difference::Port);
     if (live.username.empty() || live.username != request.username) result.push_back(Difference::Account);
-    if (live.highPerformance != request.highPerformance) result.push_back(Difference::Mode);
+    if (live.highPerformance != request.highPerformance || live.tcpVirtual != request.tcpVirtual)
+        result.push_back(Difference::Mode);
     if (live.viewOnly != request.viewOnly) result.push_back(Difference::Control);
-    if (live.sharing != request.sharing || (live.sharing && live.copyKeys != request.copyKeys))
+    if (live.sharing != request.sharing ||
+        (live.sharing && (live.copyKeys != request.copyKeys || live.textOnly != request.textOnly)))
         result.push_back(Difference::Sharing);
     if (!live.network || live.network != request.network) result.push_back(Difference::Network);
     if (!ready) result.push_back(Difference::Unavailable);

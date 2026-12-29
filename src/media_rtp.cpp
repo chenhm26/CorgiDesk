@@ -69,7 +69,72 @@ std::string SecureRtp::protect(std::string report) {
     return report + outgoing.tag(report);
 }
 
-bool SecureRtp::receive(std::string& bytes, Packet& p) {
+bool VideoOrder::hold(const Packet& p, std::string_view bytes, Time now) {
+    fillingGap = source == p.source && p.sequence == next && !pending.empty();
+    if (source != p.source || p.sequence == next) return false;
+    if (pending.empty()) {
+        until = now + std::chrono::milliseconds(wait);
+        repairedBatch = false;
+    }
+    pending.try_emplace(p.sequence, bytes);
+    return true;
+}
+
+uint32_t VideoOrder::timeoutMs(uint32_t limit, Time now) const {
+    if (pending.empty()) return limit;
+    if (now >= until) return 0;
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(until - now);
+    return std::min(limit, uint32_t(remaining.count()));
+}
+
+std::optional<std::string> VideoOrder::take(Time now) {
+    if (pending.empty()) return {};
+    auto it = pending.lower_bound(next);
+    if (it == pending.end()) it = pending.begin(); // Sequence wrap.
+    if (it->first != next && pending.size() < 32 && now < until) return {};
+    fillingGap = false;
+    auto bytes = std::move(it->second);
+    pending.erase(it);
+    return bytes;
+}
+
+void VideoOrder::delivered(const Packet& p) {
+    if (source != p.source) {
+        pending.clear();
+        source = p.source;
+        wait = normal;
+        repairs = cleanFrames = 0;
+        disturbedFrame = false;
+    } else if (p.sequence != next) {
+        missing += uint16_t(p.sequence - next);
+        // Extra waiting did not repair this gap. Resume prompt loss recovery.
+        wait = normal;
+        repairs = cleanFrames = 0;
+        disturbedFrame = true;
+    } else if (fillingGap) {
+        ++recovered;
+        disturbedFrame = true;
+        cleanFrames = 0;
+        // Widen only for recurring, repairable disorder. Never extend a
+        // batch already in flight, or count several holes in it as a trend.
+        if (!repairedBatch && ++repairs == 2) {
+            wait = std::min(maximum, wait + step);
+            repairs = 0;
+        }
+        repairedBatch = true;
+    }
+    if (p.marker) {
+        if (!disturbedFrame && ++cleanFrames == 60) {
+            if (wait > normal) wait -= step;
+            repairs = cleanFrames = 0;
+        }
+        disturbedFrame = false;
+    }
+    fillingGap = false;
+    next = uint16_t(p.sequence + 1);
+}
+
+bool SecureRtp::receive(std::string& bytes, Packet& p, VideoOrder* order) {
     std::string_view raw(bytes);
     if (raw.size() < 22 || (uint8_t(raw[0]) >> 6) != 2) return false;
     auto tag = raw.substr(raw.size() - 10);
@@ -99,6 +164,9 @@ bool SecureRtp::receive(std::string& bytes, Packet& p) {
         index = it->second + gap;
     } else if (last.size() >= 8) return false;
     if (!matches(tag, media.tag(raw, be32(index >> 16)))) return false;
+    p.type = kind & 127;
+    if (order && (p.type == 100 || p.type == 123) && order->hold(p, bytes))
+        return false;
     last[p.source] = index;
     media.crypt(p.source, index, bytes.data() + start, raw.size() - start);
     p.data = raw.substr(start);
@@ -108,7 +176,6 @@ bool SecureRtp::receive(std::string& bytes, Packet& p) {
         p.data.remove_suffix(padding);
     }
     p.time = u32(raw, 4);
-    p.type = kind & 127;
     p.marker = kind & 128;
     return true;
 }

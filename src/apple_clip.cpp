@@ -207,6 +207,12 @@ ClipResult extract(std::string_view bytes, PasteType requested) {
                 archive.field();
             }
             auto data = archive.field();
+            // Finder often advertises a plain label alongside a file or an icon.
+            // In a text grant never resolve a path, or treat that label as prose.
+            if (requested == PasteType::TextOnly &&
+                (type == "public.file-url" || (type == "public.url" && data.starts_with("file://")) ||
+                 type == "NSFilenamesPboardType" || type == "com.apple.icns"))
+                return {ClipCode::NeedsTransfer};
             if (type == "public.png" || (image.empty() && (type == "public.tiff" ||
                 type == "NeXT TIFF v4.0 pasteboard type" || type == "public.jpeg"))) image = data;
             if (wantFiles) {
@@ -240,7 +246,10 @@ ClipResult extract(std::string_view bytes, PasteType requested) {
     if (fileList && !hasAddress) return {ClipCode::InvalidFile};
     if (hasAddress || (copy && hasLabel) || (requested == PasteType::Path && !items.empty()))
         return selection(items, copy);
-    return plain.text();
+    auto result = plain.text();
+    if (requested == PasteType::TextOnly && result.code == ClipCode::Empty && !image.empty())
+        return {ClipCode::NeedsTransfer};
+    return result;
 }
 } // namespace
 

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace fit {
 
@@ -19,6 +21,14 @@ struct Box {
     }
 };
 
+// Zero revision means there is no reliable display identity. Within a layout
+// screen 0 is the combined desktop and has its own independent view.
+struct DisplayKey {
+    uint64_t revision{};
+    uint32_t screen{};
+    bool operator==(const DisplayKey&) const = default;
+};
+
 // All coordinates are physical pixels in the desktop area, excluding the toolbar.
 class Viewport {
 public:
@@ -27,8 +37,32 @@ public:
     double scale() const { return factor; }
 
     void desktop(int width, int height) {
+        remembered.clear();
+        current = {};
         source = {width, height};
         adapt();
+    }
+
+    void present(int width, int height, DisplayKey next) {
+        Point incoming{width, height};
+        if (current == next && source == incoming) return;
+        if (!next.revision || next.revision != current.revision) {
+            remembered.clear();
+        } else if (current.screen != next.screen && !automatic && ready()) {
+            remembered.push_back({current.screen, source, center(), image, factor});
+        }
+        current = next;
+        source = incoming;
+        auto saved = std::ranges::find(remembered, next.screen, &View::screen);
+        if (saved == remembered.end()) return adapt();
+        auto previous = *saved;
+        remembered.erase(saved);
+        if (source != previous.source || !ready()) return adapt();
+        image = previous.bounds;
+        factor = previous.scale;
+        automatic = false;
+        auto middle = center();
+        pan(middle.x - previous.center.x, middle.y - previous.center.y);
     }
 
     void resize(int width, int height) {
@@ -103,6 +137,15 @@ public:
     }
 
 private:
+    struct View {
+        uint32_t screen;
+        Point source, center;
+        Box bounds;
+        double scale;
+    };
+    DisplayKey current;
+    std::vector<View> remembered;
+
     bool ready() const { return source.x > 0 && source.y > 0 && window.x > 0 && window.y > 0; }
     Point center() const { return {window.x / 2, window.y / 2}; }
     void sizeImage() {

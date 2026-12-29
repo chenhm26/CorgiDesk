@@ -15,7 +15,7 @@ public:
         wchar_t suffix[40]{};
         if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, std::size(suffix)))
             throw ClipCode::Failed;
-        folder = localFile((std::wstring(L"Clip-") + suffix).c_str(), true);
+        auto folder = localFile((std::wstring(L"Clip-") + suffix).c_str(), true);
         if (folder.empty()) throw ClipCode::Failed;
         std::set<std::wstring> keys;
         for (auto& name : names) {
@@ -23,25 +23,24 @@ public:
             auto path = folder + L"\\" + name;
             paths.push_back(std::move(path));
         }
-        if (!CreateDirectoryW(folder.c_str(), nullptr)) throw ClipCode::Failed;
+        root = std::make_unique<StagedTree>(folder);
+        root->publish(folder, true);
     }
     ClipboardFiles(const ClipboardFiles&) = delete;
     ClipboardFiles& operator=(const ClipboardFiles&) = delete;
 
+    // Expected names alone do not prove ownership. Record only published files
+    // while their original handles are still open, just like directory entries.
+    void recordFile(const std::wstring& path, HANDLE file) { root->record(path, file); }
     void retain(std::unique_ptr<StagedTree> tree) { trees.push_back(std::move(tree)); }
-
-    ~ClipboardFiles() {
-        trees.clear();
-        for (auto& path : paths) DeleteFileW(path.c_str());
-        RemoveDirectoryW(folder.c_str());
-    }
 
     const std::vector<std::wstring>& files() const { return paths; }
 
 private:
+    // Destroy the retained subtrees before trying to remove the cache root.
+    std::unique_ptr<StagedTree> root;
     std::vector<std::unique_ptr<StagedTree>> trees;
     std::vector<std::wstring> paths;
-    std::wstring folder;
 };
 
 } // namespace fit

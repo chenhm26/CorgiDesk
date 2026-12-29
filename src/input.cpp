@@ -71,7 +71,7 @@ void Window::toggleReadOnly() {
         if (readOnly) {
             // Revoke before resuming control can accept another file or paste.
             cancelTransfer();
-            clip.enabled = false;
+            clip.scope = ClipboardScope::Off;
             applyClipboard();
             clipNotice(tr(L"只读模式已开启，键鼠和共享已关闭", L"View only. Input and sharing are off."));
         } else {
@@ -119,6 +119,8 @@ wchar_t menuGlyph(UINT command) {
     case 502: return L'\uE706';
     case 503: return L'\uE708';
     case 507: return L'\uE767';
+    case 516: return L'\uE714';
+    case 517: return L'\uE72E';
     case 87:  return L'\uE72C';
     case 511: return L'\uE736';
     case 512: return L'\uEA18';
@@ -141,7 +143,8 @@ struct MenuRow {
     bool heading() const { return command == 0 && *label; }
     int size() const { return heading() ? 12 : 14; }
     int left() const { return glyph ? 42 : 16; }
-    int right() const { return command == 507 ? 60 : heading() ? 16 : 36; }
+    bool toggle() const { return command == 507 || command == 516 || command == 517; }
+    int right() const { return toggle() ? 60 : heading() ? 16 : 36; }
 };
 } // namespace
 
@@ -166,7 +169,7 @@ bool Window::drawMenu(const DRAWITEMSTRUCT& item) const {
     const bool disabled = item.itemState & (ODS_DISABLED | ODS_GRAYED);
     const bool hot = !disabled && (item.itemState & ODS_SELECTED);
     const bool checked = item.itemState & ODS_CHECKED;
-    const bool toggle = row.command == 507;
+    const bool toggle = row.toggle();
     const bool selected = checked && !toggle;
     try {
         // A popup can repaint during a session. Keep its DC separate from the desktop surface.
@@ -247,19 +250,21 @@ int Window::trackMenu(HMENU menu, Id anchor) {
     return session && viewing && !inputPaused() && interruptions == before ? choice : 0;
 }
 
-const wchar_t* Window::transferRestriction() const {
+const wchar_t* Window::transferRestriction(bool media) const {
     if (inputPaused()) return tr(L"连接不稳定，传输已暂停", L"Connection unstable. Transfers paused.");
     if (!session->encrypted) return tr(L"传图片和文件需要加密连接", L"Images and files require encryption");
     if (readOnly) return tr(L"关闭只读模式后可传输", L"Turn off view only to transfer");
     if (!clip.available) return tr(L"此 Mac 未提供原生剪贴板", L"Mac clipboard unavailable");
-    if (!clip.enabled) return tr(L"本次连接未开启共享", L"Sharing is off for this session");
+    if (!clip.enabled()) return tr(L"本次连接未开启共享", L"Sharing is off for this session");
+    if (media && !clip.full())
+        return tr(L"仅文字互传，可在共享设置中开启图片和文件", L"Text only. Enable images and files in sharing settings.");
     return nullptr;
 }
 
 int Window::chooseTransfer(bool busy) {
     auto menu = CreatePopupMenu();
     if (!menu) return 0;
-    auto reason = transferRestriction();
+    auto reason = transferRestriction(true);
     bool images = !reason && !busy, files = images && session->appleFiles;
     auto branch = [&](const wchar_t* name, bool available) {
         auto sub = CreatePopupMenu();
@@ -305,14 +310,14 @@ void Window::transferMenu() {
         if (choice == 70) return showTasks();
         if (!choice || !viewing || !session || !current() || inputPaused() || before != interruptions) return;
         if (choice == 71) {
-            const bool shared = clip.enabled;
+            const bool shared = clip.full();
             configureClipboard();
             // A new grant returns to a fresh menu. Only a new selection can initiate a transfer.
-            if (!shared && clip.enabled) continue;
+            if (!shared && clip.full()) continue;
             return;
         }
         if (choice == 64 && busy && (transferDeadline || pendingCopy)) return nativeTransfer(64);
-        if (transferRestriction() || transferDeadline || pendingCopy || busy) return;
+        if (transferRestriction(true) || transferDeadline || pendingCopy || busy) return;
         if (choice == 69 && session->appleFiles) return showFileManager();
         if (choice == 60 || choice == 61 || (session->appleFiles && choice >= 62 && choice <= 68 && choice != 64))
             nativeTransfer(choice);
@@ -330,6 +335,14 @@ void Window::action(Id id) {
     if (id == Settings || id == Help || id == Language) return appMenu(id);
     if (id == Details) return showDiagnostics();
     if (id == Tasks) return showTasks();
+    if (viewing && id == OpenFolder) {
+        auto item = savedDownload.lock();
+        if (!item || noticeKind != NoticeKind::DownloadSaved || notice.empty() || GetTickCount64() >= noticeUntil)
+            return;
+        notice.clear();
+        savedDownload.reset();
+        return openTransferFolder(*item);
+    }
     if (!viewing) {
         if (session && id != Connect) return;
         error.clear();
@@ -343,31 +356,68 @@ void Window::action(Id id) {
         case Address: SetFocus(address); break;
         case Username: SetFocus(username); break;
         case Password: SetFocus(password); break;
+        case HomeSearch: SetFocus(homeSearch); break;
+        case ClearHomeFilter:
+            SetWindowTextW(homeSearch, L"");
+            SetFocus(homeSearch);
+            break;
+        case RememberPassword: case RemovePassword: case ChangePassword: return passwordAction(id);
+        case WatchMac: case ControlMac:
+            if ((id == WatchMac) != readOnly) toggleReadOnly();
+            break;
         case RememberAddress: case RememberAccount: toggleRemember(id); break;
         case Guide: showGuide(); break;
+        case UserHelp:
+            userHelp = !userHelp;
+            if (macList) layoutFields();
+            if (userHelp) customizeModes = false;
+            break;
+        case MyMacs: listMacs(!devices.find(getText(address)) && !history.find(getText(address)), true); break;
+        case LoginOptions: expandLogin(); break;
         case TestConnection: testConnection(); break;
         case ReviewTarget: reviewTarget(false); break;
         case Reveal: showPassword(!reveal); break;
-        case Balanced: profile = Profile::Balanced; break;
+        case CustomizeModes:
+            userHelp = false;
+            customizeModes = !customizeModes;
+            break;
+        case UseRecommendation:
+            tcpVirtual = virtualSession();
+            highPerformance = false;
+            autoProfile = true;
+            resume.reset();
+            if (focus == UseRecommendation) focus = CustomizeModes;
+            break;
+        case Balanced: case Bandwidth: case Local:
+            autoProfile = false;
+            profile = id == Balanced ? Profile::Balanced : id == Bandwidth ? Profile::Bandwidth : Profile::Local;
+            break;
         case CtrlInfo: explainCtrl = !explainCtrl; break;
         case CopyKeys:
             if (shareClipboard && macKeys && !readOnly) copyKeys = !copyKeys;
             break;
-        case HighPerformance: case StandardMode:
-            if (highPerformance != (id == HighPerformance)) {
+        case HighPerformance: case TcpVirtual:
+            if (!virtualSession()) break;
+            if (id == HighPerformance) {
+                profile = selectedProfile();
+                autoProfile = false;
+            }
+            [[fallthrough]];
+        case StandardMode: case VirtualDisplay:
+            if (selectedChoice(id) != id) {
                 playIcon(Status);
                 highPerformance = id == HighPerformance;
+                tcpVirtual = id == TcpVirtual || id == VirtualDisplay;
                 resume.reset();
             }
             break;
-        case Standard:
+        case Standard: case RetryTcp:
             highPerformance = false;
+            tcpVirtual = id == RetryTcp;
             resume.reset();
             clearPassword();
             SetFocus(password);
             break;
-        case Bandwidth: profile = Profile::Bandwidth; break;
-        case Local: profile = Profile::Local; break;
         case MacKeys: macKeys = !macKeys; break;
         case Clipboard:
             if (!readOnly) {
@@ -400,6 +450,7 @@ void Window::action(Id id) {
         case CancelFiles:
             if (!fileQueue.empty()) nativeTransfer(64);
             break;
+        case QuickText: toggleTextSharing(); break;
         case Clipboard: configureClipboard(); break;
         case DisconnectOptions: disconnectMenu(); break;
         case Disconnect: requestDisconnect(lockOnLeave); break;
@@ -469,7 +520,7 @@ void Window::imeCharacter(wchar_t unit) {
     if (IS_LOW_SURROGATE(unit)) {
         if (highSurrogate) {
             session->character(0x10000 + ((highSurrogate - 0xd800) << 10) + unit - 0xdc00);
-            if (clip.enabled)
+            if (clip.enabled())
                 clipNotice(tr(L"若出现漏字，可在「输入法」中选「特殊字符用粘贴」",
                               L"Missing text? Choose Paste special characters under Input method."));
             else
@@ -507,7 +558,7 @@ void Window::sendImeText(std::wstring_view text) {
         return clipNotice(tr(L"暂时无法粘贴，请核对文稿后重试", L"Cannot paste now. Check the document before retrying."));
     imePasting = true;
     transferDeadline = GetTickCount64() + 10000;
-    offerMacText(std::move(data.text));
+    session->pushClipboard(std::move(data.text));
 }
 
 // Do not let the next committed word or keystroke overtake a verified paste.
@@ -607,7 +658,7 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
     auto target = hit(p);
     if (!mask && target == FilePanel) return;
     if (!mask && (!viewing || p.y < toolsBottom() || inSidebar(p) || target == CancelFiles ||
-                  target == BackToReview || target == UseFolder)) {
+                  target == BackToReview || target == UseFolder || target == OpenFolder)) {
         if (msg == WM_RBUTTONUP && devicePage && target >= DeviceRow && target < DeviceEnd) {
             deviceAction(Id(MoreRow + (target - DeviceRow) % 4));
         } else if (msg == WM_RBUTTONUP && (target == Disconnect || target == DisconnectOptions)) {
@@ -657,7 +708,7 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
     case WM_RBUTTONDOWN: next |= 4; break;
     case WM_RBUTTONUP: next &= ~4; break;
     case WM_MOUSEMOVE:
-        session->pointer(*point, mask, true);
+        session->pointer(*point, mask, true, 0, canvas.desktopSize());
         return;
     default: return;
     }
@@ -676,7 +727,7 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
         lastButton = button;
     }
     mask = next;
-    session->pointer(*point, mask, false, clickCount);
+    session->pointer(*point, mask, false, clickCount, canvas.desktopSize());
     if (!mask && GetCapture() == hwnd) ReleaseCapture();
 }
 
@@ -701,7 +752,7 @@ void Window::wheel(UINT msg, Point p, WPARAM flags) {
     pasteOnSuccess = false;
     auto target = hit(p);
     if (p.y < toolsBottom() || panning || target == FilePanel || target == CancelFiles ||
-        target == BackToReview || target == UseFolder) return;
+        target == BackToReview || target == UseFolder || target == OpenFolder) return;
     int delta = GET_WHEEL_DELTA_WPARAM(flags);
     if (!mask && delta && msg == WM_MOUSEWHEEL && GetFocus() == hwnd) {
         auto binding = findShortcut(activeShortcuts(), {mouseTrigger(msg, flags), shortcutModifiers | mouseModifiers(flags)});
@@ -723,13 +774,13 @@ void Window::wheel(UINT msg, Point p, WPARAM flags) {
     int distance = scrollDeltas.take(delta, horizontal, touchpad, precise, workspace.pointerSettings);
     if (precise) {
         // Apple counts left and up as positive.
-        if (distance) session->scroll(*point, horizontal ? -distance : 0, horizontal ? 0 : distance);
+        if (distance) session->scroll(*point, horizontal ? -distance : 0, horizontal ? 0 : distance, canvas.desktopSize());
         return;
     }
     int button = horizontal ? (distance > 0 ? 64 : 32) : (distance > 0 ? 8 : 16);
     for (int i = 0; i < std::abs(distance); ++i) {
-        session->pointer(*point, mask | button);
-        session->pointer(*point, mask);
+        session->pointer(*point, mask | button, false, 0, canvas.desktopSize());
+        session->pointer(*point, mask, false, 0, canvas.desktopSize());
     }
 }
 
@@ -740,15 +791,13 @@ void Window::changeFocus(bool backwards) {
     for (int i = 0; i < count; ++i) {
         if (buttons[i].id == current && (!backwards || index < 0)) index = i;
     }
-    // The three display profiles form one tab stop. Arrows move within it.
-    auto selected = profile == Profile::Balanced ? Balanced : profile == Profile::Bandwidth ? Bandwidth : Local;
+    // Only the checked radio in each visible group participates in tab order.
     do {
         index = (index + (backwards ? count - 1 : 1)) % count;
         focus = buttons[index].id;
-    } while ((focus >= Balanced && focus <= Local && focus != selected) ||
-             ((focus == StandardMode || focus == HighPerformance) && focus != (highPerformance ? HighPerformance : StandardMode)) ||
+    } while (focus != selectedChoice(focus) ||
              (count > 1 && focus == current && focus >= DeviceRow && focus < StarRow));
-    if (focus == Address || focus == Username || focus == Password || focus == Search) {
+    if (focus == Address || focus == Username || focus == Password || focus == Search || focus == HomeSearch) {
         HWND edit = GetDlgItem(hwnd, focus);
         SetFocus(edit);
         SendMessageW(edit, EM_SETSEL, 0, -1);
@@ -827,13 +876,45 @@ bool Window::keyboard(MSG& msg) {
         if (runShortcut(binding, !down || repeat, {})) return true;
     }
     if (!viewing) {
+        if (macList && !session && !userHelp && mods == MOD_CONTROL && key == 'K') {
+            if (down && !repeat) {
+                SetFocus(homeSearch);
+                SendMessageW(homeSearch, EM_SETSEL, 0, -1);
+            }
+            return true;
+        }
         if (homeOverflow && !mods && (key == VK_PRIOR || key == VK_NEXT)) {
             if (down) scrollHome(key == VK_PRIOR ? 0 : homeOverflow);
             return true;
         }
-        if (homeOverflow && down && (msg.hwnd == address || msg.hwnd == username || msg.hwnd == password || msg.hwnd == search))
+        if (homeOverflow && down && (msg.hwnd == address || msg.hwnd == username || msg.hwnd == password ||
+                                     msg.hwnd == search || msg.hwnd == homeSearch))
             revealHome(Id(GetDlgCtrlID(msg.hwnd)));
-        if (devicePage && down && !repeat) {
+        if (macList && !session && msg.hwnd == homeSearch && (key == VK_RETURN || key == VK_DOWN || key == VK_ESCAPE)) {
+            if (down && !repeat) {
+                if (key == VK_ESCAPE) SetWindowTextW(homeSearch, L"");
+                else if (rowOffset < rows.size()) chooseMac(rows[rowOffset]);
+            }
+            return true;
+        }
+        if (macList && !session && msg.hwnd == hwnd && (focus == WatchMac || focus == ControlMac) &&
+            (key == VK_LEFT || key == VK_RIGHT)) {
+            if (down && !repeat) action(focus = focus == WatchMac ? ControlMac : WatchMac);
+            return true;
+        }
+        if (userHelp && !session && key == VK_ESCAPE) {
+            if (down && !repeat) action(UserHelp);
+            return true;
+        }
+        if (macList && !session && key == VK_ESCAPE) {
+            if (down && !repeat) {
+                if (GetWindowTextLengthW(homeSearch)) SetWindowTextW(homeSearch, L"");
+                else expandLogin();
+            }
+            return true;
+        }
+        if ((devicePage || (macList && !session && !userHelp && msg.hwnd == hwnd &&
+                            focus >= DeviceRow && focus < StarRow && (key == VK_UP || key == VK_DOWN))) && down && !repeat) {
             if (key == VK_ESCAPE) {
                 showDevices(Empty);
                 return true;
@@ -872,10 +953,13 @@ bool Window::keyboard(MSG& msg) {
                 return true;
             }
         }
-        if (msg.hwnd == hwnd && (focus == StandardMode || focus == HighPerformance) &&
+        if (msg.hwnd == hwnd && (focus == StandardMode || focus == VirtualDisplay ||
+                               focus == TcpVirtual || focus == HighPerformance) &&
             (key == VK_LEFT || key == VK_RIGHT)) {
             if (down && !repeat) {
-                focus = focus == StandardMode ? HighPerformance : StandardMode;
+                if (focus == StandardMode || focus == VirtualDisplay)
+                    focus = focus == StandardMode ? VirtualDisplay : StandardMode;
+                else focus = focus == TcpVirtual ? HighPerformance : TcpVirtual;
                 action(focus);
             }
             return true;

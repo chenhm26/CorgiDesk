@@ -23,6 +23,7 @@ struct Dialog {
     std::function<void(HWND)> tick{};
     std::function<void(HWND, bool)> activate{};
     bool invalidPath{}, cancelOnDeactivate{};
+    UINT primaryButton{IDOK};
     int selectedButton{};
     int guidePage{};
 

@@ -22,6 +22,7 @@ void Canvas::forgetDesktop() {
 void Canvas::reset() {
     bitmap.Reset();
     appIcon.Reset();
+    for (auto& image : homeImages) image.Reset();
     brush.Reset();
     target.Reset();
     screen.Reset();
@@ -66,12 +67,12 @@ void Canvas::prepare(HWND window, unsigned w, unsigned h) {
 
 bool Canvas::upload(Frames& frames, Viewport& view) {
     bool updated = false;
-    frames.read([&](int w, int h, const uint32_t* pixels, const auto& dirty) {
+    frames.readDisplay([&](int w, int h, const uint32_t* pixels, const auto& dirty, DisplayKey display) {
         updated = !dirty.empty();
+        view.present(w, h, display);
         if (dimensions != Point{w, h}) {
             dimensions = {w, h};
             bitmap.Reset();
-            view.desktop(w, h);
         }
         if (!bitmap) {
             auto props = D2D1::BitmapProperties(
@@ -123,6 +124,29 @@ void Canvas::drawAppIcon(Rect bounds) {
         require(target->CreateBitmapFromWicBitmap(pixels.Get(), appIcon.GetAddressOf()));
     }
     target->DrawBitmap(appIcon.Get(), bounds);
+}
+
+void Canvas::drawHomeImage(HomeImage image, Rect bounds) {
+    auto& bitmap = homeImages[int(image)];
+    if (!bitmap) {
+        auto module = GetModuleHandleW(nullptr);
+        auto resource = FindResourceW(module, MAKEINTRESOURCEW(61 + int(image)), RT_RCDATA);
+        auto data = resource ? LockResource(LoadResource(module, resource)) : nullptr;
+        if (!data) return;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICBitmapSource> pixels;
+        require(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+        require(wic->CreateStream(&stream));
+        require(stream->InitializeFromMemory(static_cast<BYTE*>(data), SizeofResource(module, resource)));
+        require(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder));
+        require(decoder->GetFrame(0, &frame));
+        require(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, frame.Get(), &pixels));
+        require(target->CreateBitmapFromWicBitmap(pixels.Get(), bitmap.GetAddressOf()));
+    }
+    target->DrawBitmap(bitmap.Get(), bounds);
 }
 
 void Canvas::ui(float scale, int offset) {

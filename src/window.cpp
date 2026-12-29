@@ -88,6 +88,7 @@ void Window::createFields() {
     username = create(Username);
     password = create(Password);
     search = create(Search);
+    homeSearch = create(HomeSearch);
     nameFields();
     layoutFields();
 }
@@ -112,9 +113,13 @@ void Window::layoutFields() {
         SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue));
         int middle = fieldTop + row * fieldStep + fieldHeight / 2;
-        move(edit, valueLeft, middle - 10, px(right) - px(valueLeft));
+        if (macList) {
+            middle = splitTop + row * splitStep + splitStep / 2;
+            auto edge = edit == password ? 708 : edit == username ? 742 : 782;
+            move(edit, splitValue, middle - 10, px(edge) - px(splitValue));
+        } else move(edit, valueLeft, middle - 10, px(right) - px(valueLeft));
         EnableWindow(edit, !session);
-        ShowWindow(edit, viewing || devicePage ? SW_HIDE : SW_SHOWNA);
+        ShowWindow(edit, viewing || devicePage || filteredOut || (edit == password && useSaved) ? SW_HIDE : SW_SHOWNA);
     };
     place(address, 0, formRight - 14, tr(L"主机名或 IP 地址", L"Hostname or IP address"));
     place(username, 1, formRight - 14, tr(L"Mac 账户短名称", L"Mac short name"));
@@ -124,6 +129,10 @@ void Window::layoutFields() {
         tr(L"搜索别名、分组或地址", L"Search name, group or address")));
     move(search, 68, 97, px(326));
     ShowWindow(search, devicePage ? SW_SHOWNA : SW_HIDE);
+    SendMessageW(homeSearch, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    SendMessageW(homeSearch, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(L"搜索设备", L"Search devices")));
+    move(homeSearch, 52, 131, px(220));
+    ShowWindow(homeSearch, macList && !session && !userHelp ? SW_SHOWNA : SW_HIDE);
     showPassword(reveal);
     if (old) DeleteObject(old);
 }
@@ -216,6 +225,7 @@ void Window::loadHistory() {
 }
 
 void Window::setHistory(bool open) {
+    if (open && macList) expandLogin();
     historyOpen = open;
     playIcon(Recent);
     hover = pressed = focus = Empty;
@@ -311,7 +321,7 @@ void Window::historyAction(Id id) {
             if (!previousTarget) previousTarget = parseEndpoint(entries[i].address);
             SetWindowTextW(address, entries[i].address.c_str());
             setHistory(false);
-            SetFocus(rememberAccount ? password : username);
+            focusNextLoginField();
             return;
         }
         reset = History::same(current, entries[i].address);
@@ -339,18 +349,17 @@ bool Window::reviewTarget(bool connecting) {
     if (target.find(L':') != std::wstring::npos) target = L"[" + target + L"]";
     target += L":" + std::to_wstring(endpoint->port);
     std::wstring text = target + L"\r\n" + (name.empty() ? tr(L"未填用户名", L"No username yet") : name);
-    text += highPerformance ? tr(L"\r\n高性能", L"\r\nHigh Performance") : tr(L"\r\n标准模式", L"\r\nStandard");
-    text += profile == Profile::Bandwidth ? tr(L" · 省流量", L" · Low bandwidth") :
-            profile == Profile::Local ? tr(L" · 局域网", L" · Local network") : tr(L" · 均衡", L" · Balanced");
+    text += std::wstring(L"\r\n") + modeName();
+    text += std::wstring(L" · ") + profileName(selectedProfile());
     text += readOnly ? tr(L" · 只读", L" · View only") : tr(L" · 可控制", L" · Control");
     text += readOnly ? tr(L"\r\n剪贴板和文件共享关闭", L"\r\nClipboard and file sharing off") :
             shareClipboard ? tr(L"\r\n开启剪贴板和文件传输", L"\r\nClipboard and file transfers on") :
                              tr(L"\r\n关闭剪贴板和文件传输", L"\r\nClipboard and file transfers off");
-    text += tr(L"\r\n\r\n仅转发 TCP 或带宽较低时，建议标准模式加省流量。标准模式无声音。"
-               L"高性能预览另需双向 UDP，声音默认静音，实体屏可能暂时黑屏。两种模式均可选 Windows 输入法。\r\n"
+    text += tr(L"\r\n\r\n共享原屏和兼容 TCP 均无声音。带宽较低时可选省流量。"
+               L"虚拟屏幕可能让 Mac 实体屏暂时黑屏。高性能需要双向 UDP，默认静音。\r\n"
                L"没有直达线路时，请先连接可信 VPN 或联系管理员。无公网中继，请勿把共享端口开放到公网。",
-               L"\r\n\r\nFor TCP-only or slow links use Standard and Low bandwidth. Standard has no audio. "
-               L"High Performance needs two-way UDP, starts muted and may blank the Mac screen. Both modes offer Windows IME.\r\n"
+               L"\r\n\r\nShare Mac screen and Compatible TCP have no audio. Use Low bandwidth on slow links. "
+               L"Virtual displays may blank the Mac screen. High Performance needs two-way UDP and starts muted.\r\n"
                L"No route or relay? Use a trusted VPN or ask your administrator. Keep the sharing port off the public Internet.");
     Dialog panel{Dialog::Target, chinese, tr(L"核对连接目标", L"Check connection target")};
     panel.initialize = [&](HWND dialog) {
@@ -368,9 +377,10 @@ bool Window::reviewTarget(bool connecting) {
 }
 
 void Window::beginSession() {
-    if (historyOpen || devicePage) return;
+    if (historyOpen || devicePage || filteredOut || session) return;
+    userHelp = false;
     error.clear();
-    if (auto match = reusableSession(formDevice(), shareClipboard)) {
+    if (auto match = reusableSession(formDevice(), shareClipboard, tcpVirtual)) {
         clearPassword();
         return match->activateTab();
     }
@@ -403,31 +413,57 @@ void Window::beginSession() {
         if (changed()) return redraw();
         if (!checkDuplicate(*endpoint)) return redraw();
         if (changed()) return redraw();
-        auto secret = getText(password);
+        if ((useSaved || rememberPassword) && (!loginChoice || loginChoice->username != account ||
+            !History::same(loginChoice->address, History::normalize(host)) || !network || network != loginNetwork)) {
+            resetLogin();
+            error = tr(L"目标或网络已变化，请核对后手动输入密码。",
+                       L"Target or network changed. Check and enter the password manually.");
+            SetFocus(password);
+            return redraw();
+        }
+        auto secret = useSaved ? std::wstring{} : getText(password);
         auto pass = utf8(secret);
         SecureZeroMemory(secret.data(), secret.size() * sizeof(wchar_t));
-        if (pass.empty() || pass.size() > 63) {
+        if (!useSaved && (pass.empty() || pass.size() > 63)) {
             invalidField = Password;
             error = tr(L"请输入 Mac 登录密码，最长 63 字节。", L"Enter a Mac password of up to 63 bytes.");
             SecureZeroMemory(pass.data(), pass.size());
             SetFocus(password);
         } else {
+            PasswordReader read;
+            if (useSaved) {
+                read = [key = *loginChoice, book = devices, watch = &workspace.network, network]
+                    (const SocketAddresses& socket, std::string& result) {
+                    return watch->current() == network && book.readPassword(key, passwordRoute(socket), result) &&
+                           watch->current() == network;
+                };
+            } else if (rememberPassword && !pendingPassword.protect(pass)) {
+                SecureZeroMemory(pass.data(), pass.size());
+                error = tr(L"无法保护临时密码。请取消记住后再连接。",
+                           L"Cannot protect the password. Uncheck Remember and try again.");
+                return redraw();
+            }
             clearPassword();
             sessionUser = account;
             previousTarget = endpoint;
             presetTarget = History::normalize(host);
             loginNetwork = network;
+            profile = selectedProfile();
             lastReport.reset();
             focus = Empty;
             SetFocus(hwnd);
             try {
+                if (macList) leaveDevices();
                 session = std::make_unique<Session>(
                     Options{.endpoint = *endpoint, .username = std::move(user), .password = std::move(pass),
                             .profile = profile, .advertiseClipboard = true, .viewOnly = readOnly,
-                            .highPerformance = highPerformance},
+                            .highPerformance = highPerformance, .tcpVirtual = tcpVirtual,
+                            .preferHardwareDecode = preferHardwareDecode,
+                            .automaticProfile = autoProfile, .readPassword = std::move(read)},
                     [window = hwnd] { PostMessageW(window, sessionEvent, 0, 0); });
                 session->background = !current();
             } catch (const std::exception&) {
+                pendingPassword.clear();
                 error = tr(L"无法启动网络线程。", L"Cannot start network thread.");
             }
             layoutFields();
@@ -469,9 +505,9 @@ void Window::checkSession() {
         disconnect(session->failure());
     } else if (session->updates) {
         if (!viewing) showViewer();
-        if (highPerformance) checkDisplay();
+        if (virtualSession()) checkDisplay();
         if (interruptions != session->interruptions) pauseInput();
-        if (clip.enabled && !inputPaused()) {
+        if (clip.enabled() && !inputPaused()) {
             if (auto result = session->takeClipboard()) finishTransfer(std::move(*result));
         }
         redraw();
@@ -483,7 +519,9 @@ void Window::showViewer() {
     inputClick.reset();
     awaitingRefresh = false;
     viewing = true;
+    lockOnLeave = askLockOnLeave && !readOnly && session->encrypted;
     startClipboard();
+    if (autoProfile) profile = session->picture().profile;
     restorePicture();
     if (session->mediaActive && session->muted && notice.empty())
         clipNotice(tr(L"Mac 已静音，可在「会话设置」开启声音", L"Mac audio muted. Turn it on in Session settings."));
@@ -502,11 +540,13 @@ void Window::showViewer() {
         }
     }
     sessionAlias.clear();
+    windowsIme = false;
     if (devices.load() && devices.find(host)) {
         if (!devices.connected(host, std::time(nullptr)))
             clipNotice(tr(L"未能更新设备的连接时间", L"Could not save the last connection time"));
         if (auto item = devices.find(host); item && !item->alias.empty())
             sessionAlias = item->alias;
+        windowsIme = devices.windowsIme(host, sessionUser);
     }
     refreshShortcutProfile();
     if (workspace.shortcutReadError)
@@ -542,6 +582,7 @@ void Window::showViewer() {
     if (current()) playChime(true);
     SetTimer(hwnd, 1, 1000, nullptr);
     // Opening the viewer requires the first actual desktop update.
+    finishPassword();
     syncHistoryChoices();
     if (rememberAddress && !history.needsUpgrade()) {
         // Selecting a device can leave the account box unchecked. Only an
@@ -613,6 +654,8 @@ const wchar_t* Window::explain(Failure reason, Phase phase) const {
     case Failure::Dns: return tr(L"找不到主机，请检查地址或改用 IP。", L"Host not found. Check the name or try the IP address.");
     case Failure::Connect: return tr(L"连接失败，请检查网络、VPN、端口和 Mac 的屏幕共享。", L"Check your network, VPN, port and Mac Screen Sharing.");
     case Failure::Auth: return tr(L"登录失败。用 whoami 核对短用户名，检查共享权限和登录密码。", L"Sign-in failed. Check whoami, Screen Sharing access and the Mac password.");
+    case Failure::SavedPassword: return tr(L"网络、目标或凭据已变化。未发送密码，请核对后手动输入。",
+        L"Network, target or credential changed. No password sent. Check and enter it manually.");
     case Failure::AppleRequired:
         return tr(L"此设备未提供 Mac 原生屏幕共享。", L"This device does not offer native macOS Screen Sharing.");
     case Failure::EncryptionRequired:
@@ -620,13 +663,20 @@ const wchar_t* Window::explain(Failure reason, Phase phase) const {
     case Failure::Method: return tr(L"此设备不支持 Mac 账号登录。", L"This device does not support Mac account login.");
     case Failure::Timeout: return tr(L"等待远程桌面超时，请检查网络和共享权限。", L"Timed out. Check the network and sharing permissions.");
     case Failure::Size: return tr(L"远端分辨率超出限制，请调低分辨率。", L"Desktop too large. Reduce the remote resolution.");
-    case Failure::Media: return tr(L"请检查 Mac、UDP 和 Windows 视频解码支持，或关闭高性能重连。",
-                                   L"Check Mac, UDP and Windows video support, or turn off High Performance.");
+    case Failure::Media: return tr(L"请检查 Mac、UDP 和 Windows 视频解码支持，或改用兼容 TCP。",
+                                   L"Check Mac, UDP and Windows video support, or try Compatible TCP.");
+    case Failure::VirtualDisplay:
+        return tr(L"Mac 未确认虚拟屏幕或完整画面，请切换为共享原屏。",
+                  L"Virtual display or full picture not confirmed. Try Share Mac screen.");
     case Failure::MediaNoUdp:
-        return tr(L"未收到音视频数据。请检查双向 UDP，或改用标准模式。",
-                  L"No media received. Check UDP in both directions or try Standard mode.");
+        return tr(L"未收到 UDP 数据。请检查双向 UDP，或改用兼容 TCP。",
+                  L"No UDP received. Check both directions or try Compatible TCP.");
+    case Failure::MediaNoPicture:
+        return tr(L"收到 UDP 数据，但未能显示首帧。请查看连接详情或改用兼容 TCP。",
+                  L"UDP arrived without a picture. See details or try Compatible TCP.");
     case Failure::Closed: return tr(L"连接已断开。", L"Connection lost.");
-    case Failure::RemoteEnded: return tr(L"对方已结束本次共享。", L"The Mac user ended screen sharing.");
+    case Failure::RemoteEnded: return tr(L"Mac 已结束共享，请核对目标后重新登录。",
+                                          L"The Mac ended sharing. Check the target and sign in again.");
     case Failure::AppleSession:
         return tr(L"Mac 无法共享当前桌面，请检查账号的屏幕共享权限。",
                   L"Check this account's Screen Sharing permissions on the Mac.");
@@ -637,6 +687,9 @@ const wchar_t* Window::explain(Failure reason, Phase phase) const {
 }
 
 void Window::disconnect(Failure reason) {
+    if (viewing && session && !highPerformance && loginNetwork && loginNetwork == workspace.network.current()) {
+        advice = {loginNetwork, session->connectionProgress().elapsed(Phase::Connecting), session->slowUpdates.load()};
+    }
     if (session && session->audioFrames) workspace.audioStandby.touch(GetTickCount64());
     if (reason != Failure::None && session) {
         if (reason == Failure::Connect || reason == Failure::Dns) rememberCheck(false);
@@ -644,7 +697,7 @@ void Window::disconnect(Failure reason) {
         if (viewing) {
             unfinishedTransfer = !fileQueue.empty() && !scan;
             auto p = session->picture();
-            resume = Resume{profile, p.profile, highPerformance, p.lossless, p.selected, p.limit, view.fit() ? 0 : view.scale()};
+            resume = Resume{profile, p.profile, highPerformance, tcpVirtual, p.lossless, p.selected, p.limit, view.fit() ? 0 : view.scale()};
         }
         if (reason == Failure::RemoteEnded) resume.reset();
     } else {
@@ -661,7 +714,6 @@ void Window::disconnect(Failure reason) {
     DragAcceptFiles(hwnd, FALSE);
     cancelTransfer();
     clip = {};
-    lastMacText.reset();
     shareClipboard = false;
     copyKeys = true;
     forceQuitViaMenu = false;
@@ -678,8 +730,12 @@ void Window::disconnect(Failure reason) {
     sideItems.clear();
     readOnlySwitch = {};
     session.reset();
+    pendingPassword.clear();
+    rememberPassword = false;
+    if (!wasViewing || reason != Failure::None) useSaved = false;
     changeCursor(nullptr);
     canvas.forgetDesktop();
+    view.desktop(0, 0);
     if (wasViewing) {
         if (current()) playChime(false);
         if (selected && IsZoomed(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -698,9 +754,13 @@ void Window::disconnect(Failure reason) {
     playIcon(Brand);
     playIcon(Status);
     tickMotion();
+    if (wasViewing && !lastReport) listMacs(false);
+    if (reason == Failure::Dns || reason == Failure::Connect) expandLogin();
     layoutFields();
-    if (current() && GetForegroundWindow() == hwnd)
-        SetFocus(reason == Failure::Dns || reason == Failure::Connect ? address : password);
+    if (current() && GetForegroundWindow() == hwnd) {
+        if (useSaved) focusNextLoginField();
+        else SetFocus(reason == Failure::Dns || reason == Failure::Connect ? address : password);
+    }
     redraw();
 }
 
@@ -752,8 +812,8 @@ void Window::paint(HDC print) {
                       box(panel.left, panel.top + 7, span, 26), 15, ui.warning, true);
         canvas.center(tr(L"等待刷新画面。恢复后请核对刚才的操作。", L"Waiting for a new picture. Check your last action on return."),
                       box(panel.left, panel.top + 33, span, 24), 13, ui.muted);
-    } else if (viewing && highPerformance &&
-               (!session->mediaActive || session->picture().resizeStatus == ResizeStatus::Pending)) {
+    } else if (viewing && virtualSession() &&
+               ((highPerformance && !session->mediaActive) || session->picture().resizeStatus == ResizeStatus::Pending)) {
         float span = std::min(350.f, visibleWidth() / scale - 16.f);
         auto panel = box((visibleWidth() / scale - span) / 2, toolsBottom() / scale + 18, span, 40);
         canvas.fill(panel, ui.surface, 9);
@@ -761,6 +821,8 @@ void Window::paint(HDC print) {
         canvas.center(tr(L"正在调整虚拟屏，键鼠已暂停", L"Resizing display. Input paused."), panel, 14, ui.ink, true);
     }
     if (viewing && !fileQueue.empty() && (scan || richTransfer)) drawFileMeter();
+    else if (viewing && !notice.empty() && noticeKind == NoticeKind::DownloadSaved && !savedDownload.expired())
+        drawSavedDownload();
     else if (viewing && !notice.empty()) {
         float w = std::min(noticeWidth, visibleWidth() / scale - 20.f);
         float rise = 10 * (1 - easeOut(GetTickCount64(), noticeEnd, 160));
@@ -832,6 +894,10 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_DESTROYCLIPBOARD:
         publishedFiles.reset();
+        if (noticeKind == NoticeKind::FilesReady) {
+            notice.clear();
+            redraw();
+        }
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE) {
@@ -840,6 +906,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             if (session) session->background = true;
         } else if (selected) {
             if (session) session->background = false;
+            if (fileCompletionNotice() && !notice.empty()) showNotice();
             if (displayScheduled) scheduleDisplay();
             if (pendingReview) PostMessageW(hwnd, reviewEvent, 0, 0);
         }
@@ -909,6 +976,11 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         SetTextColor(reinterpret_cast<HDC>(wp), nativeColor(ui.ink));
         return reinterpret_cast<LRESULT>(background(reinterpret_cast<HDC>(wp), ui.surface));
     case WM_COMMAND:
+        if (LOWORD(wp) == HomeSearch && HIWORD(wp) == EN_CHANGE && macList && !session) {
+            rowOffset = 0;
+            filterHome();
+            return 0;
+        }
         if (LOWORD(wp) == Search && HIWORD(wp) == EN_CHANGE) {
             if (devicePage != Nearby) cancelLookup();
             rowOffset = 0;
@@ -922,7 +994,9 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         }
         // Both manual edits and selecting a recent address send EN_CHANGE.
         if ((LOWORD(wp) == Address || LOWORD(wp) == Username) && HIWORD(wp) == EN_CHANGE && !session) {
+            resetLogin();
             if (LOWORD(wp) == Address) {
+                advice = {};
                 if (!departure.target.empty() && !History::same(departure.target, fullAddress(getText(address))))
                     departure = {};
                 if (targetPort) {
@@ -996,7 +1070,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == lookupTimer) {
-            if (devicePage) pollDevices();
+            if (devicePage || macList) pollDevices();
             return 0;
         }
         if (wp == motionTimer) {
@@ -1009,12 +1083,12 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             if (clipboardSequence(hwnd) != clipSequence) {
                 cancelTransfer();
                 clipStatus(ClipCode::Changed);
-            } else if (textCopy == TextCopy::Recheck && (!allowFinderKey || !clipboardFocus(hwnd))) {
+            } else if (copyCheck && (!allowFinderKey || !clipboardFocus(hwnd))) {
                 cancelClipboardRequest();
-                clipNotice(tr(L"已停止取回文字，本机剪贴板未更改", L"Copy stopped. Windows clipboard unchanged."));
+                clipNotice(tr(L"已停止取回，本机剪贴板未更改", L"Copy stopped. Windows clipboard unchanged."));
             } else if (finderRequest == FinderRequest::Pick && (!allowFinderKey || !clipboardFocus(hwnd))) {
                 finishFinderRequest({ClipCode::Changed});
-            } else if (!readOnly && clip.enabled && (!transferDeadline || finderRequest == FinderRequest::Pick)) {
+            } else if (!readOnly && clip.enabled() && (!transferDeadline || finderRequest == FinderRequest::Pick)) {
                 transferDeadline = GetTickCount64() + 10000;
                 if (finderRequest == FinderRequest::None) session->copyFromMac();
                 else session->macFilePath();
@@ -1022,6 +1096,9 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (wp == clipExpiry && GetTickCount64() >= noticeUntil) {
             KillTimer(hwnd, clipExpiry);
+            // Give the user time to see a background copy finish on return.
+            if (fileCompletionNotice() && !current()) return 0;
+            savedDownload.reset();
             notice.clear();
             redraw();
         }
@@ -1254,22 +1331,16 @@ bool Window::create(int show, bool first) {
         deviceError = !devices.load();
         return true;
     }
-    ShowWindow(hwnd, show == SW_SHOWMAXIMIZED ? SW_SHOWNORMAL : show);
     deviceError = !devices.load();
     loadHistory();
-    if (!historyError && !history.entries().empty()) {
-        previousTarget = parseEndpoint(history.entries().front().address);
-        SetWindowTextW(address, history.entries().front().address.c_str());
-    }
-    if (!devices.entries().empty()) showDevices(MyDevices);
-    else if (!history.entries().empty()) showDevices(DeviceHistory);
-    else if (deviceError) error = tr(L"无法读取设备资料，原文件已保留。仍可临时连接。",
+    if (!history.needsUpgrade()) listMacs(true, true);
+    ShowWindow(hwnd, show == SW_SHOWMAXIMIZED ? SW_SHOWNORMAL : show);
+    if (deviceError) error = tr(L"无法读取设备资料，原文件已保留。仍可临时连接。",
                                    L"Cannot read devices. File preserved. You can still connect.");
     redraw();
-    if (!devicePage && GetForegroundWindow() == hwnd) {
-        SetFocus(rememberAccount ? password : address);
-        if (!rememberAccount) SendMessageW(address, EM_SETSEL, 0, -1);
-    }
+    // ShowWindow can activate this thread's form before the global foreground
+    // changes. Leave a viewer launched without activation alone.
+    if (!devicePage && GetActiveWindow() == hwnd) focusNextLoginField();
     return true;
 }
 

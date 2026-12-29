@@ -13,7 +13,7 @@ import package
 import verify_release
 
 
-def exercise(build, temp, gpg, env):
+def exercise(build, temp, gpg, env, linux_dir):
     # No private identity or PIN prompts. The throwaway key never leaves this temp directory.
     base = [str(gpg), "--no-options", "--batch"]
     subprocess.run(base + ["--pinentry-mode", "loopback", "--passphrase-fd", "0", "--quick-generate-key",
@@ -24,7 +24,7 @@ def exercise(build, temp, gpg, env):
 
     def packaging(root, pin, source=ROOT):
         return [sys.executable, str(source / "tools/package.py"), str(build), "--output-root", str(root),
-                "--gpg-fingerprint", pin]
+                "--gpg-fingerprint", pin, *(["--linux-dir", str(linux_dir)] if linux_dir else [])]
 
     target = temp / package.TAG
     wrong = "0" * 40
@@ -33,7 +33,7 @@ def exercise(build, temp, gpg, env):
     subprocess.run(packaging(temp, fingerprint), env=env, check=True)
     assert (target / "CorgiDesk.exe").read_bytes() == (build / "CorgiDesk.exe").read_bytes()
     assert (target / verify_release.PUBLIC_KEY).read_bytes().startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----")
-    assert len(list(target.iterdir())) == 7
+    assert len(list(target.iterdir())) == (11 if linux_dir else 7)
 
     def check(pin, success, *options):
         command = [sys.executable, str(ROOT / "tools/verify_release.py"), str(target), "--fingerprint", pin]
@@ -42,6 +42,19 @@ def exercise(build, temp, gpg, env):
 
     check(fingerprint, True)
     check(wrong, False)
+    if linux_dir:
+        check(fingerprint, True, "--linux")
+        check(wrong, False, "--linux")
+        deb, app = verify_release.linux_files(package.TAG)
+        for name in (deb, app, verify_release.LINUX_MANIFEST, verify_release.LINUX_SIGNATURE):
+            file = target / name
+            original = file.read_bytes()
+            file.write_bytes(b"invalid")
+            check(fingerprint, False, "--linux")
+            if name == deb:
+                check(fingerprint, True, "--linux", "--only", app)
+            file.write_bytes(original)
+        check(fingerprint, True, "--linux")
 
     # The public v0.14 download set has no extra source ZIP attachments.
     public = temp / "public-downloads"
@@ -74,6 +87,12 @@ def exercise(build, temp, gpg, env):
     with (project / "PRIVACY.md").open("ab") as notice:
         notice.write(b"\nDifferent embedded notice for packaging test.\n")
     bad = subprocess.run(packaging(rejected, fingerprint, project), env=env, capture_output=True)
+    assert bad.returncode != 0 and b"outdated embedded PRIVACY.md" in bad.stderr, "Stale notice accepted"
+    assert not (rejected / package.TAG).exists()
+    shutil.copyfile(ROOT / "PRIVACY.md", project / "PRIVACY.md")
+    with (project / "assets/connected.wav").open("ab") as sound:
+        sound.write(b"changed embedded resource")
+    bad = subprocess.run(packaging(rejected, fingerprint, project), env=env, capture_output=True)
     assert bad.returncode != 0 and b"does not match" in bad.stderr, "Stale executable accepted"
     assert not (rejected / package.TAG).exists()
 
@@ -103,7 +122,9 @@ def exercise(build, temp, gpg, env):
     check(fingerprint, False, "--only", package.TAG + "-windows-x64.zip")
 
 
-def main(build):
+def main(build, linux_dir):
+    if package.LINUX_RELEASE and not linux_dir:
+        raise ValueError("Supply the tested Linux package directory as the second argument")
     gpg = Path(verify_release.gpg_program())
     gpgconf = gpg.with_name("gpgconf" + gpg.suffix)
     if not gpgconf.is_file():
@@ -118,11 +139,11 @@ def main(build):
             location = subprocess.check_output([str(cygpath), "-u", location], text=True).strip()
         env = dict(os.environ, GNUPGHOME=location)
         try:
-            exercise(build, temp, gpg, env)
+            exercise(build, temp, gpg, env, linux_dir)
         finally:
             subprocess.run([str(gpgconf), "--homedir", location, "--kill", "gpg-agent"], env=env, check=True)
     print("GPG release checks passed. Disposable keys and archives removed.")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None)

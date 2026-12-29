@@ -1,4 +1,5 @@
 #include "apple_channel.hpp"
+#include "apple_policy.hpp"
 #include "platform.hpp"
 #include "session.hpp"
 
@@ -95,10 +96,25 @@ struct Channel::Traffic {
 
 Channel::Channel() = default;
 
+RecordProgress Channel::recordProgress() const {
+    if (!receiving.firstBytes || wireIn.size() < receiving.firstBytes + 4096) return {};
+    const auto length = wireIn.peekU16();
+    if (length < 32 * 1024) return {};
+    const auto elapsed = std::chrono::steady_clock::now() - receiving.firstRead;
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed);
+    return {length, wireIn.size(), receiving.firstBytes, uint64_t(us.count())};
+}
+
 bool Channel::decryptRecord() {
     if (!traffic || !wireIn.hasData(2)) return false;
-    if (!started) started = ticks();
     size_t n = wireIn.peekU16();
+    if (!receiving.started) {
+        receiving.started = ticks();
+        if (!wireIn.hasData(n + 2)) {
+            receiving.firstRead = std::chrono::steady_clock::now();
+            receiving.firstBytes = wireIn.size();
+        }
+    }
     if (n < 32 || n % 16) throw Failure::Protocol;
     if (!wireIn.hasData(n + 2)) return false;
     auto& cipher = traffic->incoming;
@@ -114,8 +130,9 @@ bool Channel::decryptRecord() {
         throw Failure::Protocol;
 
     // Include the time spent waiting for the rest of a fragmented record.
-    receipt = {plainIn.pos() + plainIn.size(), started};
-    started = 0;
+    receipt = receiving;
+    receipt.position = plainIn.pos() + plainIn.size();
+    receiving = {};
     plainIn.writeBytes(block + 2, body);
     return true;
 }

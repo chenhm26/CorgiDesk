@@ -20,8 +20,9 @@ public:
     enum class Result { Wait, Metadata, Cursor, Layout, Image };
     Result read(Buffer& in, int encoding, const Box& r);
     bool selectedScreenRemoved(uint32_t previous) const;
+    DisplayKey displayKey() const;
     static void checkSize(Point dimensions);
-    void resize(Point dimensions, bool video);
+    void resize(Point dimensions, bool video, bool tcpVirtual = false);
     CursorImage cursor;
     Point size{}, layoutSize{}, logicalSize{};
     std::vector<uint32_t> pixels;
@@ -31,7 +32,9 @@ public:
     Picture picture;
 
 private:
-    bool videoMode{};
+    uint64_t layoutRevision{};
+    bool identifiable{};
+    bool virtualDisplay{};
     int rawRow{};
     Point pendingTileEnd{};
     AdaptiveTiles tiles;

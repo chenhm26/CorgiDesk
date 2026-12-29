@@ -47,7 +47,10 @@ install(FILES assets/corgidesk.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/appl
 install(FILES assets/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME corgidesk.svg)
 install(FILES LICENSE THIRD_PARTY.md docs/Linux.md docs/linux-connect.png docs/linux-dark.png
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/corgidesk)
-install(FILES licenses/remotex-MIT.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/corgidesk/licenses)
+install(FILES THIRD_PARTY.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/corgidesk RENAME copyright)
+install(FILES licenses/remotex-MIT.txt licenses/OrchardScreen-MIT.txt
+              licenses/winpthreads.txt licenses/appimage-runtime.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/corgidesk/licenses)
 if(BUILD_TESTING)
     add_test(NAME linux_version COMMAND CorgiDesk --version)
     set_tests_properties(linux_version PROPERTIES PASS_REGULAR_EXPRESSION "${CORGIDESK_VERSION}")

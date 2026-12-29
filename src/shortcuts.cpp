@@ -138,29 +138,39 @@ void Window::showShortcuts() {
                       L"Transfers require sharing. Copy and paste also need Command mapping and clipboard shortcuts. Permission is never saved.");
         SetDlgItemTextW(d, 405, error ? error : text);
     };
+    auto setCaption = [](HWND d, int id, const wchar_t* caption) {
+        auto control = GetDlgItem(d, id);
+        if (getText(control) != caption) SetWindowTextW(control, caption);
+    };
+    auto updateBinding = [&](HWND d, int row) {
+        int i = firstRow[page] + row;
+        auto name = draft[i].key ? shortcutName(draft[i]) :
+                    page ? tr(L"未设置", L"Unassigned") : tr(L"仅菜单", L"Menu only");
+        setCaption(d, 1010 + row, name.c_str());
+        EnableWindow(GetDlgItem(d, 1040 + row), draft[i].key != 0);
+        EnableWindow(GetDlgItem(d, 1020 + row), page ? draft[i] != defaultShortcuts[i] : !readOnly);
+    };
+    const auto previewLabel = tr(L"试按预览 · 不发送", L"Preview a shortcut locally");
+    auto actionLabel = [&](int index) {
+        return index == shortcut::ForceQuit && viaMenu
+            ? tr(L"强制退出菜单   Control + F2，再按 ↓", L"Force Quit menu   Control + F2, then ↓")
+            : labels[index];
+    };
     auto refresh = [&](HWND d) {
         panel.selectedButton = 1050 + page;
         ShowWindow(GetDlgItem(d, 1031), page == 0 ? SW_SHOW : SW_HIDE);
         CheckDlgButton(d, 1031, viaMenu ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, 1032, separate ? BST_CHECKED : BST_UNCHECKED);
-        SetDlgItemTextW(d, 1033, tr(L"试按预览 · 不发送", L"Preview a shortcut locally"));
-        SetDlgItemTextW(d, IDOK, separate ? tr(L"保存此设备", L"Save for Mac") : tr(L"保存通用", L"Save for PC"));
+        setCaption(d, IDOK, separate ? tr(L"保存此设备", L"Save for Mac") : tr(L"保存通用", L"Save for PC"));
         for (int tab = 0; tab < 3; ++tab) InvalidateRect(GetDlgItem(d, 1050 + tab), nullptr, TRUE);
         for (int row = 0; row < 8; ++row) {
             int i = firstRow[page] + row;
             bool visible = i < firstRow[page + 1];
             for (int base : {1000, 1010, 1020, 1040}) ShowWindow(GetDlgItem(d, base + row), visible ? SW_SHOW : SW_HIDE);
             if (!visible) continue;
-            auto label = i == shortcut::ForceQuit && viaMenu
-                ? tr(L"强制退出菜单   Control + F2，再按 ↓", L"Force Quit menu   Control + F2, then ↓")
-                : labels[i];
-            SetDlgItemTextW(d, 1000 + row, label);
-            auto name = draft[i].key ? shortcutName(draft[i]) :
-                        page ? tr(L"未设置", L"Unassigned") : tr(L"仅菜单", L"Menu only");
-            SetDlgItemTextW(d, 1010 + row, name.c_str());
-            EnableWindow(GetDlgItem(d, 1040 + row), draft[i].key != 0);
-            SetDlgItemTextW(d, 1020 + row, page ? tr(L"默认", L"Default") : tr(L"发送", L"Send"));
-            EnableWindow(GetDlgItem(d, 1020 + row), page ? draft[i] != defaultShortcuts[i] : !readOnly);
+            setCaption(d, 1000 + row, actionLabel(i));
+            setCaption(d, 1020 + row, page ? tr(L"默认", L"Default") : tr(L"发送", L"Send"));
+            updateBinding(d, row);
         }
         hint(d);
     };
@@ -170,7 +180,7 @@ void Window::showShortcuts() {
         draft[index] = binding;
         auto conflict = checkShortcuts(draft);
         if (conflict != KeyConflict::None) draft[index] = old;
-        refresh(d);
+        updateBinding(d, row);
         if (conflict == KeyConflict::Duplicate) {
             auto other = findShortcut(draft, binding);
             auto text = tr(L"已用于「", L"Already used by “") + std::wstring(labels[other]) +
@@ -179,14 +189,14 @@ void Window::showShortcuts() {
         } else if (conflict == KeyConflict::Reserved) {
             hint(d, tr(L"无法使用这个组合。左右键需搭配修饰键，平移需用可按住的键。",
                        L"Unsupported shortcut. Left and right clicks need a modifier. Pan requires a key you can hold."));
-        }
+        } else hint(d);
     };
     auto preview = [&](HWND d, ShortcutKey key) {
         auto action = findShortcut(draft, key);
         bool right = recorder.rightCtrl || GetKeyState(VK_RCONTROL) < 0;
         bool clipAction = action == shortcut::Copy || action == shortcut::Paste;
         if (action >= shortcut::FetchText && action < shortcut::Count &&
-            (!clip.enabled || (clipAction && (!macKeys || !clip.shortcuts ||
+            (!clip.enabled() || (clipAction && (!macKeys || !clip.shortcuts ||
                 (right && draft[action] == defaultShortcuts[action]))))) action = shortcut::Count;
         if ((!tabbed && action >= shortcut::NextTab && action <= shortcut::CloseTab) ||
             (action == shortcut::ExitFull && !fullscreen)) action = shortcut::Count;
@@ -216,6 +226,7 @@ void Window::showShortcuts() {
         SetDlgItemTextW(d, 1032, saved ? tr(L"为此 Mac 单独保存快捷键", L"Keep separate shortcuts for this Mac") :
             tr(L"单独设置需先保存此设备", L"Save this Mac first to use separate shortcuts"));
         EnableWindow(GetDlgItem(d, 1032), saved);
+        SetDlgItemTextW(d, 1033, previewLabel);
         SetDlgItemTextW(d, IDCANCEL, tr(L"取消", L"Cancel"));
         for (int row = 0; row <= 8; ++row) {
             if (row < 8) SetDlgItemTextW(d, 1040 + row, tr(L"清除", L"Clear"));
@@ -231,7 +242,9 @@ void Window::showShortcuts() {
             recorder.button = nullptr;
             if (key.key && row >= 0 && row < 8) assign(d, row, key);
             else {
-                refresh(d);
+                if (row >= 0 && row < 8) updateBinding(d, row);
+                else SetDlgItemTextW(d, 1033, previewLabel);
+                hint(d);
                 if (key.key) preview(d, key);
             }
         };
@@ -249,7 +262,8 @@ void Window::showShortcuts() {
             refresh(d);
         } else if (id == 1031) {
             viaMenu = IsDlgButtonChecked(d, 1031) == BST_CHECKED;
-            refresh(d);
+            if (page == 0) SetDlgItemTextW(d, 1000 + shortcut::ForceQuit, actionLabel(shortcut::ForceQuit));
+            hint(d);
         } else if (id == 1032 && saved) {
             separate = IsDlgButtonChecked(d, 1032) == BST_CHECKED;
             if (deviceKeys) draft = separate ? *deviceKeys : workspace.profiles.common();
@@ -427,7 +441,7 @@ void Window::composeText() {
     clipSequence = clipboardSequence(hwnd);
     pasteOnSuccess = true;
     transferDeadline = GetTickCount64() + 10000;
-    offerMacText(std::move(preview));
+    session->pushClipboard(std::move(preview));
 }
 
 } // namespace fit

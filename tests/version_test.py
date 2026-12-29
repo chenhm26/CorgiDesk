@@ -1,6 +1,8 @@
 """Check the actual Windows resources of the viewer, including preview numbers."""
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -17,12 +19,34 @@ def check(executable):
     ucrt = loader.parent.parent
     image = executable.read_bytes()
     assert loader.read_bytes() in image
+    # A Finder selection can stay unchanged after granting file access. Its
+    # fallback must name the nested command that actually exists in Transfer.
+    for path in ("传输 → 接收到 Windows → 从访达复制到剪贴板",
+                 "Transfer → Receive on Windows → Copy from Finder to clipboard"):
+        assert path.encode("utf-16le") in image, f"Missing Finder copy hint: {path}"
     for path in (ROOT / "LICENSE", ROOT / "licenses/remotex-MIT.txt", ROOT / "licenses/winpthreads.txt",
                  ROOT / "licenses/OrchardScreen-MIT.txt",
                  ucrt / "share/licenses/webview2-loader/LICENSE", ucrt / "share/licenses/zlib/LICENSE"):
         assert path.read_bytes() in image, path
     package.check_licenses(executable, ucrt)
     package.check_version(executable, version)
+    package.check_documents(executable)
+    with TemporaryDirectory() as folder, patch.object(package, "ROOT", Path(folder)):
+        documents = ("PRIVACY.md", "PRIVACY.en.md", "CHANGELOG.md", "SIGNING.md")
+        for name in documents:
+            (Path(folder) / name).write_bytes((ROOT / name).read_bytes())
+        for name in documents:
+            path = Path(folder) / name
+            original = path.read_bytes()
+            # A prefix also occurs in the image. Only an exact match is safe.
+            path.write_bytes(original[:-1])
+            try:
+                package.check_documents(executable)
+            except ValueError as err:
+                assert name in str(err), err
+            else:
+                raise AssertionError(f"The packager accepted outdated {name}")
+            path.write_bytes(original)
     try:
         package.check_version(executable, "0.0.0-beta.999")
     except ValueError as err:

@@ -19,23 +19,23 @@ struct Palette {
 
 constexpr Palette lightTheme{
     .dark = false,
-    .surface = 0xFFFFFF, .panel = 0xF5F8FD, .raised = 0xEFF3FA, .hover = 0xE6EDFA, .pressed = 0xD7E4FB,
-    .ink = 0x182337, .muted = 0x596981, .disabled = 0x758299,
-    .separator = 0xDEE5F0, .border = 0xC6D0E0, .track = 0xA6B3C8,
-    .accent = 0x245FE0, .primary = 0x245FE0, .primaryHot = 0x1B55D4, .wash = 0xEBF2FF, .selected = 0xE2ECFF,
-    .secure = 0x007661, .warning = 0x975109, .warningFill = 0xFFF1D8,
+    .surface = 0xFFFFFF, .panel = 0xF5F5F7, .raised = 0xEBEBEF, .hover = 0xE6E6EB, .pressed = 0xDADAE1,
+    .ink = 0x1D1D1F, .muted = 0x626269, .disabled = 0x787880,
+    .separator = 0xDEDEE3, .border = 0xC9C9D0, .track = 0x96969F,
+    .accent = 0x0064CE, .primary = 0x006ADB, .primaryHot = 0x005FC8, .wash = 0xEBF4FF, .selected = 0xDDEBFF,
+    .secure = 0x27713E, .warning = 0x975109, .warningFill = 0xFFF1D8,
     .danger = 0xB72B39, .dangerFill = 0xFFF0F1, .dangerBorder = 0xF0BFC5,
     .letterbox = 0xE3E9F2
 };
 constexpr Palette darkTheme{
     .dark = true,
-    .surface = 0x152033, .panel = 0x101929, .raised = 0x23324A, .hover = 0x2A3C57, .pressed = 0x354D70,
-    .ink = 0xEDF3FC, .muted = 0xB1C1D9, .disabled = 0x8B9BB3,
-    .separator = 0x2F405A, .border = 0x475C7A, .track = 0x576A85,
-    .accent = 0x8AB7FF, .primary = 0x3069E4, .primaryHot = 0x3971EA, .wash = 0x203C64, .selected = 0x1E3B68,
-    .secure = 0x69E0BE, .warning = 0xFFCA73, .warningFill = 0x503C22,
+    .surface = 0x1C1C1E, .panel = 0x242426, .raised = 0x333336, .hover = 0x38383D, .pressed = 0x444448,
+    .ink = 0xF5F5F7, .muted = 0xB9B9C1, .disabled = 0x92929B,
+    .separator = 0x3D3D42, .border = 0x515158, .track = 0x77777F,
+    .accent = 0x75B5FF, .primary = 0x006ADB, .primaryHot = 0x076DDC, .wash = 0x233854, .selected = 0x233F66,
+    .secure = 0x9AD89D, .warning = 0xFFCA73, .warningFill = 0x503C22,
     .danger = 0xFFADB2, .dangerFill = 0x402936, .dangerBorder = 0x824654,
-    .letterbox = 0x0D1422
+    .letterbox = 0x101012
 };
 constexpr Palette contrastPalette(Color page, Color ink, Color highlight, Color selectedText, Color disabled) {
     return {

@@ -39,13 +39,21 @@ def size(window):
     return box.right, box.bottom
 
 
-def wait_for(check):
+def wait_for(check, *, retry_on=()):
     deadline = time.monotonic() + 8
+    last_error = None
     while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
+        try:
+            result = check()
+        except retry_on as error:
+            last_error = error
+        else:
+            last_error = None
+            if result:
+                return result
         time.sleep(0.02)
+    if last_error is not None:
+        raise last_error
     raise TimeoutError(f"UI did not reach {check}")
 
 
@@ -66,6 +74,9 @@ def mouse(hwnd, x, y):
 
 
 HOME = {
+    "login_options": (705, 398), "my_macs": (82, 110),
+    "refresh_macs": (257, 98),
+    "review_saved": (736, 438), "review_manual": (264, 154),
     "device_more": (765, 216), "device_context": (139, 216),
     "tab_list": (636, 22),
     "guide": (431, 36), "devices": (322, 36), "add": (244, 36),
@@ -73,12 +84,31 @@ HOME = {
     "recent": (350, 109),
     "address": (55, 189), "reveal": (362, 345),
     "save_address": (40, 399), "save_username": (232, 399),
-    "bandwidth": (637, 231), "performance": (698, 154), "standard": (513, 154),
+    "standard": (530, 147), "virtual_display": (723, 147),
+    "customize": (765, 108), "use_auto": (753, 195), "balanced": (585, 231),
+    "tcp_virtual": (601, 189), "performance": (747, 189), "bandwidth": (662, 231),
     "clipboard": (476, 391), "read_only": (476, 350), "mac_keys": (476, 430), "shared_keys": (709, 391),
     "connect": (704, 514), "clear": (770, 109),
     "first": (545, 161), "second": (545, 211),
     "remove_first": (780, 161), "remove_second": (780, 211),
 }
+
+
+def mac_list_visible(window):
+    address = user.GetDlgItem(window, 101)
+    rect = w.RECT()
+    if not address or not user.IsWindowVisible(address) or not user.GetWindowRect(address, c.byref(rect)):
+        return False
+    point = w.POINT(rect.left, rect.top)
+    assert user.ScreenToClient(window, c.byref(point))
+    return point.x > size(window)[0] / 2
+
+
+def login_options(window):
+    if mac_list_visible(window):
+        paint_controls(window)
+        home_click(window, "login_options")
+        wait_for(lambda: not mac_list_visible(window))
 
 
 def home_point(window, control):
@@ -109,6 +139,20 @@ def home_click(window, control):
     if control == "chime":
         return menu_items(window, "settings", select=507)
     mouse(window, *home_point(window, control))
+
+
+def saved_preferences(prefs, key, enabled):
+    # The menu closes before WritePrivateProfileStringW releases the INI file.
+    # A rejected read must not hide a failed write or a stale setting.
+    def read_change():
+        lines = prefs.read_text(encoding="ascii").splitlines()
+        return lines if f"{key}={int(enabled)}" in lines else None
+
+    return wait_for(read_change, retry_on=(FileNotFoundError, PermissionError))
+
+
+def wait_for_chimes(prefs, enabled):
+    saved_preferences(prefs, "Chimes", enabled)
 
 
 def quiet_environment(folder):
@@ -212,13 +256,24 @@ def check_short_form(window):
 def check_profile_keys(window):
     footer_before = footer(window, "mode-standard")
     scale = size(window)[0] / 840
-    # The description and the title must both select their mode.
-    mouse(window, round(708 * scale), round(181 * scale))
-    assert footer(window, "mode-description-high") != footer_before
-    mouse(window, round(513 * scale), round(181 * scale))
-    assert footer(window, "mode-description-standard") == footer_before
+    home_click(window, "performance")  # No transport controls on the shared screen.
+    assert footer(window, "mode-shared") == footer_before
+    home_click(window, "virtual_display")
+    compatible = footer(window, "mode-compatible")
+    assert compatible != footer_before
+    home_click(window, "performance")  # Hidden controls must not accept a click.
+    assert footer(window, "mode-compact") == compatible
+    home_click(window, "customize")
+    home_click(window, "virtual_display")
+    home_click(window, "performance")
+    performance = footer(window, "mode-performance")
+    assert performance not in (compatible, footer_before)
+    home_click(window, "virtual_display")
+    assert footer(window, "mode-keep-performance") == performance
+    home_click(window, "standard")
+    assert footer(window, "mode-back") == footer_before
     home_click(window, "address")
-    for _ in range(5):  # Username, password, reveal, remember address, mode.
+    for _ in range(6):  # Username, password, reveal, name help, remember address, mode.
         key(window, 0x09)
 
     def selected(name):
@@ -226,15 +281,20 @@ def check_profile_keys(window):
         pixel = snapshot(window, name)
         # Sample the selected segment away from its text.
         def tint(i):
-            b, _, r = pixel(round((478 + 117 * i) * scale), round(229 * scale))
+            b, _, r = pixel(round((560, 652, 751)[i] * scale), round(224 * scale))
             return b - r
         assert max(map(tint, range(3))) > 10
         return max(range(3), key=tint)
 
-    key(window, 0x27)  # Standard → High performance
-    assert footer(window, "mode-high") != footer_before
+    key(window, 0x27)  # Virtual display starts with TCP.
+    assert footer(window, "mode-tcp") == compatible
+    key(window, 0x09)  # Collapse button
+    key(window, 0x09)  # Move to transport.
+    key(window, 0x27)
+    assert footer(window, "mode-high") == performance
     key(window, 0x25)
-    key(window, 0x09)  # Both modes form one tab stop, presets another.
+    assert footer(window, "mode-return-tcp") == compatible
+    key(window, 0x09)  # Picture presets have a separate tab stop.
     assert selected("profile") == 0
     key(window, 0x27)
     assert selected("profile-right") == 1
@@ -243,6 +303,7 @@ def check_profile_keys(window):
     key(window, 0x25)
     key(window, 0x25)
     assert selected("profile-left") == 0
+    home_click(window, "standard")
 
 
 def find_viewer(pid):
@@ -325,8 +386,12 @@ def toolbar_point(window, control):
         return round(24 * scale), round(22 * scale)
     if control == "add":
         return round((296 if two_rows else 62) * scale), round(24 * scale)
-    if control in ("details", "clipboard"):
+    if control in ("details", "clipboard", "share_text"):
         x = (56 if control == "details" else 160) if two_rows else (110 if control == "details" else 225)
+        if control == "clipboard":
+            # The chevron opens settings independently from the text-only action.
+            right = width / scale - edge - (416 if compact else 506)
+            x = min(256 if two_rows else 320, right) - 14
         return round(x * scale), round((top + (27 if two_rows else 38)) * scale)
     raise KeyError(control)
 
@@ -357,7 +422,7 @@ def check_frame(window, home=False):
             assert hit(home_point(window, control)[0]) == 1, control
         return
     assert hit(width - round(button * 1.5 * scale)) == 9, "Expose the native maximize/snap target"
-    for control in ("disconnect", "leave", "full", "clipboard", "sidebar", "transfer", "details", "devices", "add"):
+    for control in ("disconnect", "leave", "full", "clipboard", "share_text", "sidebar", "transfer", "details", "devices", "add"):
         point = screen_point(window, *toolbar_point(window, control))
         assert send(window, 0x84, 0, point) == 1, control
     if not user.IsZoomed(window):
@@ -630,9 +695,9 @@ def value_of(hwnd):
     return text.value
 
 
-def compact_toolbar(window, normal):
-    rect = w.RECT()
-    assert user.GetWindowRect(window, c.byref(rect))
+def compact_toolbar(window, normal, peer):
+    bounds = w.RECT()
+    assert user.GetWindowRect(window, c.byref(bounds))
     scale = user.GetDpiForWindow(window) / 96
     flags = 0x16  # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
 
@@ -645,7 +710,11 @@ def compact_toolbar(window, normal):
                    for y in range(-round(10 * scale), round(10 * scale))) > 30
 
     assert secure(normal, toolbar_point(window, "details"))
+    # Keep the test desktop live across long menu sequences. Refresh the
+    # unchanged top-left pixel so a link interruption cannot hide a tooltip.
+    corner = update(rect(0, 0, 1, 1, 0, bytes.fromhex("ce643000")))
     for span, mode in ((680, "compact"), (960, "medium")):
+        peer.sendall(corner)
         assert user.SetWindowPos(window, None, 0, 0, round(span * scale), round(460 * scale), flags)
         time.sleep(0.2)
         pixel = snapshot(window, "viewer-" + mode)
@@ -668,17 +737,21 @@ def compact_toolbar(window, normal):
         send(window, 0x2a2, 0, 0)  # WM_NCMOUSELEAVE
 
         # Test the actual Local zoom menu, including the radio indicator after each change.
+        peer.sendall(corner)
         assert 41 in menu_items(window, "zoom", checked=True)
         for choice, selected, name in ((42, {42}, "original"), (43, set(), "smaller"),
                                        (44, {42}, "bigger"), (41, {41}, "fit")):
             menu_items(window, "zoom", select=choice)
+            peer.sendall(corner)
             assert menu_items(window, "zoom", checked=True) == selected, name
             snapshot(window, name + "-" + mode)
 
+        peer.sendall(corner)
         side_row(window, "view")
         time.sleep(0.15)
         key(window, 0x1b)
         locked = snapshot(window, "readonly-" + mode)
+        assert secure(locked, toolbar_point(window, "details")), "Test peer stopped updating"
         assert any(locked(x, y) != pixel(x, y) for x in range(round(88 * scale), round(275 * scale))
                    for y in range(round(6 * scale), round(26 * scale))), "View only must be visible"
         x, y = toolbar_point(window, "full")
@@ -687,11 +760,12 @@ def compact_toolbar(window, normal):
         tip = snapshot(window, "tooltip-" + mode)
         assert tip(x, round((bar + 12) * scale)) != locked(x, round((bar + 12) * scale))
         send(window, 0x2a3, 0, 0)  # WM_MOUSELEAVE
+        peer.sendall(corner)
         key(window, 0x79)
         dialog = open_settings(window)
         send(user.GetDlgItem(dialog, 2), 0xf5, 0, 0)
         wait_for(lambda: not user.IsWindow(dialog))
-    assert user.SetWindowPos(window, None, 0, 0, rect.right - rect.left, rect.bottom - rect.top, flags)
+    assert user.SetWindowPos(window, None, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top, flags)
     time.sleep(0.15)
 
 
@@ -756,19 +830,25 @@ def check_appearance(window, prefs):
     name = "dark" if dark else "light"
     first = snapshot(window, "connect-" + name)
     assert (first(8, 8)[2] < 100) == dark, "Default theme should match Windows apps"
-    assert menu_items(window, "settings") - {0} == {501, 502, 503, 507, 87}
-    assert menu_items(window, "settings", checked=True, dark=dark) == {501}
+    assert menu_items(window, "settings") - {0} == {501, 502, 503, 507, 516, 517, 87}
+    assert menu_items(window, "settings", checked=True, dark=dark) == {501, 516}
     theme = 502 if dark else 503
     menu_items(window, "settings", select=theme)
     time.sleep(0.15)
     other = snapshot(window, "connect-" + ("light" if dark else "dark"))
     for x, y in ((6, 6), (350, 189), (460, 106), (310, 535)):
         assert (other(round(x * scale), round(y * scale))[2] < 100) != dark
-    assert menu_items(window, "settings", checked=True, dark=not dark) == {theme}
+    assert menu_items(window, "settings", checked=True, dark=not dark) == {theme, 516}
     menu_items(window, "settings", select=501)
+    assert menu_items(window, "settings", checked=True) == {501, 516}
+    menu_items(window, "settings", select=516)
     assert menu_items(window, "settings", checked=True) == {501}
-    assert "Theme=" in prefs.read_text(encoding="ascii")
-    assert "Motion=" not in prefs.read_text(encoding="ascii")
+    saved_preferences(prefs, "HardwareDecode", False)
+    menu_items(window, "settings", select=516)
+    assert menu_items(window, "settings", checked=True) == {501, 516}
+    lines = saved_preferences(prefs, "HardwareDecode", True)
+    assert any(line.startswith("Theme=") for line in lines)
+    assert not any(line.startswith("Motion=") for line in lines)
     send(window, 0x1a, 0, 0)  # WM_SETTINGCHANGE
     assert snapshot(window, "follow-system")(8, 8) == first(8, 8)
 
@@ -791,10 +871,11 @@ def exercise(proc, server, settings):
     assert 87 in menu_items(window, "settings")
     prefs = Path(settings) / "CorgiDesk" / "preferences.ini"
     check_appearance(window, prefs)
+    assert 507 not in menu_items(window, "settings", checked=True), "An unconfigured profile must start quiet"
     home_click(window, "chime")
-    assert "Chimes=1" in prefs.read_text(encoding="ascii"), "An unconfigured profile must start quiet"
+    wait_for_chimes(prefs, True)
     home_click(window, "chime")
-    assert prefs.is_file() and "Chimes=0" in prefs.read_text(encoding="ascii")
+    wait_for_chimes(prefs, False)
     time.sleep(0.15)
     snapshot(window, "sound-muted")
     check_short_form(window)
@@ -818,6 +899,7 @@ def exercise(proc, server, settings):
         assert not send(field(103), 0x0E, 0, 0)
     fill(field(103), "fixture-password")
     home_click(window, "language")  # Also cover the other language in the viewer.
+    home_click(window, "virtual_display")
     home_click(window, "performance")
     home_click(window, "read_only")
     time.sleep(0.2)
@@ -842,7 +924,7 @@ def exercise(proc, server, settings):
         snapshot(window, "viewer-frame", frame=True)
         check_frame(window)
         check_window_actions(window)
-        compact_toolbar(window, snapshot(window, "viewer"))
+        compact_toolbar(window, snapshot(window, "viewer"), peer)
         key(window, 0x79)  # View only prevents image transfers on an encrypted desktop.
         locked = menu_items(window, "transfer", layout=True)
         assert locked[:6] == [(69, False), (70, True), (None, False), (None, False),

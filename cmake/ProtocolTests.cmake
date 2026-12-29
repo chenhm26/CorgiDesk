@@ -29,7 +29,8 @@ function(corgidesk_protocol_tests)
                       display_switch display_resume display_remove display_invalid display_unconfirmed
                       startup startup_complete startup_timeout idle link_timeout)
     if(WIN32)
-        list(APPEND desktop_modes transfer recover)
+        list(APPEND desktop_modes transfer recover tcp_virtual tcp_pacing tcp_refused tcp_multi
+             tcp_timeout tcp_resize_timeout tcp_partial)
     endif()
     foreach(mode IN LISTS desktop_modes)
         add_test(NAME apple_desktop_${mode} COMMAND "${Python3_EXECUTABLE}"

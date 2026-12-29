@@ -38,9 +38,10 @@ def check(win, server, dpi, language, theme):
     wait_for(lambda: ("密码" in accessible(user.GetDlgItem(win, 103))[0]) == (language == "zh"))
     dark = theme in ("dark", "black")
     menu_items(win, "settings", select=502 if theme in ("light", "black") else 503)
-    wait_for_keyboard(win)
+    # The activated sign-in form keeps the address focused across menu changes.
+    wait_for_keyboard(user.GetDlgItem(win, 101))
     paint_controls(win)
-    colors = dict(black="000000", white="ffffff", dark="332015", light="ffffff")
+    colors = dict(black="000000", white="ffffff", dark="1e1c1c", light="ffffff")
     expected = bytes.fromhex(colors[theme])
     tag = f"{language}-{theme}-{round(dpi * 100)}"
     home = snapshot(win, "form-" + tag)
@@ -50,19 +51,55 @@ def check(win, server, dpi, language, theme):
         y = size(win)[1] - round(x * 40)
         # Primary buttons use system highlight and selected text, never hard-coded white.
         assert home(round(x * 614), y) == bytes.fromhex("ffff00" if dark else "650d41")
-    post(win, *home_point(win, "address"))
+    mouse(win, *home_point(win, "address"))
     wait_for_keyboard(user.GetDlgItem(win, 101))
-    for _ in range(5):  # Tab through sign-in and remember address to the mode group.
+    for edit in (102, 103):
+        key(win, 0x09)
+        wait_for_keyboard(user.GetDlgItem(win, edit))
+    for _ in range(2):  # Reveal, then username help.
+        key(win, 0x09)
+    paint_controls(win)
+    name, role, state = accessible(win)
+    assert ("短用户名" in name or "short name" in name) and state & 0x400, (tag, name, state)
+    key(win, 0x20)
+    paint_controls(win)
+    assert accessible(win)[2] & 0x200
+    snapshot(win, tag + "-name-help")
+    key(win, 0x1b)
+    for _ in range(2):  # Remember address, then screen mode.
         for message in (0x100, 0x101):
             assert user.PostMessageW(win, message, 0x09, 1)
     wait_for_keyboard(win)
     wait_for(lambda: accessible(win)[1] == 0x2d)
-    for protocol in ("TCP", "UDP"):
+    shared = "共享原屏" if language == "zh" else "Share Mac screen"
+    virtual = "虚拟屏幕" if language == "zh" else "Virtual display"
+    for action, choice in ((None, shared), (0x27, virtual), (0x09, "TCP"), (0x27, "UDP")):
+        if choice == "TCP":
+            key(win, 0x09)
+            paint_controls(win)
+            label, role, state = accessible(win)
+            assert ("自定义" in label or "Customize" in label) and role == 0x2b, (tag, label, role)
+            assert state & 0x400, (tag, "collapsed", state)
+            key(win, 0x20)
+            paint_controls(win)
+            assert accessible(win)[2] & 0x200, (tag, "expanded")
+        if action:
+            key(win, action)
         paint_controls(win)
         label, role, state = accessible(win)
-        assert role == 0x2d and state & 16 and protocol in label, (tag, label, role, state)
-        key(win, 0x27)
-    key(win, 0x09)  # Both modes still take one tab stop.
+        assert role == 0x2d and state & 16 and choice in label, (tag, label, role, state)
+    mouse(win, *home_point(win, "address"))
+    wait_for_keyboard(user.GetDlgItem(win, 101))
+    for _ in range(6):
+        key(win, 0x09)
+    wait_for_keyboard(win)
+    paint_controls(win)
+    assert virtual in accessible(win)[0]
+    key(win, 0x25)
+    paint_controls(win)
+    assert shared in accessible(win)[0]
+    key(win, 0x09)  # Collapse button
+    key(win, 0x09)  # The hidden transport group is skipped.
     key(win, 0x27)
     paint_controls(win)
     label, role, state = accessible(win)
@@ -95,8 +132,12 @@ def check(win, server, dpi, language, theme):
             if span not in (680, 940, 1180):
                 continue
             y = round((71 if compact else 27) * dpi)
-            post(win, round((180 if compact else 251) * dpi), round((71 if compact else 38) * dpi))
+            # Ask-to-lock uses the wider disconnect button. The right-hand
+            # chevron still opens sharing settings next to the text switch.
+            settings_x = {680: 210, 940: 264, 1180: 306}[span]
+            post(win, round(settings_x * dpi), round((71 if compact else 38) * dpi))
             dialog = owned_dialog(win, 211)
+            assert not send(user.GetDlgItem(dialog, 211), 0xf0, 0, 0)
             send(user.GetDlgItem(dialog, 2), 0xf5, 0, 0)
             wait_for_keyboard(win)
             x = width - round(((10 if compact else 3 * button + 12) + 208) * dpi)

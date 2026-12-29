@@ -24,12 +24,14 @@ Use the Mac account password. Leave the separate VNC password and open permissio
 
 ## 3　Find the Mac from Windows
 
+Connecting from another network or a phone hotspot? [Use the Mac’s Tailscale address](TAILSCALE.en.md).
+
 Extract the ZIP and open **CorgiDesk.exe**. On the same trusted LAN, choose **Find nearby Macs** on the form or under **Devices**. Check the name, host and port before selecting a Mac. This fills in the address. You still enter the short name and password. For duplicate names, check on the Mac first.
 
 1. **Empty list or another network** — Press Esc to return to the form. On the Mac, open **System Settings → Network**, select the active Wi-Fi or Ethernet service and open **Details → TCP/IP**. Enter that Mac’s IPv4 address on Windows. [Apple’s TCP/IP guide](https://support.apple.com/guide/mac-help/mh14129/mac)
 2. **Username** — Sign in to the Mac as the user you allowed. Press **Command + Space**, open Terminal, type `whoami` and press Return. The next line shows the short name of the current account.
 
-<img src="docs/setup-en-3.png" width="646" alt="The Mac IP address goes in Mac address and the output of whoami goes in Username">
+<img src="docs/setup-en-3.png" width="646" alt="Enter the IP in Mac address and the result of whoami in Mac short name">
 
 You can also find the [local hostname](https://support.apple.com/guide/mac-help/mchlp1177/mac) at the bottom of General → Sharing. If Windows cannot resolve a name like `mac-mini.local`, use the IP address.
 
@@ -40,12 +42,21 @@ Use a trusted LAN or authenticated VPN. If **Test connection** appears after you
 | Field | What to enter |
 | --- | --- |
 | Mac address | Use your Mac’s IP address or hostname. Omit `vnc://` and any trailing slash. The default port is 5900. |
-| Username | Enter the short name from step 3. |
-| Password | Enter the login password for that Mac account on your PC. CorgiDesk never saves it. |
+| Mac short name | Enter the result of `whoami` from step 3. |
+| Password | Enter the password you use to sign in to that Mac account. You can connect without saving it. |
 
-<img src="docs/setup-en-4.png" width="646" alt="Enter the three fields, choose Standard and Balanced and click Connect to Mac">
+If you see **Remember password**, it’s off by default. Leave it off if you share your Windows account. When you select it and confirm, CorgiDesk saves the device and username immediately. It saves the password in Windows Credential Manager on this PC only after the encrypted desktop appears. To keep the device but delete the password, select the device and choose **Remove password**. See the [privacy notice](PRIVACY.en.md).
 
-Nearby Macs start in **View only**. Check the target and clear that option if you need keyboard and mouse control. Choose **Standard** and **Balanced**, then click **Connect to Mac**. Look for the full desktop and the encryption indicator in the toolbar. Anyone at the Mac may be able to see your actions.
+<img src="docs/setup-en-4.png" width="646" alt="Enter the three fields, keep Share Mac screen and automatic picture quality and click Connect to Mac">
+
+Nearby Macs start in **View only**. Check the target and clear that option if you need keyboard and mouse control. Keep **Share Mac screen** and **Auto**, then click **Connect to Mac**. Look for the full desktop and the encryption indicator in the toolbar. Anyone at the Mac may be able to see your actions.
+
+## Copy and disconnect
+
+- **Copy within the Mac.** Leave sharing off and use Left Ctrl+C and Left Ctrl+V.
+- **Move text between computers.** Click **Share text** (**Text** in a narrow window). Select text on the Mac and press Left Ctrl+C to bring it to Windows, or copy on Windows and press Left Ctrl+V on the Mac.
+- **Bring back a file.** If only text is enabled, open **Transfer → Sharing settings**, select **Also allow images and files this session** and click **Apply**. Select the file in Finder, press Left Ctrl+C, wait until the file is ready and press Ctrl+V in a Windows folder.
+- **Before leaving.** Disconnecting does not automatically lock the Mac. If needed, choose **Session settings → Remote actions → Request screen lock** while you have control. Confirm the lock screen before clicking **Disconnect**. View only cannot request a lock. To stop new connections, turn off Screen Sharing on the Mac.
 
 ## Quick checks
 
@@ -56,8 +67,6 @@ Nearby Macs start in **View only**. Check the target and clear that option if yo
 | Incompatible service or early close | Stop before entering credentials. Check that the host and port lead to built-in Mac Screen Sharing. |
 | Sign-in failed | Check the allowed account, run `whoami` as that user on the Mac and check Caps Lock. |
 | The desktop has missing areas | Standard mode attempts to fill the gaps automatically. If needed, choose **Session settings → Refresh screen**. |
-| Copying text | Click **Sharing off**, enable **Share clipboard and files for this session** and click **Apply**. F6 gets Mac text and F7 sends Windows text. View only and disconnecting both turn sharing off. |
+| Connected but cannot control the Mac | Check **Session settings → View only**. After turning it off, enable sharing again if you need to copy between computers. |
 
-Click **Disconnect** when finished. To prevent new connections, turn off Screen Sharing on the Mac.
-
-[Keyboard shortcuts](USER_GUIDE.en.md#mouse-touchpad-and-keyboard) · [File transfers](USER_GUIDE.en.md#images-and-files)
+[Shortcuts and file transfers](USER_GUIDE.en.md)

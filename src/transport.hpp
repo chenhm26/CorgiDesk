@@ -8,6 +8,8 @@
 
 namespace fit {
 
+void ensureWinsock();
+
 class Event {
 public:
     Event();
@@ -31,6 +33,7 @@ public:
     void open(const Endpoint& endpoint, HANDLE cancel, const std::function<void()>& resolved);
     void wait(HANDLE input, DWORD timeout, HANDLE sound = nullptr, HANDLE video = nullptr);
     std::unique_ptr<SocketAddresses> addresses() const;
+    uint64_t roundTripUs() const;
     SOCKET descriptor() const { return socketHandle; }
     bool receive(apple::Buffer& input);
     void sendPending(apple::Buffer& output);

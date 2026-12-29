@@ -17,7 +17,7 @@ Click the remote desktop first. By default **Left Ctrl = Command**, **Right Ctrl
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Check the selected Mac before pasting. |
 | Focus the toolbar | Alt+Space | Choose **Focus Toolbar**. Full screen takes you there directly. |
 
-**Text transfers** require control and sharing for this session. In public beta.9 allow clipboard and file sharing in **Transfer → Sharing settings**. The development preview also offers **Share text**. For files, allow file access and wait until files are ready before pressing Ctrl+V in Windows. [Copying details](USER_GUIDE.en.md#share-text-with-a-mac)
+**Text transfers** require control and sharing for this session. Click **Share text** on the toolbar. For files, allow file access and wait until files are ready before pressing Ctrl+V in Windows. [Copying details](USER_GUIDE.en.md#share-text-with-a-mac)
 
 ### Send commands to the Mac
 

@@ -9,7 +9,7 @@ import time
 
 from history_ui import clear, endpoint, login, records, reserved, viewer
 from loopback import listener
-from ui_smoke import (system_dark, fill, home_click, key, menu_items, owned_dialog, paint_controls, send, size, snapshot, user, value_of,
+from ui_smoke import (system_dark, fill, home_click, key, login_options, menu_items, owned_dialog, paint_controls, send, size, snapshot, user, value_of,
                       wait_for, WM_LBUTTONDOWN, WM_LBUTTONUP)
 
 
@@ -65,7 +65,8 @@ def exercise(folder, server):
         assert not path.exists(), "Draft settings must wait for Save"
         button(dialog, 1)
         wait_for(path.exists)
-        assert not send(password, 0x0e, 0, 0)
+        wait_for(lambda: not user.IsWindow(dialog))
+        assert send(password, 0x0e, 0, 0) == len("fixture-secret"), "Same target should keep the current draft"
         assert not (path.parent / "history.txt").exists()
         for secret in (target, "alice", "fixture-secret", "家里"):
             assert secret.encode("utf-16le") not in path.read_bytes()
@@ -153,6 +154,7 @@ def example_devices(folder, stack):
             (targets[1], "办公室", "工作"),
             (targets[2], "测试机", "工作"),
         ]):
+            login_options(win)
             fill(user.GetDlgItem(win, 101), target)
             click(win, 350, 434)
             dialog = owned_dialog(win, 801)

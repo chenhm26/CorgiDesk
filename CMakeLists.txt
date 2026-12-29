@@ -40,9 +40,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     return()
 endif()
 
-add_library(recent STATIC src/history.cpp src/private_file.cpp src/devices.cpp src/shortcut_profiles.cpp)
+add_library(recent STATIC src/history.cpp src/private_file.cpp src/devices.cpp src/passwords.cpp src/shortcut_profiles.cpp)
 corgidesk_target(recent)
-target_link_libraries(recent PRIVATE crypt32)
+target_link_libraries(recent PRIVATE crypt32 advapi32 ole32)
 if(BUILD_TESTING)
     add_executable(history_test tests/history_test.cpp)
     corgidesk_target(history_test)
@@ -78,6 +78,8 @@ configure_file(assets/CorgiDesk.manifest.in "${resources}/CorgiDesk.manifest" @O
 configure_file(assets/CorgiDesk.rc.in "${resources}/CorgiDesk.rc" @ONLY)
 set_property(SOURCE "${resources}/CorgiDesk.rc" PROPERTY OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/assets/CorgiDesk.ico" "${resources}/CorgiDesk.manifest"
+    "${CMAKE_SOURCE_DIR}/assets/home-mini.png" "${CMAKE_SOURCE_DIR}/assets/home-laptop.png"
+    "${CMAKE_SOURCE_DIR}/assets/home-setup.png"
     "${CMAKE_SOURCE_DIR}/PRIVACY.md" "${CMAKE_SOURCE_DIR}/PRIVACY.en.md"
     "${CMAKE_SOURCE_DIR}/SIGNING.md" "${CMAKE_SOURCE_DIR}/CHANGELOG.md"
     "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/licenses/remotex-MIT.txt"
@@ -96,7 +98,7 @@ target_link_libraries(updates PUBLIC session PRIVATE runtimeobject version winht
 add_library(viewer OBJECT src/window.cpp src/connection_details.cpp src/connection_help.cpp src/canvas.cpp src/controls.cpp src/toolbar.cpp src/sidebar.cpp src/input.cpp src/viewer_clip.cpp
         src/frame.cpp src/accessibility.cpp src/feedback.cpp src/dialog.cpp src/guide.cpp src/privacy.cpp src/device_center.cpp src/tabs.cpp
         src/native_transfer.cpp src/task_list.cpp src/native_image.cpp src/shortcuts.cpp src/remote_actions.cpp
-        src/update_center.cpp src/update_ui.cpp)
+        src/update_center.cpp src/update_ui.cpp src/login.cpp)
 corgidesk_target(viewer)
 target_compile_definitions(viewer PRIVATE UNICODE _UNICODE CORGIDESK_VERSION=L"${CORGIDESK_VERSION}")
 target_link_libraries(viewer PUBLIC discovery updates d2d1 dwrite comctl32 windowscodecs ole32 comdlg32 winmm dwmapi uxtheme imm32)
@@ -144,6 +146,7 @@ if(BUILD_TESTING)
     corgidesk_target(windows_clip_test)
     target_link_libraries(windows_clip_test PRIVATE session windowscodecs ole32 gdi32)
     add_test(NAME clipboard_windows COMMAND windows_clip_test)
+    add_test(NAME socket_lifetime COMMAND connection_test sockets)
     add_executable(transfer_tasks_test tests/transfer_tasks_test.cpp)
     corgidesk_target(transfer_tasks_test)
     target_link_libraries(transfer_tasks_test PRIVATE session)
@@ -159,26 +162,54 @@ if(BUILD_TESTING)
         add_test(NAME apple_${mode} COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_media.py" "$<TARGET_FILE:apple_desktop_test>" ${mode})
     endforeach()
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-profiles/media_recover")
+    add_test(NAME apple_audio_page COMMAND apple_desktop_test 0 audio_page)
+    set_tests_properties(apple_audio_page PROPERTIES TIMEOUT 60
+                         ENVIRONMENT "LOCALAPPDATA=${CMAKE_BINARY_DIR}/test-profiles/media_recover")
     # Avoid competing WebView2 cold starts on the same test machine.
     set_tests_properties(apple_media apple_media_avc apple_media_reconnect apple_media_bframes apple_media_recover
-                         apple_media_audio_limit PROPERTIES RESOURCE_LOCK webview2_audio)
+                         apple_media_audio_limit apple_audio_page PROPERTIES RESOURCE_LOCK webview2_audio)
     option(CORGIDESK_UI_TESTS "Run visible viewer tests on an interactive desktop" OFF)
     if(CORGIDESK_UI_TESTS)
+        add_test(NAME viewer_process COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ui_viewer_test.py")
         corgidesk_viewer(clipboard_fixture tests/memory_clip.cpp tests/memory_updates.cpp tests/memory_wake.cpp tests/memory_theme.cpp)
-        foreach(script paste_ui screenshot_ui transfer_ui drop_ui tasks_ui copy_ui recovery_ui
-                       connection_ui connection_help_ui ime_ui shortcuts_ui profile_keys_ui tabs_ui
+        add_test(NAME clipboard_focus_ui COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/clipboard_ui.py"
+                 "$<TARGET_FILE:clipboard_fixture>" "${CMAKE_BINARY_DIR}/captures")
+        set_tests_properties(clipboard_focus_ui PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
+        foreach(script paste_ui text_sharing_ui copy_freshness_ui screenshot_ui transfer_ui transfer_priority_ui drop_ui tasks_ui copy_ui recovery_ui
+                       connection_ui connection_help_ui ime_ui office_trial_ui daily_controls_ui password_ui profile_keys_ui tabs_ui
                        remote_ui updates_ui wake_ui reuse_ui layout_ui)
             add_test(NAME ${script} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                      "$<TARGET_FILE:clipboard_fixture>" "${CMAKE_BINARY_DIR}/captures")
             set_tests_properties(${script} PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
         endforeach()
         set_tests_properties(wake_ui PROPERTIES TIMEOUT 60)
-        foreach(script ui_smoke stream clipboard_ui history_ui devices_ui device_states_ui saved_data_ui
-                       apple_ui media_ui retina_ui sidebar_ui pointer_ui)
+        # Give each independent set of modal windows the same deadline. Running
+        # shortcuts_ui.py directly still exercises all three on one connection.
+        foreach(scenario shortcut_menu_ui shortcuts_ui shortcut_sharing_ui)
+            add_test(NAME ${scenario} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shortcuts_ui.py"
+                     "$<TARGET_FILE:clipboard_fixture>" "${CMAKE_BINARY_DIR}/captures" "${scenario}")
+            set_tests_properties(${scenario} PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+        endforeach()
+        # Keep all restarts for each profile together. Direct invocation covers
+        # both scenarios in order, including migration after clearing history.
+        foreach(scenario history_ui history_upgrade_ui)
+            add_test(NAME ${scenario} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/history_ui.py"
+                     "$<TARGET_FILE:CorgiDesk>" "${CMAKE_BINARY_DIR}/captures" "${scenario}")
+            set_tests_properties(${scenario} PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
+        endforeach()
+        foreach(script ui_smoke stream clipboard_ui history_profiles_ui devices_ui device_states_ui saved_data_ui
+                       apple_ui media_ui retina_ui sidebar_ui pointer_ui recommendation_ui live_adaptation_ui shared_adaptation_ui
+                       shared_4k_ui dct_adaptation_ui dct_split_ui)
             add_test(NAME ${script}
                      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.py"
                              "$<TARGET_FILE:CorgiDesk>" "${CMAKE_BINARY_DIR}/captures")
             set_tests_properties(${script} PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
         endforeach()
+        # WebView2 can keep its data files open after the viewer has exited.
+        # Keep its cache in this build, separate from disposable app settings.
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-profiles/media_ui")
+        set_tests_properties(media_ui PROPERTIES
+                             ENVIRONMENT "WEBVIEW2_USER_DATA_FOLDER=${CMAKE_BINARY_DIR}/test-profiles/media_ui")
     endif()
 endif()

@@ -8,12 +8,8 @@
 namespace fit::apple::media {
 namespace {
 class Playback {
-    struct Slot {
-        WAVEHDR header{};
-        Pcm pcm{};
-    };
     HWAVEOUT device{};
-    std::array<Slot, 10> queue{};
+    std::array<PlaybackBuffer, 10> queue{};
 public:
     ~Playback() { silence(); }
 
@@ -27,29 +23,30 @@ public:
         device = nullptr;
     }
 
-    bool play(const Pcm& pcm) {
+    PlaybackWrite play(const Pcm& pcm) {
         if (!device) {
             WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
-            if (waveOutOpen(&device, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
-                return false;
+            HWAVEOUT output{};
+            if (waveOutOpen(&output, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
+                return PlaybackWrite::Failed;
+            device = output;
         }
         for (auto& slot : queue) {
+            if (!slot.fill(pcm)) continue;
             auto& header = slot.header;
-            if (header.dwFlags & WHDR_INQUEUE) continue;
-            slot.pcm = pcm;
-            if (!(header.dwFlags & WHDR_PREPARED)) {
-                header.lpData = reinterpret_cast<char*>(slot.pcm.data());
-                header.dwBufferLength = sizeof(slot.pcm);
-                if (waveOutPrepareHeader(device, &header, sizeof(header)) != MMSYSERR_NOERROR) return false;
-            }
-            return waveOutWrite(device, &header, sizeof(header)) == MMSYSERR_NOERROR;
+            if (!(header.dwFlags & WHDR_PREPARED) &&
+                waveOutPrepareHeader(device, &header, sizeof(header)) != MMSYSERR_NOERROR)
+                return PlaybackWrite::Failed;
+            return waveOutWrite(device, &header, sizeof(header)) == MMSYSERR_NOERROR
+                ? PlaybackWrite::Submitted : PlaybackWrite::Failed;
         }
-        return true; // Drop at 100 ms of queued PCM. Never stall the desktop.
+        return PlaybackWrite::Full; // Drop this packet. Never stall the desktop.
     }
 };
 } // namespace
 
 struct RemoteAudio::Impl {
+    static constexpr unsigned maxRetries = 3;
     Session& owner;
     std::mutex lock;
     std::deque<std::string> pending;
@@ -83,7 +80,7 @@ struct RemoteAudio::Impl {
             try {
                 unsigned retries = 0;
                 while (!stop) {
-                    if (!pump(retries) || retries >= 3) break;
+                    if (!pump(retries) || retries >= maxRetries) break;
                     ++retries;
                 }
             } catch (const std::exception&) {
@@ -94,10 +91,10 @@ struct RemoteAudio::Impl {
         if (!stop.exchange(true)) owner.soundError = true;
     }
 
-    // A WebCodecs error closes the decoder. Restart only a previously ready
-    // session, never loop on a missing runtime or a failed COM initialization.
+    // Only restart a previously ready page after a runtime failure or timeout.
     bool pump(unsigned& retries) {
         Playback speaker;
+        PlaybackRetry playback;
         bool inFlight = false;
         ULONGLONG last = GetTickCount64();
         WebAudio decoder([&](const Pcm& samples) {
@@ -105,12 +102,26 @@ struct RemoteAudio::Impl {
             inFlight = false;
             retries = 0;
             last = GetTickCount64();
-            owner.soundError = !muted && !owner.silent() && !speaker.play(samples);
+            // A modal help window also silences the desktop. Keep the
+            // last output result visible while the user is reading it.
+            if (!muted && !owner.silent()) {
+                const bool started = playback.play(last, [&] { return speaker.play(samples); });
+                if (!started) speaker.silence(); // Reopen a disconnected or stalled device on retry.
+                owner.audioOutput = started ? AudioState::Playing : AudioState::OutputError;
+            }
+            owner.soundError = false;
             ++owner.audioFrames;
         });
         while (!stop) {
             if (decoder.failed() || audioTimedOut(GetTickCount64() - last, decoder.ready(), inFlight))
                 return decoder.ready();
+            // A bad unit closes the codec but leaves its page intact. Share
+            // the retry budget with page restarts until good PCM arrives.
+            if (decoder.takeRejection()) {
+                if (!inFlight || retries >= maxRetries) return false;
+                ++retries;
+                inFlight = false;
+            }
             if (muted || owner.silent()) speaker.silence();
             // Submit one unit at a time. Keep subsequent audio queued if the
             // browser rejects this one, including packets from the same burst.

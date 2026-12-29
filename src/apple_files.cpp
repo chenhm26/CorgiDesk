@@ -350,7 +350,10 @@ void Files::publish() {
         finishFolders(0);
         tree->publish(destination, bool(cache));
         if (cache) cache->retain(std::move(tree));
-    } else renameNew(file.get(), destination);
+    } else {
+        renameNew(file.get(), destination);
+        if (cache) cache->recordFile(destination, file.get());
+    }
     destination.clear();
 }
 

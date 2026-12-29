@@ -65,6 +65,21 @@ static void paths() {
     CHECK(plain.paths == std::vector<std::string>{"~/one"});
 }
 
+static void textSharing() {
+    auto read = [](const std::string& raw) { return decode(raw, 0, PasteType::TextOnly); };
+    auto plain = flavor("public.utf8-plain-text", "/Users/test/report.txt");
+    CHECK(read(number(1) + plain).text == "/Users/test/report.txt");
+    CHECK(read(number(2) + plain + flavor("public.rtf", "styled")).text == "/Users/test/report.txt");
+    CHECK(read(number(2) + plain + flavor("public.png", "bitmap")).text == "/Users/test/report.txt");
+    for (const auto& file : {flavor("public.file-url", "file:///test"), flavor("public.url", "file:///test"),
+                             flavor("NSFilenamesPboardType", "path"), flavor("com.apple.icns", "icon")}) {
+        auto result = read(number(2) + plain + file);
+        CHECK(result.code == ClipCode::NeedsTransfer && result.paths.empty() && result.text.empty());
+        CHECK(read(number(1) + plain + number(1) + file).code == ClipCode::NeedsTransfer);
+    }
+    CHECK(read(number(1) + flavor("public.png", "bitmap")).code == ClipCode::NeedsTransfer);
+}
+
 static void copyShortcut() {
     auto copy = [](const std::string& raw) { return decode(raw, 0, PasteType::Copy); };
     auto label = flavor("public.utf8-plain-text", "Installer.dmg");
@@ -233,6 +248,7 @@ int main() {
     try {
         unicode();
         paths();
+        textSharing();
         copyShortcut();
         finderBatch();
         finderPathList();

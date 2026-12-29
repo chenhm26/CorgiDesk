@@ -58,6 +58,13 @@ TransferItems selectedTasks(HWND dialog, const TransferBatch& batch) {
 }
 } // namespace
 
+void Window::openTransferFolder(const TransferItem& item) {
+    if (item.remote.empty()) return;
+    const auto& path = item.local;
+    if (!localTransferPath(path) || !openWindowsFolder(hwnd, path.substr(0, path.rfind(L'\\') + 1)))
+        clipNotice(tr(L"无法打开所在文件夹", L"Cannot open folder."));
+}
+
 void Window::showTasks() {
     if (workspace.transfers.empty())
         return clipNotice(tr(L"暂无任务。剪贴板文件仅供粘贴", L"No tasks. Clipboard files are temporary."));
@@ -151,7 +158,7 @@ void Window::showTasks() {
         set(d, 904, tr(L"取消所选", L"Cancel items"));
         set(d, 905, tr(L"停止整批", L"Stop batch"));
         set(d, 906, tr(L"清除记录", L"Clear batch"));
-        set(d, 907, tr(L"打开目录", L"Open folder"));
+        set(d, 907, tr(L"打开所在文件夹", L"Open folder"));
         set(d, 908, tr(L"已在访达检查，确认所选待核对项目尚未完成", L"I checked Finder. The selected items without receipts are incomplete."));
         set(d, IDOK, tr(L"重试所选…", L"Retry items…"));
         set(d, IDCANCEL, tr(L"关闭", L"Close"));
@@ -190,12 +197,7 @@ void Window::showTasks() {
         std::erase(workspace.transfers, batch);
         redraw();
     }
-    if (result == 907 && chosen.size() == 1 && !chosen.front()->remote.empty()) {
-        const auto& path = chosen.front()->local;
-        auto parent = path.substr(0, path.rfind(L'\\') + 1);
-        if (!localTransferPath(path) || reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", parent.c_str(),
-            nullptr, nullptr, SW_SHOWNORMAL)) <= 32) clipNotice(tr(L"无法打开目录", L"Cannot open folder."));
-    }
+    if (result == 907 && chosen.size() == 1) openTransferFolder(*chosen.front());
     if (result == 905 && activeBatch == batch) cancelTransfer();
     if (result == 904 && activeBatch == batch) cancelItems(chosen);
     if (result == IDOK && canRun() && current()) retryFiles(batch, std::move(chosen));

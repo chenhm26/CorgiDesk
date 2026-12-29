@@ -24,7 +24,7 @@ struct Keys {
     Keys();
     ~Keys();
 };
-std::string display(DisplayMode mode);
+std::string display(DisplayMode mode, bool dynamic = true);
 std::string configuration(int width, int height, const Keys& sound, const Keys& video, bool hevc);
 
 } // namespace fit::apple::media

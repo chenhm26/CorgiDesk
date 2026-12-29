@@ -18,11 +18,11 @@ void Desktop::checkSize(Point dimensions) {
         throw Failure::Size;
 }
 
-void Desktop::resize(Point dimensions, bool video) {
+void Desktop::resize(Point dimensions, bool video, bool tcpVirtual) {
     checkSize(dimensions);
     auto [w, h] = dimensions;
     size = dimensions;
-    videoMode = video;
+    virtualDisplay = video || tcpVirtual;
     if (!video) {
         pixels.assign(size_t(w) * h, 0);
         tiles.resize(w, h);
@@ -76,7 +76,7 @@ Result Desktop::layout(Buffer& in) {
     in.skip(2);
     // A single virtual display can report only its geometry. Preserve
     // the last known display list when this update omits the records.
-    bool geometryOnly = videoMode && (length == 10 || (length == 20 && in.peekU16(18) == 0));
+    bool geometryOnly = virtualDisplay && (length == 10 || (length == 20 && in.peekU16(18) == 0));
     if (length < 20 && !geometryOnly) {
         in.skip(length);
         return Result::Metadata;
@@ -102,7 +102,9 @@ Result Desktop::layout(Buffer& in) {
     layoutSize = {w, h};
     logicalSize = logical;
     displayCount = count;
+    auto previous = std::move(picture.screens);
     picture.screens.clear();
+    bool valid = true;
     picture.selected = selected == UINT32_MAX ? 0 : selected;
     singleDisplay = count == 1;
     scale = 1;
@@ -121,12 +123,24 @@ Result Desktop::layout(Buffer& in) {
             singleDisplay = true;
             if (factor >= 0.0625 && factor <= 1.0) scale = factor;
         }
+        if ((flags & 2) && !(flags & 1)) continue; // Mirror of an existing display.
         if (!id || id == UINT32_MAX || bottom <= top || right <= left ||
-            ((flags & 2) && !(flags & 1)) ||
-            std::ranges::any_of(picture.screens, [id](auto& s) { return s.id == id; })) continue;
-        picture.screens.push_back({id, {right - left, bottom - top}, bool(flags & 1)});
+            std::ranges::any_of(picture.screens, [id](auto& s) { return s.id == id; })) {
+            valid = false;
+            continue;
+        }
+        picture.screens.push_back({id, {right - left, bottom - top}, bool(flags & 1), {left, top}});
     }
+    valid = valid && (!picture.selected ||
+        std::ranges::find(picture.screens, picture.selected, &Picture::Screen::id) != picture.screens.end());
+    if (!identifiable || !valid || previous != picture.screens) ++layoutRevision;
+    identifiable = valid && !virtualDisplay && picture.screens.size() >= 2;
     return Result::Layout;
+}
+
+DisplayKey Desktop::displayKey() const {
+    if (!identifiable) return {};
+    return {layoutRevision, picture.selected};
 }
 
 bool Desktop::selectedScreenRemoved(uint32_t previous) const {

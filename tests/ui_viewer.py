@@ -64,8 +64,16 @@ class PrivateViewer:
         self.handle = child.process
         self.code = None
 
+    def _exited(self, milliseconds):
+        result = kernel.WaitForSingleObject(self.handle, milliseconds)
+        if result == 0x102:  # WAIT_TIMEOUT
+            return False
+        if result != 0:  # Only WAIT_OBJECT_0 indicates process exit.
+            raise c.WinError(c.get_last_error())
+        return True
+
     def poll(self):
-        if self.handle and kernel.WaitForSingleObject(self.handle, 0) == 0:
+        if self.handle and self._exited(0):
             exit_code = w.DWORD()
             if not kernel.GetExitCodeProcess(self.handle, c.byref(exit_code)):
                 raise c.WinError(c.get_last_error())
@@ -75,10 +83,15 @@ class PrivateViewer:
         return self.code
 
     def wait(self, timeout=None):
-        if self.handle and kernel.WaitForSingleObject(self.handle, -1 if timeout is None else int(1000 * timeout)):
+        if self.handle and not self._exited(-1 if timeout is None else int(1000 * timeout)):
             raise TimeoutError('Timed out waiting for viewer')
         return self.poll()
 
     def kill(self):
         if self.handle and not kernel.TerminateProcess(self.handle, 1):
-            raise c.WinError(c.get_last_error())
+            error = c.get_last_error()
+            # An already terminated process returns ERROR_ACCESS_DENIED.
+            # Confirm exit so cleanup cannot mask the original test failure.
+            if error == 5 and self.poll() is not None:
+                return
+            raise c.WinError(error)

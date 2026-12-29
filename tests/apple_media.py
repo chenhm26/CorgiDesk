@@ -94,9 +94,12 @@ def reordered_video(video, peer, key):
                                          "6588840033ffd2781eefa4f328c0e5eee28f3c95cf0b3b813a8331094f529c8ba74374f7bc71")]
     initial = b"\x78" + b"".join(pack(">H", len(nal)) + nal for nal in params)
     send(video, peer, key, 123, 1, initial)
-    for i, sample in enumerate(("419a231d18867ffe9efc80", "419e414215ff14b1", "019e624427ff1810",
-                                "419a66344e8c433ffe9efc81", "419e8445112c2bff14b1", "019ea54427ff1811"), 1):
-        send(video, peer, key, 123, 1 + i, bytes.fromhex(sample), timestamp=48000 + i * 800)
+    samples = ("419a231d18867ffe9efc80", "419e414215ff14b1", "019e624427ff1810",
+               "419a66344e8c433ffe9efc81", "419e8445112c2bff14b1", "019ea54427ff1811")
+    # Two independently reversed pairs should widen the reorder window without
+    # breaking B-frame decoding or forcing a keyframe.
+    for i in (2, 1, 4, 3, 5, 6):
+        send(video, peer, key, 123, 1 + i, bytes.fromhex(samples[i - 1]), timestamp=48000 + i * 800)
     video.settimeout(0.2)
     try:
         for _ in range(32):
@@ -105,12 +108,12 @@ def reordered_video(video, peer, key):
         return
 
 
-def display_request(rfb):
+def display_request(rfb, dynamic=True):
     kind, n = unpack(">HH", read(rfb, 4))
     assert (kind, n) == (0x1d00, 192), (kind, n)
     body = read(rfb, n)
     assert body[:10] == pack(">HHIH", 1, 1, 0, 184)
-    assert body[130:138] == pack(">II", 1, 4)
+    assert body[130:138] == pack(">II", int(dynamic), 4)
     assert body[146:164] == pack(">IIIIH", 3840, 2160, 0, 0, 1)
     w, h, lw, lh, fps, flags = unpack(">IIIIdI", body[164:])
     assert fps == 30 and not flags
@@ -285,8 +288,10 @@ def exercise(conn, mode, displayed=None):
             return
         pt = 100 if hevc_available and mode == "media" else 123
         send(video, video_peer, key, pt, 65535, b"no", corrupt=True)
-        for index, unit in enumerate(picture(pt == 123)):
-            send(video, video_peer, key, pt, 65534 + index, unit, index == 2)
+        units = picture(pt == 123)
+        # Reverse the FU pair across sequence wrap and repeat both before and after recovery.
+        for index in ((0, 2, 2, 1, 2) if mode == "media_avc" else (0, 1, 2)):
+            send(video, video_peer, key, pt, 65534 + index, units[index], index == 2)
         if resizing:
             conn.settimeout(9)
             resize_video(rfb, video, video_peer, key, reply, encodings, mode == "media_compact")
@@ -311,7 +316,16 @@ def exercise(conn, mode, displayed=None):
             displayed(rfb, present)
             return
         if displayed:
-            displayed(rfb)
+            # Keep the existing peer's outbound tracks active when the UI
+            # unmutes or a freshly reopened viewer is still starting audio.
+            def silence(index):
+                assert index >= 2
+                send_report(audio, audio_peer, offer[82:128], index)
+                send_report(video, video_peer, key, index)
+                send(audio, audio_peer, offer[82:128], 101, index, bytes(8),
+                     timestamp=48000 + 480 * (index - 1))
+
+            displayed(rfb, silence)
             return
         # Skip one sequence number and send an orphaned FU tail. Expect a protected PLI.
         send(video, video_peer, key, pt, 65538, picture(pt == 123)[-1], timestamp=48800)

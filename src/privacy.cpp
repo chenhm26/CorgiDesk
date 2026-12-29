@@ -57,26 +57,31 @@ std::wstring aboutText(bool chinese) {
     const std::wstring name = L"CorgiDesk v" CORGIDESK_VERSION;
     std::wstring text = name + L"\r\nCopyright 2026 CorgiDesk contributors\r\n\r\n";
     if (chinese) {
-        text += L"开源许可\r\n"
+        text += L"官方下载\r\n"
+                L"CorgiDesk 免费开源，无需购买或激活。第三方收费服务与项目作者无关。\r\n"
+                L"https://github.com/chenhm26/CorgiDesk/releases\r\n\r\n"
+                L"开源许可\r\n"
                 L"本项目按 GNU GPL 第 2 版或更高版本（GPL-2.0-or-later）发布，"
                 L"可以依照许可修改和再分发，不提供担保。点击下方「许可全文」查看条款。\r\n\r\n"
                 L"高性能画面使用 Media Foundation，声音使用 WebView2。"
                 L"版权及其他组件见 THIRD_PARTY.md 和 licenses 文件夹。\r\n\r\n"
                 L"源码与反馈\r\n"
-                L"GitHub 项目主页 · 下载与反馈\r\n"
-                L"https://github.com/chenhm26/CorgiDesk\r\n"
-                L"下载与验签见 Releases 和 SIGNING.md。一般问题请到 Issues 反馈。\r\n"
+                L"GitHub 项目主页  https://github.com/chenhm26/CorgiDesk\r\n"
+                L"验签方法见 SIGNING.md。一般问题请到 Issues 反馈。\r\n"
                 L"安全问题请按 SECURITY.md 私下报告，勿附密码或真实连接记录。";
     } else {
-        text += L"Open source licenses\r\n"
+        text += L"Official downloads\r\n"
+                L"CorgiDesk is free and open source. No purchase or activation is required.\r\n"
+                L"Paid third-party services are independent of the project.\r\n"
+                L"https://github.com/chenhm26/CorgiDesk/releases\r\n\r\n"
+                L"Open source licenses\r\n"
                 L"You can modify and redistribute CorgiDesk under GNU GPL version 2 or later "
                 L"(GPL-2.0-or-later). It comes without warranty. Select Licenses for the full terms.\r\n\r\n"
                 L"High Performance uses Media Foundation for video and WebView2 for audio. "
                 L"See THIRD_PARTY.md and the licenses folder for credits and terms.\r\n\r\n"
                 L"Source and feedback\r\n"
-                L"GitHub project · Downloads and feedback\r\n"
-                L"https://github.com/chenhm26/CorgiDesk\r\n"
-                L"See Releases and SIGNING.md for downloads and verification. Use Issues for ordinary bugs.\r\n"
+                L"GitHub project  https://github.com/chenhm26/CorgiDesk\r\n"
+                L"See SIGNING.md to verify downloads. Report bugs in Issues.\r\n"
                 L"Report security issues privately via SECURITY.md. Omit credentials and connection history.";
     }
     return text;
@@ -99,8 +104,10 @@ void formatNotice(HWND dialog, const Palette& ui, bool chinese, std::wstring_vie
     while (!remaining.empty()) {
         auto end = remaining.find(L"\r\n");
         auto line = remaining.substr(0, end);
-        bool heading = line == L"开源许可" || line == L"源码与反馈" ||
+        bool heading = line == L"官方下载" || line == L"Official downloads" ||
+                       line == L"开源许可" || line == L"源码与反馈" ||
                        line == L"设备资料" || line == L"版本更新" ||
+                        line == L"记住密码" || line == L"Saved passwords" ||
                        line == L"Device profiles" || line == L"Software updates" ||
                        line == L"Open source licenses" || line == L"Source and feedback" ||
                        line == L"本机保存" || line == L"查看与删除" || line == L"连接与共享" ||

@@ -24,9 +24,9 @@ void Window::leaveDesktop() {
         return;
     }
     resetInput();
-    // Preserve only independent, confirmed file I/O and a pending local scan.
-    // Clipboard replies and Finder shortcuts cannot follow focus to another Mac.
-    if (pendingFiles || choosingFolder || finderRequest != FinderRequest::None ||
+    // A queued copy already has its Finder paths. Keep receiving into the
+    // local cache, but never carry a pending Finder shortcut across a switch.
+    if (choosingFolder || finderRequest != FinderRequest::None ||
         (fileQueue.empty() && (pendingCopy || transferDeadline)))
         cancelTransfer();
 }
@@ -68,7 +68,7 @@ void Window::activateTab() {
             SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        if (w->devicePage) {
+        if (w->devicePage || w->macList) {
             w->leaveDevices();
             if (w->devicePage == Nearby) w->devicePage = MyDevices;
         }
@@ -78,6 +78,7 @@ void Window::activateTab() {
     }
     bool entering = !selected;
     selected = true;
+    if (macList && !session && entering) listMacs(false, true);
     if (devicePage && entering) {
         deviceError = !devices.load();
         historyError = !reloadHistory();
@@ -87,7 +88,8 @@ void Window::activateTab() {
     }
     ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
     SetActiveWindow(hwnd);
-    SetFocus(viewing || session ? hwnd : devicePage ? search : address);
+    if (macList && !session) focusNextLoginField();
+    else SetFocus(viewing || session ? hwnd : devicePage ? search : address);
     if (session) {
         session->background = !current();
         PostMessageW(hwnd, sessionEvent, 0, 0);
@@ -146,9 +148,10 @@ std::wstring Window::tabDescription() const {
     if (sharesEndpoint()) {
         title = sessionUser + L" · " + title;
         if (sharesEndpoint(true)) {
-            title += highPerformance ? tr(L" · 高性能", L" · High Performance") : tr(L" · 标准", L" · Standard");
-            const bool sharing = viewing ? clip.enabled : shareClipboard;
-            title += !readOnly && sharing ? tr(L" · 共享开启", L" · Sharing on") : tr(L" · 共享关闭", L" · Sharing off");
+            title += std::wstring(L" · ") + modeName();
+            const bool sharing = viewing ? clip.enabled() : shareClipboard;
+            title += viewing && clip.textOnly() ? tr(L" · 仅文字互传", L" · Text only") :
+                     !readOnly && sharing ? tr(L" · 共享开启", L" · Sharing on") : tr(L" · 共享关闭", L" · Sharing off");
         }
     }
     return title + L"  ·  " + tabStatus();
@@ -349,15 +352,17 @@ void Window::closeTab(bool all) {
 }
 
 bool Window::checkDuplicate(const Endpoint& target) {
-    SessionTarget request{target, getText(username), highPerformance, readOnly, shareClipboard, workspace.network.current(), macKeys && copyKeys};
+    SessionTarget request{target, getText(username), highPerformance, readOnly, shareClipboard, workspace.network.current(), macKeys && copyKeys, tcpVirtual};
     Window* match{};
+    size_t matches{};
     std::wstring details;
     auto compare = [&](Window& w) {
         auto ep = parseEndpoint(w.host);
         if (!ep) return std::vector{Difference::Unavailable};
         SessionTarget live{*ep, w.sessionUser, w.highPerformance, w.readOnly,
-                           w.viewing ? w.clip.enabled : w.shareClipboard, w.loginNetwork,
-                           w.macKeys && (w.viewing ? w.clip.shortcuts : w.copyKeys)};
+                           w.viewing ? w.clip.enabled() : w.shareClipboard, w.loginNetwork,
+                           w.macKeys && (w.viewing ? w.clip.shortcuts : w.copyKeys), w.tcpVirtual,
+                           w.viewing && w.clip.textOnly()};
         return differences(live, request, w.viewing && !w.inputPaused() && IsWindowEnabled(w.hwnd));
     };
     auto name = [&](Difference difference) {
@@ -379,8 +384,9 @@ bool Window::checkDuplicate(const Endpoint& target) {
         if (!ep || !History::same(ep->host, target.host)) continue;
         auto diff = compare(w);
         if (diff.empty()) {
+            ++matches;
             match = &w;
-            break;
+            continue;
         }
         details += w.tabTitle() + L"  ·  " + w.sessionUser + L"  ·  " + w.tabStatus() + L"\r\n";
         details += tr(L"差异：", L"Different: ");
@@ -390,17 +396,27 @@ bool Window::checkDuplicate(const Endpoint& target) {
         }
         details += L"\r\n";
     }
-    if (!match && details.empty()) return true;
+    if (!matches && details.empty()) return true;
+    if (matches > 1) {
+        match = nullptr;
+        details = std::to_wstring(matches) + tr(L" 个已有标签与本次设置一致。", L" open tabs match these settings.") +
+                  (details.empty() ? L"" : L"\r\n\r\n" + details);
+    }
     auto text = fullAddress(host) + L"  ·  " + request.username +
-                (highPerformance ? tr(L"  ·  高性能", L"  ·  High Performance") : tr(L"  ·  标准", L"  ·  Standard")) +
+                L"  ·  " + modeName() +
                 (readOnly ? tr(L"  ·  仅查看", L"  ·  View only") : tr(L"  ·  控制", L"  ·  Control")) +
                 (shareClipboard ? tr(L"  ·  已选共享", L"  ·  Sharing selected") : tr(L"  ·  不共享", L"  ·  Sharing off"));
     text += L"\r\n\r\n" + (match ? match->tabTitle() + L"  ·  " + match->tabStatus() : details);
     Dialog panel{Dialog::Sessions, chinese, tr(L"已有同地址的会话", L"Open session at this host")};
     panel.initialize = [&](HWND dialog) {
-        SetDlgItemTextW(dialog, 401, match ? tr(L"账号、模式、权限和网络一致，可返回现有桌面。",
-            L"Account, mode, permissions and network match. You can return to the open desktop.") :
-            tr(L"请核对本次设置与已有连接的差异。", L"Review the differences before opening another connection."));
+        auto prompt = tr(L"请核对本次设置与已有连接的差异。", L"Review the differences before opening another connection.");
+        if (matches > 1)
+            prompt = tr(L"多个标签的设置一致。请取消后自行选择标签，或新建连接。",
+                        L"Multiple tabs match. Cancel to choose a tab, or open a new connection.");
+        else if (match)
+            prompt = tr(L"账号、模式、权限和网络一致，可返回现有桌面。",
+                        L"Account, mode, permissions and network match. You can return to the open desktop.");
+        SetDlgItemTextW(dialog, 401, prompt);
         SetDlgItemTextW(dialog, 402, text.c_str());
         SetDlgItemTextW(dialog, 405, tr(L"不会改变现有会话的控制或共享权限。请核对 Mac 身份。",
             L"Existing permissions will not change. Verify the Mac's identity."));
@@ -412,8 +428,9 @@ bool Window::checkDuplicate(const Endpoint& target) {
     // A modal runs its own message loop. Check the session again after consent.
     if (request.network != workspace.network.current() || request.endpoint != parseEndpoint(getText(address)) ||
         request.username != getText(username) || request.viewOnly != readOnly ||
-        request.highPerformance != highPerformance || request.sharing != shareClipboard ||
-        (match && (!match->hwnd || !match->session || !compare(*match).empty()))) {
+        request.highPerformance != highPerformance || request.tcpVirtual != tcpVirtual || request.sharing != shareClipboard ||
+        (request.sharing && request.copyKeys != (macKeys && copyKeys)) ||
+        (match && reusableSession(formDevice(), shareClipboard, tcpVirtual) != match)) {
         clearPassword();
         error = tr(L"连接状态已变化，请重新核对。", L"Connection state changed. Check again.");
         return false;

@@ -40,6 +40,8 @@ public:
     void begin(Color bg);
     void drawDesktop(const Viewport& view, int top);
     void drawAppIcon(Rect bounds);
+    enum class HomeImage { Mini, Laptop, Setup };
+    void drawHomeImage(HomeImage image, Rect bounds);
     void ui(float scale, int offset = 0);
     void pushClip(Rect r) { target->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); }
     void popClip() { target->PopAxisAlignedClip(); }
@@ -86,6 +88,7 @@ private:
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<ID2D1Bitmap> bitmap;
     ComPtr<ID2D1Bitmap> appIcon;
+    ComPtr<ID2D1Bitmap> homeImages[3];
     std::map<int, ComPtr<IDWriteTextFormat>> formats;
     std::map<int, ComPtr<IDWriteTextFormat>> symbols;
     Point dimensions;

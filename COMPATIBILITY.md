@@ -4,10 +4,29 @@
 
 ## 简体中文
 
-截至 2026-12-24，以下真机测试使用同一台 Apple M6 Mac mini。每行只说明当次验证的功能。开发预览的结果不能直接套用到公开下载。
+截至 2026-12-28，以下真机测试使用同一台 Apple M6 Mac mini。每行只说明当次验证的功能。开发预览的结果不能直接套用到公开下载。
+
+### 虚拟屏实测
+
+**beta.31 本地预览** · Windows 11 x64，缩放 125% · macOS 27.3 · 私网，兼容 TCP，均衡预设。公开版 beta.9 没有这个 TCP 虚拟屏选项。
+
+| 测量项目 | 结果 |
+| --- | --- |
+| 普通虚拟屏，1600 × 900 | 30 Hz 局部移动条，30.01 秒内 Windows 绘制 898 帧，平均 **29.9 fps** |
+| 点击到画面反馈 | 同一连接，30 次全部命中，中位数 **103.1 ms**，P95 **134.4 ms**，最慢 197.4 ms |
+| Retina 2×，目标 1280 × 720 逻辑点 | Mac 确认 1280 × 720 逻辑点，Windows 收到 2560 × 1440 像素。仅查看锁屏画面，未测此档帧率和点击 |
+| Retina 2×，目标 800 × 450 逻辑点 | 这次 Mac 仍返回 1600 × 900 逻辑点和相同像素数，未切到 2× |
+
+帧率取「连接详情 → Windows 已绘制」增量除以时间。点击从 Windows 发出按下消息计到读出 Mac 测试窗口的变色标记，包含取样等待。P95 是 30 个数从小到大排第 29 个。仅一次局部动画样本，不能推算全屏视频、其他网络或实体屏的表现。
+
+**用完虚拟屏**　在会话内已切回 1600 × 900。断开后短时间内仍看到额外显示器，稍后复查已恢复原来的两路镜像。立即重连时先核对布局和指针位置。[查看实际尺寸的方法](USER_GUIDE.md#核对-retina-尺寸)
+
+### 按设备和版本查看
 
 | CorgiDesk | Windows x64 | macOS | 实测范围和结果 |
 | --- | --- | --- | --- |
+| 0.14.0-beta.31 本地预览 `46e93cf6` | 11 | 27.3 | 三次兼容 TCP 虚拟屏连接分别约 4.69、4.80、4.79 秒收到首屏。后两次断开前仍有锁屏标志。收到首屏不保证可操作。参见[出门前检查](AWAY.md)。 |
+| 0.14.0-beta.10 本地预览 `5ff33b17` | 11 | 27.3 | 跨网只读。高性能 UDP 无回包，显示 `MEDIA_NO_UDP`，此时锁屏标志已消失。手动改用兼容 TCP，约 4.2 秒显示 1600 × 900。原进程立即重连共享原屏时仍为虚拟屏尺寸，断开后复查已恢复单屏 1920 × 1080。现场解锁是否需要认证尚未核实。 |
 | 0.14.0-beta.9 合并预览 `c5f71c2e` | 10 | 27.3 | 在有线局域网约 3.4 秒发现 Mac。预填的 `.local` 名称和手填地址均收到屏幕共享响应，未输入账号密码。此项只验证连接前检查。 |
 | 0.14.0-beta.9 合并预览 `c5f71c2e` | 10 和 11 | 27.3 | 两台 Windows 均完成加密登录、模拟输入法一次提交中文、主动断开后在同一进程重新登录。Win11 完成小文件往返，Win10 分别核对上传和独立样本下载。普通断开后 Mac 均未立即报告锁定。 |
 | 0.14.0-beta.9 便携预览 `0593a4cc` | 10 | 27.3 | 同一有线局域网，标准均衡、1080p。在同一进程中逐次新建会话，20/20 次在 5 秒内可操作，最慢 1.794 秒。Mac 专用窗口收到 20 次定向按键。 |
@@ -29,10 +48,29 @@
 
 ## English
 
-These checks used one Apple M6 Mac mini as of 24 December 2026. Each result applies only to the indicated build and scenario.
+These checks used one Apple M6 Mac mini as of 28 December 2026. Each result applies only to the indicated build and scenario.
+
+### Virtual display measurements
+
+**beta.31 local preview** · Windows 11 x64 at 125% scaling · macOS 27.3 · Private network, Compatible TCP, Balanced. The public beta.9 download lacks the TCP virtual display option.
+
+| Measurement | Result |
+| --- | --- |
+| 1× virtual display, 1600 × 900 | A small moving bar at a target of 30 Hz. Windows drew 898 frames in 30.01 seconds, averaging **29.9 fps**. |
+| Click to visible feedback | Same session. All 30 clicks landed on target. Median **103.1 ms**, P95 **134.4 ms**, slowest 197.4 ms. |
+| Retina 2× targeting 1280 × 720 points | The Mac confirmed 1280 × 720 points. Windows received 2560 × 1440 pixels. We only verified the display size while locked. Frame rate and clicks at 2× remain untested. |
+| Retina 2× targeting 800 × 450 points | The Mac kept 1600 × 900 points at 1600 × 900 pixels. This change to 2× did not take effect. |
+
+We divided the change in **Connection details → Windows drawn** by elapsed time. Click timing starts when Windows sends a button press and ends when the viewer shows a color change in the Mac test window. It includes sampling overhead. P95 is the 29th of 30 sorted times. This one small animation cannot predict full-screen video, other networks or physical monitor performance.
+
+**After using a virtual display** we restored the 1600 × 900 preset in the session. The Mac still reported extra displays shortly after disconnecting. A later check confirmed the original mirrored pair. If you reconnect immediately, check the layout and pointer position first. [Check actual sizes](USER_GUIDE.en.md#check-retina-dimensions)
+
+### Checks by device and build
 
 | CorgiDesk | Windows x64 | macOS | Observed result |
 | --- | --- | --- | --- |
+| 0.14.0-beta.31 local preview `46e93cf6` | 11 | 27.3 | First pictures in three Compatible TCP virtual display sessions took about 4.69, 4.80 and 4.79 seconds. The lock indicator was on before the last two disconnects. A picture alone does not confirm control. [Before leaving](AWAY.en.md). |
+| 0.14.0-beta.10 local preview `5ff33b17` | 11 | 27.3 | View only over a routed link. The lock indicator cleared even with `MEDIA_NO_UDP` and no picture. Switching manually to Compatible TCP showed 1600 × 900 in 4.2 s. Reconnecting to Share Mac screen in the same process initially showed the virtual size. A later check after disconnect confirmed one 1920 × 1080 display. Local authentication remains unverified. |
 | 0.14.0-beta.9 merged preview `c5f71c2e` | 10 | 27.3 | Discovery took about 3.4 seconds on a wired LAN. Both the suggested `.local` name and a manual address returned a Screen Sharing greeting with the account and password fields empty. This check covered preflight only. |
 | 0.14.0-beta.9 merged preview `c5f71c2e` | 10 and 11 | 27.3 | Both PCs signed in over encrypted sessions, sent Chinese text once via a simulated IME commit and signed back in after disconnecting in the same process. Windows 11 completed a small file round trip. Windows 10 verified an upload and a separate download. The Mac did not report an immediate lock after either PC disconnected. |
 | 0.14.0-beta.9 portable preview `0593a4cc` | 10 | 27.3 | Standard, Balanced, 1080p on a wired LAN. All 20 fresh sessions in one process were usable within 5 seconds, with a maximum of 1.794 seconds. The Mac test window received all 20 key presses. |

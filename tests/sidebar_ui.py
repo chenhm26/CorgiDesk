@@ -27,7 +27,7 @@ def keyboard_toolbar(win):
     wait_for(lambda: accessible(win)[1] == 0x2b)  # ROLE_SYSTEM_PUSHBUTTON
     send(win, 0x105, 0x12, 1)
     key(win, 0x24)  # Home, connection details
-    for _ in range(4):
+    for _ in range(5):
         key(win, 0x27)  # Right to Session settings
     key(win, 0x0d)
     key(win, 0x28)

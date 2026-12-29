@@ -28,6 +28,7 @@ void Window::nameFields(bool clear) {
     name(username, tr(L"Mac 用户名", L"Mac username"));
     name(password, tr(L"Mac 登录密码", L"Mac login password"));
     name(search, tr(L"搜索别名、分组或地址", L"Search name, group or address"));
+    name(homeSearch, tr(L"搜索我的 Mac", L"Search my Macs"));
 }
 
 Window::FocusInfo Window::focusInfo() const {
@@ -65,7 +66,9 @@ Window::FocusInfo Window::focusInfo() const {
     } else if (viewing) {
         info.name = toolName(id);
         if (id == Details) info.name = displayName + L" · " + tabPermission() + L" · " + info.name;
-        if (id == Clipboard) info.name += tr(clip.enabled ? L" · 已开" : L" · 已关", clip.enabled ? L" · On" : L" · Off");
+        if (id == QuickText) check(clip.textOnly());
+        if (id == Clipboard) info.name += clip.textOnly() ? tr(L" · 仅文字", L" · Text only") :
+            clip.full() ? tr(L" · 已开", L" · On") : tr(L" · 已关", L" · Off");
         if (id == TransferMenu) info.name = tr(L"传输 · ", L"Transfer · ") + info.name;
         if (inputPaused()) info.name += tr(L" · 连接不稳定，操作已暂停", L" · Connection unstable. Input paused.");
     } else if (id >= DeviceRow && id < DeviceEnd) {
@@ -95,13 +98,34 @@ Window::FocusInfo Window::focusInfo() const {
     case ViewOnly: check(readOnly); break;
     case RememberAddress: check(rememberAddress); break;
     case RememberAccount: check(rememberAccount); break;
+    case RememberPassword: check(rememberPassword); break;
+    case ControlMac: check(!readOnly, ROLE_SYSTEM_RADIOBUTTON); break;
+    case WatchMac: check(readOnly, ROLE_SYSTEM_RADIOBUTTON); break;
     case Clipboard: check(shareClipboard); break;
     case CopyKeys: check(copyKeys); break;
     case MacKeys: check(macKeys); break;
-    case StandardMode: case HighPerformance: check((id == HighPerformance) == highPerformance, ROLE_SYSTEM_RADIOBUTTON); break;
+    case UserHelp:
+        info.state |= userHelp ? STATE_SYSTEM_EXPANDED : STATE_SYSTEM_COLLAPSED;
+        info.name = userHelp ?
+            tr(L"在访达中选「前往」→「个人」，文件夹名就是 Mac 短用户名。收起帮助。",
+               L"In Finder choose Go, Home. The folder name is your short name. Close help.") :
+            tr(L"在哪里查看 Mac 短用户名？", L"Where can I find my Mac short name?");
+        break;
+    case CustomizeModes:
+        info.state |= customizeModes ? STATE_SYSTEM_EXPANDED : STATE_SYSTEM_COLLAPSED;
+        if (!customizeModes) {
+            info.name += autoProfile ? tr(L" · 自动画质", L" · Auto picture") : tr(L" · 手动画质", L" · Manual picture");
+            info.name += std::wstring(L" · ") + profileName(selectedProfile());
+            if (virtualSession()) info.name += highPerformance ? L" · UDP" : L" · TCP";
+        }
+        break;
+    case UseRecommendation:
+        if (virtualSession()) info.name += tr(L" · 兼容 TCP，无声音", L" · Compatible TCP, no audio");
+        if (hasAdvice()) info.name += std::wstring(L" · ") + profileName(suggestion());
+        break;
+    case StandardMode: case VirtualDisplay: case TcpVirtual: case HighPerformance:
     case Balanced: case Bandwidth: case Local:
-        check(id == (profile == Profile::Local ? Local : profile == Profile::Bandwidth ? Bandwidth : Balanced),
-              ROLE_SYSTEM_RADIOBUTTON);
+        check(id == selectedChoice(id), ROLE_SYSTEM_RADIOBUTTON);
         break;
     default: break;
     }

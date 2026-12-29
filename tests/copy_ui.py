@@ -12,8 +12,10 @@ from apple_desktop import setup
 from apple_records import Records
 from loopback import handshake, listener, read, rect, update
 from paste_ui import control
-from ui_smoke import (fill, find_viewer, home_click, key, menu_items, quiet_environment, restore_sharing, send, snapshot,
-                      transfer_dialog, user, value_of, wait_for, wait_for_desktop)
+from tabs_ui import visible
+from ui_smoke import (fill, find_viewer, home_click, key, menu_items, mouse, paint_controls, quiet_environment,
+                      restore_sharing, send, size, snapshot, transfer_dialog, user, value_of, wait_for,
+                      wait_for_desktop, wait_for_keyboard)
 
 
 def field(data):
@@ -52,16 +54,21 @@ def exercise(proc, server, root):
         wait_for_desktop(window)
         wait_for(lambda: user.GetWindowLongW(window, -20) & 0x10)
 
-        def pasteboard(raw):
+        def pasteboard(raw, lose_focus=False):
             op, number = unpack(">II", packet(8))
             assert op == 0x0b000000
+            if lose_focus:
+                user.RemovePropW(window, "CorgiDeskTestFocusChecked")
+                assert user.SetPropW(window, "CorgiDeskTestInactive", 1)
             conn.send_record(pack(">III", 0x1f000000, number, len(raw)) + field(zlib.compress(raw)))
 
-        def copy(raw):
+        def copy(raw, lose_focus=False, previous=None):
             control(window, "C")
-            for down, symbol in [(1, 0xffeb), (1, 99), (0, 99), (0, 0xffeb)]:
+            assert packet(8) == pack(">BBxxI", 4, 1, 0xffeb)
+            pasteboard(previous or pack(">I", 1) + field(b"public.utf8-plain-text") + bytes(8) + field(b"previous"))
+            for down, symbol in [(1, 99), (0, 99), (0, 0xffeb)]:
                 assert packet(8) == pack(">BBxxI", 4, down, symbol)
-            pasteboard(raw)
+            pasteboard(raw, lose_focus)
 
         # Finder on a real Mac sent only the label and icon, no file URL.
         name = b"Example-1.0-arm64.dmg"
@@ -80,7 +87,7 @@ def exercise(proc, server, root):
 
         def read_request(name):
             kind, n, version, cmd, tx = unpack(">HIHHI", packet(14))
-            assert (kind, version, cmd) == (0x2200, 1, 1)
+            assert (kind, version, cmd) == (0x2200, 1, 1), (name, cmd, tx)
             path = b"/Users/test/Downloads/" + name
             assert read(conn, n - 8) == pack(">IIH", 1, 0, len(path)) + path + b"\0"
             return tx
@@ -101,6 +108,14 @@ def exercise(proc, server, root):
         def part():
             return list(root.rglob("*.part"))
 
+        def has_notice():
+            # The synthetic desktop is solid black behind the status text.
+            width, height = size(window)
+            dpi = user.GetDpiForWindow(window) / 96
+            frame = snapshot(window, None)
+            return len({frame(width // 2 + x, height - round(y * dpi))
+                        for y in range(36, 66) for x in range(-60, 60)}) > 4
+
         # Explicit Finder commands fetch paths first, even when icons would be too large.
         menu_items(window, "transfer", select=66)
         finder(b"/Users/test/Downloads/A\n/Users/test/Downloads/B", None)
@@ -115,8 +130,18 @@ def exercise(proc, server, root):
             tx = request(filename, 0)
             conn.send_record(message(104, tx))
         wait_for(lambda: published() == 2)
+        # Another program can replace one of the published files before Ctrl+C.
+        cache, = caches()
+        replacement = root / "replacement.txt"
+        replacement.write_bytes(b"new local file")
+        replacement.replace(cache / "A")
         send(window, 0x307, 0, 0)
         assert user.RemovePropW(window, "CorgiDeskTestPublished")
+        wait_for(lambda: not (cache / "B").exists())
+        assert (cache / "A").is_file(), "Clipboard cleanup deleted a replacement file"
+        assert (cache / "A").read_bytes() == b"new local file"
+        (cache / "A").unlink()
+        cache.rmdir()
         wait_for(lambda: not caches())
 
         # Long paths must wrap, stay selectable as original paths and scroll to the end.
@@ -166,17 +191,28 @@ def exercise(proc, server, root):
         assert user.RemovePropW(window, "CorgiDeskTestCopied")
         assert not caches()
         # Do not send another shortcut into an inactive window.
-        user.RemovePropW(window, "CorgiDeskTestFocusChecked")  # Discard earlier menu focus checks.
-        assert user.SetPropW(window, "CorgiDeskTestInactive", 1)
-        copy(label)
+        copy(label, lose_focus=True)
         wait_for(lambda: user.GetPropW(window, "CorgiDeskTestFocusChecked"))
         assert user.RemovePropW(window, "CorgiDeskTestInactive")
+        # Unchanged Finder labels and URLs must not trigger the path shortcut,
+        # a download or clipboard publication, even with full permission.
+        pair = item(b"A") + item(b"B")
+        second_label = label.replace(name, b"B" * len(name))
+        for before, same in ((label, label), (pair, pair), (pair, item(b"B") + item(b"A")),
+                             (label + second_label, second_label + label)):
+            copy(same, previous=before)
+            pasteboard(same)
+            time.sleep(.12)
+            key(window, 0x25)
+            for down in (1, 0):
+                assert packet(8) == pack(">BBxxI", 4, down, 0xff51)
+            assert not caches() and not published() and not user.GetPropW(window, "CorgiDeskTestCopied")
         # A changed selection must never request the wrong file or publish the label.
         finder(b"/Users/test/Downloads/other.dmg")
         time.sleep(0.15)
         assert not caches() and not published() and not user.GetPropW(window, "CorgiDeskTestCopied")
         # A partial/mismatched response must not start a download of the first file.
-        both = label + label.replace(name, b"B" * len(name))
+        both = label + second_label
         finder(b"/Users/test/Downloads/" + name, both)
         time.sleep(0.12)
         assert not caches() and not published()
@@ -194,17 +230,27 @@ def exercise(proc, server, root):
         tx = request(name, 100)
         conn.send_record(message(102, tx, field(b"partial")))
         wait_for(part)
+        cache, = caches()
+        unrelated = cache / name.decode()
+        with unrelated.open("xb") as local:
+            local.write(b"not part of this transfer")
         key(window, 0x79)
         assert packet(14) == message(5, tx)
+        wait_for(lambda: not part())
+        assert unrelated.read_bytes() == b"not part of this transfer"
+        unrelated.unlink()
+        cache.rmdir()
         wait_for(lambda: not caches())
         assert not published()
         key(window, 0x79)
         restore_sharing(window)
-        # Complete the whole fallback, including the Mac's extra header bytes.
+        # Once the fallback has resolved the path, switching apps is safe.
         finder(b"/Users/test/Downloads/" + name)
         tx = request(name, 3, bytes(263))
+        send(window, 6, 0, 0)  # WM_ACTIVATE, WA_INACTIVE
         conn.send_record(message(102, tx, field(b"dmg")) + message(104, tx, bytes(4)))
         wait_for(lambda: published() == 1)
+        send(window, 6, 1, 0)  # WA_ACTIVE
         cache, = caches()
         assert (cache / name.decode()).read_bytes() == b"dmg"
         assert not user.GetPropW(window, "CorgiDeskTestCopied")
@@ -237,6 +283,10 @@ def exercise(proc, server, root):
         restore_sharing(window)
         copy(item(b"Project/") + item(name))
         tx = request_project()
+        wait_for(part)
+        key(window, 0x7b)  # F12 hides the receiving tab.
+        other = wait_for(lambda: visible(proc.pid, window))
+        assert not user.IsWindowVisible(window)
         conn.send_record(message(102, tx, field(b"de")) + message(104, tx))
         tx = request(name, 0)
         assert not published()
@@ -246,9 +296,16 @@ def exercise(proc, server, root):
         assert (cache / "Project" / "empty").is_dir()
         assert (cache / "Project" / "test.txt").read_bytes() == b"abcde"
         assert (cache / name.decode()).stat().st_size == 0
+        assert user.IsWindowVisible(other) and not user.IsWindowVisible(window)
+        assert not user.GetPropW(other, "CorgiDeskTestPublished")
         send(window, 0x307, 0, 0)
         assert user.RemovePropW(window, "CorgiDeskTestPublished")
         wait_for(lambda: not caches())
+        paint_controls(other)
+        scale = size(other)[0] / 840
+        mouse(other, round(556 * scale), round(22 * scale))  # Close the blank tab.
+        wait_for_keyboard(window)
+        assert not has_notice(), "Clipboard replacement must clear the pending files-ready notice"
 
         # Finder can return only names for a multi-selection. Plain text never
         # authorizes a download. The explicit menu command gets all three paths.
@@ -294,7 +351,20 @@ def exercise(proc, server, root):
         assert not published()
         assert user.RemovePropW(window, "CorgiDeskTestSequence")
 
-        # The whole batch must finish before publishing CF_HDROP.
+        # The timer also protects newer Windows contents while the Mac is idle.
+        copy(item(name))
+        tx = request(name, 3)
+        wait_for(part)
+        send(window, 6, 0, 0)  # WM_ACTIVATE, WA_INACTIVE
+        assert user.SetPropW(window, "CorgiDeskTestSequence", 1)
+        assert packet(14) == message(5, tx)
+        wait_for(lambda: not caches())
+        assert not published()
+        assert user.RemovePropW(window, "CorgiDeskTestSequence")
+        send(window, 6, 1, 0)  # WA_ACTIVE
+
+        # Minimize halfway through a large file. The next file and the final
+        # CF_HDROP must both be delivered before the window is restored.
         second = "说明.txt".encode()
         total = 180_800_000
         copy(item(name) + item(second))
@@ -302,6 +372,10 @@ def exercise(proc, server, root):
         compressor = zlib.compressobj(1)
         for offset in range(0, total, 65536):
             count = min(65536, total - offset)
+            if offset < total // 2 <= offset + count:
+                wait_for(part)
+                send(window, 0x112, 0xf020, 0)  # SC_MINIMIZE
+                wait_for(lambda: user.IsIconic(window))
             block = bytes([offset // 65536 % 251]) * count
             payload = compressor.compress(block) + compressor.flush(zlib.Z_SYNC_FLUSH)
             conn.send_record(message(103, tx, pack(">HI", 1, count) + field(payload)))
@@ -310,6 +384,12 @@ def exercise(proc, server, root):
         assert not published() and not user.GetPropW(window, "CorgiDeskTestCopied")
         conn.send_record(message(102, tx, field(b"done")) + message(104, tx))
         wait_for(lambda: published() == 2)
+        assert user.IsIconic(window)
+        time.sleep(3.8)  # Longer than the normal 3.5 s notice lifetime.
+        send(window, 0x112, 0xf120, 0)  # SC_RESTORE
+        wait_for(lambda: not user.IsIconic(window))
+        wait_for_keyboard(window)
+        assert has_notice(), "A background copy must report completion on return"
         cache, = caches()
         first = cache / name.decode()
         assert first.stat().st_size == total and (cache / second.decode()).read_bytes() == b"done"

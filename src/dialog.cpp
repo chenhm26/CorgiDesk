@@ -157,7 +157,7 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
         place(904, 28, h - 55, 106, 38, body);
         place(905, 142, h - 55, 106, 38, body);
         place(906, 256, h - 55, 98, 38, body);
-        place(907, 362, h - 55, 112, 38, body);
+        place(907, 362, h - 55, 124, 38, body);
         place(IDCANCEL, w - 264, h - 55, 100, 38, body);
         place(IDOK, w - 156, h - 55, 128, 38, emphasis);
         break;
@@ -183,7 +183,8 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
             place(811 + i, x, y, span, 23, emphasis);
             place(801 + i, x + 10, y + 34, span - 20, 22, body);
         }
-        place(805, 310, 274, 262, 30, body);
+        place(805, 310, 244, 262, 30, body);
+        place(819, 310, 278, 262, 30, body);
         for (int i = 0; i < 4; ++i)
             place(806 + i, 28 + 282 * (i % 2), 326 + 42 * (i / 2), 262, 30, body);
         place(810, 28, 412, 544, 38, emphasis);
@@ -224,8 +225,8 @@ void Frame::arrange(HWND dialog, const RECT* suggested) {
             SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
         } else if (spec.kind == Dialog::Sessions) {
             ShowWindow(GetDlgItem(dialog, 701), SW_HIDE);
-            place(IDCANCEL, 28, h - 55, 276, 38, body);
-            place(IDOK, 316, h - 55, 296, 38, emphasis);
+            place(IDCANCEL, 28, h - 55, 276, 38, spec.primaryButton == IDCANCEL ? emphasis : body);
+            place(IDOK, 316, h - 55, 296, 38, spec.primaryButton == IDOK ? emphasis : body);
             SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
         } else {
             ShowWindow(GetDlgItem(dialog, spec.kind != Dialog::Diagnostics ? 701 : IDCANCEL), SW_HIDE);
@@ -451,7 +452,8 @@ INT_PTR drawButton(HWND dialog, LPARAM lp, Frame& frame) {
         }
         SetTextColor(dc, nativeColor(enabled ? ui.ink : ui.disabled));
     } else {
-        bool primary = IsWindowEnabled(control) && (id == IDOK || (id == IDYES && frame.spec.kind == Dialog::Legacy));
+        bool primary = IsWindowEnabled(control) && (id == frame.spec.primaryButton ||
+                       (id == IDYES && frame.spec.kind == Dialog::Legacy));
         bool danger = (id == IDYES && frame.spec.kind == Dialog::Clear) ||
                       (id == IDNO && frame.spec.kind == Dialog::Legacy);
         bool closeIcon = id == IDCLOSE;

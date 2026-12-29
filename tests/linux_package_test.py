@@ -2,6 +2,7 @@
 from pathlib import Path
 from subprocess import check_call, check_output
 import hashlib
+import re
 import sys
 import tempfile
 
@@ -23,6 +24,11 @@ def check(folder):
     with tempfile.TemporaryDirectory() as work:
         target = Path(work)
         check_call(["dpkg-deb", "-x", deb, target])
+        docs = target / "usr/share/doc/corgidesk"
+        notices = (docs / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        for name in re.findall(r"\]\((licenses/[^)]+)\)", notices):
+            assert (docs / name).is_file(), name
+        assert (docs / "copyright").is_file()
         check_call(["desktop-file-validate", target / "usr/share/applications/corgidesk.desktop"])
         assert (target / "usr/share/icons/hicolor/scalable/apps/corgidesk.svg").is_file()
         assert check_output([target / "usr/bin/CorgiDesk", "--version"], text=True).strip() == version

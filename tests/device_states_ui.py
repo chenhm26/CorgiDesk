@@ -8,7 +8,7 @@ import time
 from devices_ui import button, click
 from history_ui import endpoint, viewer
 from loopback import listener
-from ui_smoke import fill, key, menu_items, owned_dialog, snapshot, user, wait_for
+from ui_smoke import fill, home_click, key, login_options, menu_items, owned_dialog, snapshot, user, wait_for
 
 
 def no_checks(servers, timeout=0.55):
@@ -30,6 +30,7 @@ def checks(servers, count):
 
 
 def save(win, server, index):
+    login_options(win)
     fill(user.GetDlgItem(win, 101), endpoint(server))
     click(win, 350, 434)
     editor = owned_dialog(win, 801)
@@ -45,8 +46,14 @@ def exercise(folder, servers):
         for index, server in enumerate(servers):
             save(win, server, index)
         no_checks(servers)
-    with viewer(folder, keep_center=True) as win:
+    with viewer(folder, keep_home=True) as win:
         first = checks(servers, 4)
+        snapshot(win, "my-macs-status")
+        home_click(win, "refresh_macs")
+        assert checks(servers, 4) == first
+        home_click(win, "devices")
+        wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(win, 200)))
+        assert checks(servers, 4) == first
         snapshot(win, "device-status")
         expected = menu_items(win, "device_more")
         assert {1, 4, 5} <= expected

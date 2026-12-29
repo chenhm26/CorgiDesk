@@ -8,6 +8,15 @@
 namespace fit {
 static std::string contents;
 
+bool openWindowsFolder(HWND owner, const std::wstring& path) {
+    wchar_t local[MAX_PATH];
+    auto n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, std::size(local));
+    if (!n || n >= std::size(local) || path != std::wstring(local) + L"\\save\\") return false;
+    constexpr auto opened = L"CorgiDeskTestOpenedFolder";
+    auto count = reinterpret_cast<UINT_PTR>(GetPropW(owner, opened));
+    return SetPropW(owner, opened, reinterpret_cast<HANDLE>(count + 1)) != FALSE;
+}
+
 DWORD clipboardSequence(HWND owner) {
     return GetPropW(owner, L"CorgiDeskTestSequence") ? 1 : 0;
 }
@@ -108,7 +117,8 @@ std::vector<std::wstring> readWindowsFiles(HWND owner) {
     return {};
 }
 
-ClipResult readWindowsText(HWND) {
+ClipResult readWindowsText(HWND owner, bool textOnly) {
+    if (textOnly && (hasWindowsFiles(owner) || hasWindowsScreenshot(owner))) return {ClipCode::NeedsTransfer};
     return checkedText(contents);
 }
 

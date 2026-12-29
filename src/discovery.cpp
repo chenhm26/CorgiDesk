@@ -135,13 +135,14 @@ std::optional<Device> nearbyDevice(std::wstring service, std::wstring host, uint
 
 // Only the explicitly selected endpoint is tested. Do not echo the greeting or
 // select an authentication method. Saved-device checks remain TCP-only.
-ScreenCheck checkScreenSharing(const Endpoint& target, std::stop_token stop) {
+ScreenCheck checkScreenSharing(const Endpoint& target, std::stop_token stop, uint64_t* responseMs) {
     try {
         Event cancel;
         std::stop_callback onStop(stop, [&] { SetEvent(cancel.handle); });
         if (stop.stop_requested()) return ScreenCheck::Pending;
         Transport transport;
-        transport.open(target, cancel.handle, [] {});
+        uint64_t started{};
+        transport.open(target, cancel.handle, [&] { started = GetTickCount64(); });
         apple::Buffer input;
         const auto deadline = GetTickCount64() + 3500;
         while (!stop.stop_requested()) {
@@ -153,7 +154,10 @@ ScreenCheck checkScreenSharing(const Endpoint& target, std::stop_token stop) {
             }
             const auto n = std::min(input.size(), apple::greeting.size());
             if (std::memcmp(input.peek(n), apple::greeting.data(), n)) return ScreenCheck::Incompatible;
-            if (n == apple::greeting.size()) return ScreenCheck::Ready;
+            if (n == apple::greeting.size()) {
+                if (responseMs) *responseMs = GetTickCount64() - started;
+                return ScreenCheck::Ready;
+            }
         }
         return ScreenCheck::Pending;
     } catch (Failure reason) {

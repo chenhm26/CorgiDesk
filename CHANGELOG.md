@@ -1,5 +1,161 @@
 # 更新记录 / Changelog
 
+## 0.14.0-beta.32 · Windows 和 Linux 预发布版 / Windows and Linux prerelease
+
+- Windows 登录页把已保存的设备和连接设置放在左右两栏。可选择将设备密码存入当前用户的 Windows 凭据管理器。默认不保存，移除设备时会一并移除凭据。
+- 连接后可单独开启文字互传。图片和文件需额外授权。更新了访达取件提示、传输期间的键鼠响应和重连处理。虚拟屏可选择兼容 TCP，部分 Mac 和分辨率仍需验证。
+- Linux x86_64 首次提供 DEB 和 AppImage。支持共享原屏、键鼠、文字和图片。暂不支持文件传输、虚拟屏、远程声音和保存密码。
+- Windows 构建更新至 Nettle 4.0。两个平台分别提供 GPG 签名的校验清单。Windows EXE 暂无 Authenticode 签名。
+
+- Windows shows saved devices next to connection settings. You can opt in to storing a device password in Windows Credential Manager for the current user. Saving is off by default.
+- Start with text sharing and grant access to images and files separately. This release updates Finder copy instructions, input handling during transfers and reconnection. Compatible TCP is available for virtual displays. Some Macs and resolutions still need testing.
+- The first Linux x86_64 DEB and AppImage support the shared desktop, keyboard, mouse, text and images. File transfer, virtual displays, remote audio and password storage remain unavailable on Linux.
+- Windows now uses Nettle 4.0. Each platform has a GPG-signed checksum manifest. The Windows executable has no Authenticode signature.
+
+## 0.14.0-beta.31 · 本地预览 / Local preview
+
+- 只开启文字互传时，复制图片或文件的提示会指向「传输 → 共享设置」。重复复制同一批访达项目或未取得文件路径时，提示会给出实际的取件菜单。仍需手动授权和确认。
+- When only text sharing is on, copying an image or file points to Transfer → Sharing settings. If the Finder selection is unchanged or its path is missing, the hint now shows the full menu path for copying it. File sharing and confirmation remain explicit.
+
+## 0.14.0-beta.30 · 本地预览 / Local preview
+
+- 清理访达复制缓存时核对文件身份。取消复制或剪贴板内容改变后，保留其他程序放入的同名文件。
+- 多个标签都符合本次连接设置时，可取消后自行选择标签，或按本次设置新建连接。
+- 修复部分 Windows 环境中反复连接后系统句柄持续增加的问题。新手教程说明如何填写 Mac 短用户名，以及何时取消「仅查看屏幕」。
+- Finder copy cleanup checks file identity. Cancelling a copy or replacing the clipboard now preserves same-name files put there by another app.
+- When several tabs match, cancel to choose a tab yourself or explicitly start a new connection.
+- Fixed handle growth on repeated connections on some Windows systems. The setup guide now explains the Mac short name and View only options.
+
+## 0.14.0-beta.29 · 本地预览 / Local preview
+
+- 开启本次互传后，跨设备复制会核对 Mac 剪贴板的变化。没选中文字、应用复制较慢或重复选中同一批访达文件时，减少误把旧内容带回 Windows 的情况。没有检测到变化时，按 F6 可主动取回文字，文件可从「传输」取回。
+- 顶栏和共享设置说明了何时读取剪贴板。只打开文字互传不会立即传输内容。仅开启手动传输时，复制粘贴键仍在 Mac 内使用。
+- Windows 无法播放已收到的 Mac 声音时，会话设置会提示检查本机输出设备。选择可用的扬声器或耳机后，有新声音时会自动重试。
+- Cross-device copy checks for changes on the Mac clipboard. If nothing is selected, an app is slow to copy, or the same Finder items are selected again, Windows can keep its clipboard. Press F6 to fetch the same text or use Transfer to retrieve the files.
+- The toolbar and sharing settings explain when CorgiDesk reads the clipboard. Turning on text sharing alone sends nothing. In manual mode, copy and paste shortcuts stay on the Mac.
+- If Windows cannot play incoming Mac audio, a message in Session settings suggests checking your speaker or headphones. Playback retries as more audio arrives.
+
+## 0.14.0-beta.28 · 本地预览 / Local preview
+
+- 均衡画质下，Mac 把一张大图分成多段传回时，客户端也能结合整张图的传输速度判断线路是否恢复。可以在原连接内恢复连续推送。
+- 高性能模式下，减少电脑繁忙时后台调度导致的声音中断。遇到损坏的音频包时，可在原页面中重新启动音频解码器。
+- 修复高性能模式下硬解回退或切换画面尺寸时可能发生的崩溃。Windows 软解启动时，减少收到 H.264 关键帧后仍要等下一帧才显示的情况。
+- 修改或清除快捷键时，只刷新对应的那一行，减少设置窗口的停顿。
+- At balanced quality, the viewer can now measure a large update across multiple records. Repeated fast transfers can restore continuous updates on the same connection.
+- In High Performance mode, active audio processing is less likely to stall under heavy CPU load. After a damaged packet, the audio decoder can restart without reloading its page.
+- Fixed a crash during hardware decoder fallback or resizing in High Performance mode. The Windows H.264 software decoder can now display a delayed first picture without waiting for another frame.
+- Changing or clearing a shortcut refreshes only its own row, reducing pauses in the settings window.
+
+## 0.14.0-beta.27 · 本地预览 / Local preview
+
+- 共享原屏自动连接后，刚开始打字或连续操作时，快速返回的小块画面不再让启动限速一直持续。线路再次变慢时，客户端会根据回图速度和数据量放慢更新，恢复后逐步提速。全程保留省流量设置，无需重连。
+- After connecting to a shared Mac screen in Auto, you can start typing right away. Small, fast updates no longer keep the startup limit in place as you type. If the link slows down again, the viewer can pace updates and gradually speed up as delivery improves. Your Low bandwidth setting and connection stay in place.
+
+## 0.14.0-beta.26 · 本地预览 / Local preview
+
+- 共享原屏自动连接时，如果首张画面较慢，启动时的限速可能让后续打字、点按钮也等得久。桌面安静后有键鼠操作，客户端会临时请求尽快推送。停手 1.5 秒或画面重新繁忙时恢复原来的节奏。无需手动关开省流量，也不用重连。
+- On a shared screen, a slow first picture can leave typing and clicks waiting for the next scheduled update. Once the desktop is quiet, the viewer can briefly request immediate updates during input. The previous interval returns after 1.5 seconds without input or when the picture gets busy. Your data saver setting and connection stay in place.
+
+## 0.14.0-beta.25 · 本地预览 / Local preview
+
+- 共享原屏或使用兼容 TCP 虚拟屏时，如果 Mac 连续传来大块 Apple DCT 画面，客户端会在操作期间缩短按需取图的等待时间。停止操作后恢复原来的节奏。画面仍在排队时会保留等待。
+- 均衡画质下，网络好转后可以根据多次大图的实际传输速度恢复推送。连续快速更新后突然降速时，客户端可以更早暂停后续推送。无需重新连接，保留省流量设置和 Mac 窗口布局。
+- When you interact with a shared screen or a Compatible TCP virtual display, the viewer can request the next Apple DCT update sooner after a series of separate replies. It keeps a delay while earlier updates are still arriving and returns to normal pacing after input stops.
+- At balanced quality, repeated fast transfers of large updates can help the viewer resume push delivery when the link recovers. It can pause pushes sooner if a fast stream slows down again. The connection stays open and keeps your data saver setting and Mac window layout.
+
+## 0.14.0-beta.24 · 本地预览 / Local preview
+
+- 首次连接有三步指引，之后可从「我的 Mac」继续。左 Ctrl+C / V 默认在 Mac 内复制粘贴，点一次「开启文字互传」才可跨设备传文字。图片和文件单独授权。记住已保存账号的普通输入法选择，在当前会话按屏恢复缩放。大文件上传遇到拥堵时优先响应键鼠，下载完成后可打开所在文件夹。
+- Follow three steps to connect for the first time, then reconnect from My Macs. Left Ctrl+C / V work inside the Mac by default. Click Share text to copy text between devices for this session. Images and files need separate permission. Saved accounts remember the regular input method. Each display keeps its zoom during the session. Large uploads give input priority on busy links, and completed downloads offer a shortcut to the destination folder.
+
+## 0.14.0-beta.23 · 本地预览 / Local preview
+
+- 共享原屏和兼容 TCP 虚拟屏使用 Apple DCT 时，客户端会结合连续小块画面的实测速度，在下一大块传输缓慢时更早改为按需取图，减少旧画面排队。自动调节在同一连接内完成，保留手动省流量设置和 Mac 窗口布局。
+- When a Mac sends Apple DCT updates, the viewer can use the speed of recent small transfers to request changes on demand sooner during a large, slow update. This helps prevent older frames from queuing on both shared screens and Compatible TCP virtual displays. The session stays connected and keeps your data saver setting and Mac window layout.
+
+## 0.14.0-beta.22 · 本地预览 / Local preview
+
+- 共享 Mac 原屏时，如果连续收到大块原始像素且线路突然变慢，客户端可以在当前大块传完前暂时调慢后续推送。自动模式还会在初次连接响应慢、随后大块画面也传得慢时提前减少排队。短暂限速本身不会更改传输分辨率。
+- When sharing a Mac's physical screen, the viewer can briefly slow down pushes before a large raw update finishes on a congested link. Automatic mode also checks for a slow initial handshake followed by a slow transfer. This temporary limit leaves the image size unchanged.
+
+## 0.14.0-beta.21 · 本地预览 / Local preview
+
+- 通过带宽有限的中继连接 Mac 时，如果共享原屏或兼容 TCP 虚拟屏仍在接收过快的 Apple DCT 画面，客户端会自动改为按需获取变化区域。画面平静或带宽持续充足后恢复推送。无需重连或切换省流量，也不会重排 Mac 上的窗口。
+- 共享原屏恢复推送后，可更早识别突然增多的画面变化。兼容 TCP 虚拟屏上多个区域轮流更新太慢时也会自动调速。两种屏幕都会优先响应点击和按键，并改进慢速线路上多个小块合并到达时的拥堵判断。
+- 高性能 UDP 使用更精确的时钟等待乱序视频分包，避免在约定时间前误判丢包。保留原有的自适应等待上限。
+- When a Mac keeps pushing Apple DCT updates too quickly over a limited link, Share Mac screen and Compatible TCP can switch to requesting changes on demand. Push resumes when the screen settles or the link has sustained spare capacity. The session stays connected, with your preset and Mac window layout intact.
+- The viewer can react sooner when a shared screen gets busy again. It also adapts when regions of a Compatible TCP virtual display take too long to update in turn. Both modes prioritize clicks and keystrokes and detect congestion when small updates arrive in batches on slow links.
+- High Performance UDP now uses a precise clock for out-of-order video packets. This avoids declaring loss too early while keeping the same adaptive wait limits.
+
+## 0.14.0-beta.20 · 本地预览 / Local preview
+
+- 共享原屏和兼容 TCP 虚拟屏现在能识别大量小块画面造成的持续拥堵。线路恢复后，即使这些小块成批到达，也可以在当前会话内逐步提速。保留手动设置和 Mac 桌面布局。
+- On a shared screen or a Compatible TCP virtual display, the viewer can now detect congestion caused by many small updates. When the link recovers, it can gradually speed up even if the updates arrive in batches. Manual settings and the Mac desktop layout stay in place.
+
+## 0.14.0-beta.19 · 本地预览 / Local preview
+
+- 共享 4K 原屏时，自动均衡发现一张大图传得慢、下一张分段接收时仍然慢，就可以提前请求缩图。只改变传输图像，保留 Mac 窗口布局和用户手动设置。
+- On a shared 4K display, Automatic Balanced can request a smaller picture while a second slow update is still arriving. This preserves the Mac window layout and manual picture settings.
+- 兼容 TCP 虚拟屏连续传图时，若带宽突然大幅下降，可以在一大块画面收完前就请求 Mac 减少推送，避免更多旧画面排在操作反馈前。短时抖动结束后会自动撤销临时限频，无需重连或切换省流量。
+- On a busy Compatible TCP virtual display, a sharp drop in bandwidth can trigger fewer updates while a large block is still arriving. This helps keep old pictures from queuing ahead of input feedback. The temporary limit clears automatically after a brief stall. No reconnect or change to Low bandwidth is needed.
+
+## 0.14.0-beta.18 · 本地预览 / Local preview
+
+- 共享原屏自动均衡连续缩图后，可保留同一档画质的慢传记录。如果只看到小块画面变快，先尝试长边最多 1920 像素的传输图像。收到新尺寸并确认带宽足够后再恢复原图。遇到拥堵可回退，Mac 桌面布局不变。
+- Automatic Balanced on shared screens retains a slow delivery baseline through consecutive reductions. When only small updates speed up, the viewer first tries an image up to 1920 pixels across. It confirms the new size and sustained throughput before returning to native detail. Congestion can undo this step without rearranging the Mac desktop.
+
+## 0.14.0-beta.17 · 本地预览 / Local preview
+
+- 共享原屏在高速网络恢复后可能长时间停留在 1280×720。现在自动均衡可利用分批到达的图像数据判断是否有余量恢复 4K。小块图像一直传得很快时，仍会防止把中转的短时突发误判为带宽恢复。已有的降档、回退和手动省流量上限保留。
+- On fast connections, Automatic Balanced can now use the measured arrival time of split screen updates to restore a shared 4K image. Consistently fast small transfers alone may come from a relay’s burst allowance. Congestion protection, rollback and the manual Low bandwidth cap still apply.
+
+## 0.14.0-beta.16 · 本地预览 / Local preview
+
+- 共享原屏自动连接 1080p 及以上桌面时，首图较慢会先降低更新频率，Mac 支持时同步缩图。接收首图期间减少重复请求，避免后续操作排在大图后面。
+- 自动均衡恢复原始清晰度前，会排除积攒过久的零星小更新，复核集中到达的画面是否足以判断带宽。无需重新连接。
+- 共享原屏和兼容 TCP 虚拟屏会根据持续传图的耗时判断拥堵，连续的小块画面也能触发限流。恢复顺畅后逐步提速，无需手动开关省流量。
+- 自动连接兼容 TCP 虚拟屏时，若创建桌面较慢，先降低推送频率。虚拟屏尺寸保持不变。
+- 刚连上或静止后遇到连续两张慢图时，可更早限流。兼容 TCP 虚拟屏在画面安静时可为键鼠操作短暂解除限频，减少偶发的整秒等待。持续传图时恢复原有限制，手动省流量仍保持至少 80 毫秒的推送间隔。
+- 修复共享原屏缩放切换期间鼠标和滚轮位置偏移的问题，限制右下角坐标在屏幕内。
+- 手动省流量恢复顺畅后，即使更新频率已经达到该档上限，也能清除本次拥堵标记。
+- On shared screens at 1080p or above, automatic sessions start with fewer updates and a smaller picture when the first image is slow and the Mac supports scaling. Fewer duplicate requests keep the initial picture from delaying input feedback.
+- Automatic Balanced now checks the amount of recent traffic before restoring native detail. Sparse background changes and short bursts of buffered updates are less likely to trigger a premature increase. The session stays connected.
+- Both TCP modes now detect sustained congestion even when individual updates are short. The viewer slows down and recovers without toggling Low bandwidth.
+- When a Compatible TCP virtual display takes longer to start, automatic sessions initially request fewer updates and keep the chosen desktop size.
+- Two slow transfers in a row can now trigger pacing sooner after login or idle time. On quiet Compatible TCP virtual displays, input can briefly lift pacing to avoid waiting a second for feedback. The previous limit returns as traffic increases. Manual Low bandwidth retains an 80 ms minimum during sustained updates.
+- Pointer and wheel events use the image visible when they occurred, even if the Mac has already acknowledged a new scale. Coordinates stay within the display.
+- A manual Low bandwidth session clears its congestion flag when traffic recovers, even if the push rate is already at the preset limit.
+
+## 0.14.0-beta.15 · 本地预览 / Local preview
+
+- 共享原屏自动连接 4K 大屏时，如果连接响应或首张画面较慢，会从较小的图像和较低的更新频率起步，减少首批画面积压。
+- 共享原屏缩图后，连续的小画面更新也能帮助恢复流畅度和清晰度。升档前会估算更大画面需要的传输时间，减少窄带下反复缩放。
+- 会话设置会明确显示已保存或手动选择的「均衡」等预设。选择「自动编码」会退出无损编码，保留连接预设。
+- On large 4K shared screens with a slow connection response or first picture, automatic sessions start with smaller images and fewer updates to limit the initial backlog.
+- Small, frequent updates can now restore the update rate and detail on a shared Mac screen. Before increasing resolution, the viewer estimates how long the larger image would take to transfer to avoid repeated resizing on narrow links.
+- Session settings now identify saved and manual presets such as Balanced. Automatic encoding turns off lossless encoding while keeping the connection preset.
+
+## 0.14.0-beta.14 · 本地预览 / Local preview
+
+- 共享原屏从自动均衡开始时，若画面持续传得慢，可在同一连接里缩小传输图像，网络稳定后逐步恢复。无需手动关开省流量，Mac 桌面布局不变。
+- Mac 支持远端缩放但首次请求未生效时，继续收到旧尺寸画面会补发一次。会话设置可区分省流量预设与已缩小的传输图像。
+- Share Mac screen can reduce the transmitted image during sustained congestion even when automatic quality started at Balanced. It gradually restores detail on a stable connection without signing in again or rearranging Mac windows.
+- If a Mac with scaling support keeps sending the old dimensions, the viewer retries the automatic request once. Session settings distinguish the Low bandwidth preset from confirmed image scaling.
+
+## 0.14.0-beta.13 · 本地预览 / Local preview
+
+- 共享原屏和兼容 TCP 虚拟屏会在连续传输吃紧时请求减少画面更新，网络稳定后分步提速。自动选到省流量的虚拟屏也能提速，手动省流量保留限速。
+- 高性能 UDP 会在多次补回乱序视频包后适当延长等待，画面稳定后缩短等待。连接详情可查看当前上限。上述调整无需重连，保持 Mac 桌面尺寸和连接方式。
+- Share Mac screen and Compatible TCP request fewer updates under sustained load and gradually speed up when transfers recover. A virtual display can lift an automatic Low bandwidth limit. A manual limit stays in place.
+- High Performance UDP waits a little longer after repeated out-of-order video recovery and shortens the wait as the stream settles. Connection details show the current limit. These changes keep the same session, transport and desktop size.
+
+## 0.14.0-beta.12 · 本地预览 / Local preview
+
+- 连接页先选「共享原屏」或「虚拟屏幕」。传输方式和画质移到「自定义」，虚拟屏幕默认用兼容 TCP。
+- 填入地址后可点「测试连接」提前查看画质建议。直接连接时也会根据服务响应和当前连接页上次的画面传输情况，在均衡和省流量之间选择。保留手动设置和已保存设备的预设。
+- Choose **Share Mac screen** or **Virtual display** first. **Customize** shows transport and picture settings. A new virtual display uses Compatible TCP by default.
+- **Test connection** previews a suggested preset. Direct connections also use the service response and recent picture transfers on the same form to select Balanced or Low bandwidth. Manual choices and saved presets take priority.
+
 ## 0.14.0-beta.9 · 预发布 / Prerelease
 
 - 连接页可直接「查找附近的 Mac」。找不到时按 Esc 返回，仍可手填地址。附近查找需要你主动点击。

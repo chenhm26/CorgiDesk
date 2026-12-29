@@ -8,13 +8,21 @@ import time
 from ui_viewer import launch_viewer
 from apple_peer import COMMANDS, message, reply, request
 from loopback import listener, secure_desktop
+from paste_ui import control, copy_shortcut
 from ui_smoke import (desktop, fill, find_viewer, home_click, key, open_settings, quiet_environment, restore_sharing,
-                      send, snapshot, user, value_of, wait_for, wait_for_desktop, WM_KEYDOWN, WM_KEYUP)
+                      send, snapshot, user, value_of, wait_for, wait_for_desktop, wait_for_keyboard)
 
 
 def confirm_off(window, peer):
     key(window, 0x75)  # F6 goes to the Mac instead of fetching clipboard contents.
     assert [message(peer), message(peer)] == [("key", 1, 0xffc3), ("key", 0, 0xffc3)]
+
+
+def close_settings(window, dialog, button):
+    send(user.GetDlgItem(dialog, button), 0xf5, 0, 0)
+    wait_for(lambda: not user.IsWindow(dialog))
+    # The viewer ignores shortcuts until the modal has returned keyboard focus.
+    wait_for_keyboard(window)
 
 
 def connect(proc, server, commands, disable=False, manual=False):
@@ -24,6 +32,8 @@ def connect(proc, server, commands, disable=False, manual=False):
     field = lambda index: user.GetDlgItem(window, index)
     wait_for(lambda: field(101))
     time.sleep(0.12)
+    if manual:
+        home_click(window, "language")
     if not disable:
         home_click(window, "clipboard")
         if manual:
@@ -45,11 +55,14 @@ def connect(proc, server, commands, disable=False, manual=False):
         assert bool(user.IsWindowEnabled(item(211))) == available
         assert bool(user.IsWindowEnabled(item(205))) == enabled
         assert value_of(item(212))
+        hint = value_of(item(208))
+        assert "复制前后" in hint or "before and after" in hint, hint
+        assert "需开启共享" in hint or "Requires sharing" in hint, hint
         if available and not enabled:
+            snapshot(dialog, "clipboard-off")
             send(item(211), 0xf5, 0, 0)
             assert user.IsWindowEnabled(item(205))
-            send(item(2), 0xf5, 0, 0)  # Cancel must leave sharing off.
-            wait_for(lambda: not user.IsWindow(dialog))
+            close_settings(window, dialog, 2)  # Cancel must leave sharing off.
             confirm_off(window, peer)
             dialog = open_settings(window)
             assert not send(item(211), 0xf0, 0, 0)
@@ -60,28 +73,35 @@ def connect(proc, server, commands, disable=False, manual=False):
             if manual:
                 send(item(205), 0xf5, 0, 0)  # Explicitly enable the shortcut for the later copy.
             time.sleep(0.5)
-            snapshot(dialog, "clipboard-native")
-        send(item(1), 0xf5, 0, 0)
-        wait_for(lambda: not user.IsWindow(dialog))
+            if not disable:
+                snapshot(dialog, "clipboard-native-other" if manual else "clipboard-native")
+        close_settings(window, dialog, 1)
         if available:
             key(window, 0x79)  # read-only
             dialog = open_settings(window)
             assert not user.IsWindowEnabled(item(211)) and not send(item(211), 0xf0, 0, 0)
-            send(item(2), 0xf5, 0, 0)
-            wait_for(lambda: not user.IsWindow(dialog))
+            close_settings(window, dialog, 2)
             key(window, 0x75)
             key(window, 0x76)
             key(window, 0x79)
             confirm_off(window, peer)
             restore_sharing(window)
-            send(window, WM_KEYDOWN, 0x11, 1)
-            key(window, ord("C"))
-            send(window, WM_KEYUP, 0x11, 1)
-            events = [message(peer) for _ in range(4)]
-            assert events == [
-                ("key", 1, 0xffeb), ("key", 1, ord("c")),
-                ("key", 0, ord("c")), ("key", 0, 0xffeb)], events
-            peer.sendall(reply(request(peer), ""))  # Empty replies never write the OS clipboard.
+            wait_for_keyboard(window)
+            # A private desktop has keyboard focus but does not own the real
+            # Windows foreground. Exercise both states, including the full
+            # shortcut under simulated focus with the memory clipboard.
+            if Path(sys.argv[1]).name.lower() == "clipboard_fixture.exe" or user.GetForegroundWindow() == window:
+                peer.sendall(reply(copy_shortcut(window, peer), ""))
+                peer.sendall(reply(request(peer), ""))  # Empty replies never write the OS clipboard.
+                peer.sendall(reply(request(peer), ""))  # One recheck for a slow editor.
+            else:
+                control(window, "C")
+                assert [message(peer) for _ in range(4)] == [
+                    ("key", 1, 0xffeb), ("key", 1, ord("c")),
+                    ("key", 0, ord("c")), ("key", 0, 0xffeb)]
+                time.sleep(.32)
+                key(window, 0x25)
+                assert [message(peer), message(peer)] == [("key", 1, 0xff51), ("key", 0, 0xff51)]
             time.sleep(0.15)
             key(window, 0x75)
             peer.sendall(reply(request(peer), ""))
@@ -89,8 +109,7 @@ def connect(proc, server, commands, disable=False, manual=False):
                 dialog = open_settings(window)
                 assert send(item(211), 0xf0, 0, 0)
                 send(item(211), 0xf5, 0, 0)
-                send(item(1), 0xf5, 0, 0)
-                wait_for(lambda: not user.IsWindow(dialog))
+                close_settings(window, dialog, 1)
                 confirm_off(window, peer)
     wait_for(lambda: user.IsWindowVisible(field(101)))
     if not disable:
@@ -101,14 +120,15 @@ def connect(proc, server, commands, disable=False, manual=False):
             channel = secure_desktop(peer, "mac", 3840, 2160, commands=COMMANDS, clipboard=True)
             channel.sendall(desktop())
             wait_for_desktop(window)
+            wait_for_keyboard(window)
             confirm_off(window, channel)
             dialog = open_settings(window)
             assert user.IsWindowEnabled(item(211)) and not send(item(211), 0xf0, 0, 0)
-            send(item(2), 0xf5, 0, 0)
-            wait_for(lambda: not user.IsWindow(dialog))
+            close_settings(window, dialog, 2)
         wait_for(lambda: user.IsWindowVisible(field(101)))
     send(window, 0x10, 0, 0)
     assert proc.wait(timeout=4) == 0
+    return hint
 
 
 if __name__ == "__main__":
@@ -116,14 +136,15 @@ if __name__ == "__main__":
         def run(*args, **kwargs):
             proc = launch_viewer(sys.argv[1], quiet_environment(parent))
             try:
-                connect(proc, server, *args, **kwargs)
+                return connect(proc, server, *args, **kwargs)
             finally:
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
 
-        run(COMMANDS)
-        run(COMMANDS, manual=True)
+        default_hint = run(COMMANDS)
+        other_hint = run(COMMANDS, manual=True)
+        assert default_hint != other_hint, "Check the clipboard explanation in both languages"
         run(COMMANDS - {31})
         run(COMMANDS, disable=True)
         assert not (Path(parent) / "CorgiDesk" / "clipboard.ini").exists()

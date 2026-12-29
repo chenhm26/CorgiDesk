@@ -4,6 +4,7 @@
 #include "media_video.hpp"
 #include "media_rtp.hpp"
 #include <cmath>
+#include <chrono>
 
 namespace fit::apple {
 using namespace media;
@@ -60,11 +61,18 @@ struct Track {
     }
 
     template<class F>
-    void drain(F onPacket) {
+    void drain(F onPacket, VideoOrder* order = nullptr) {
         WSANETWORKEVENTS events{};
         if (WSAEnumNetworkEvents(socketHandle, event.handle, &events)) throw Failure::Media;
         // Give the control connection a turn even during a burst of video packets.
         for (int i = 0; i < 128; ++i) {
+            if (order) {
+                if (auto held = order->take()) {
+                    Packet packet;
+                    if (crypto.receive(*held, packet)) onPacket(packet);
+                    continue;
+                }
+            }
             buffer.resize(65536);
             int n = recv(socketHandle, buffer.data(), int(buffer.size()), 0);
             if (n == SOCKET_ERROR) {
@@ -75,7 +83,7 @@ struct Track {
             bytes += n;
             buffer.resize(n);
             Packet packet;
-            if (!crypto.receive(buffer, packet)) continue;
+            if (!crypto.receive(buffer, packet, order)) continue;
             last = GetTickCount64();
             if (!packet.data.empty()) onPacket(packet);
         }
@@ -127,6 +135,7 @@ struct Media::Impl {
     SOCKET tcp;
     Point target, size{}, logical{};
     std::unique_ptr<Track> audio, video;
+    VideoOrder order;
     VideoUnits units;
     VideoDecoder pictures;
     std::unique_ptr<RemoteAudio> sound;
@@ -134,8 +143,8 @@ struct Media::Impl {
     uint64_t started = GetTickCount64(), lastReport{}, lastRate{}, lastPli{}, previousBytes{};
     bool accepted{}, wantKey{}, first{};
 
-    Impl(fit::Session& session, SOCKET descriptor, Profile profile)
-        : owner(session), tcp(descriptor), target(virtualPreset(profile)) {}
+    Impl(fit::Session& session, SOCKET descriptor, Profile profile, bool preferHardwareDecode)
+        : owner(session), tcp(descriptor), target(virtualPreset(profile)), pictures(preferHardwareDecode) {}
 
     void start(uint16_t a, uint16_t v) {
         if (a == v) throw Failure::Media;
@@ -150,16 +159,20 @@ struct Media::Impl {
         pictures.reset();
         sound.reset();
         owner.soundError = false;
+        owner.audioOutput = AudioState::Waiting;
         owner.audioFrames = 0;
         resetStreams();
     }
 
     void resetStreams() {
         rate = {};
+        order = {};
+        owner.reorderWaitMs = order.waitMs();
         owner.mediaActive = accepted = first = false;
         started = GetTickCount64();
         lastReport = lastRate = lastPli = 0;
         wantKey = false;
+        owner.waitingSince = 0;
     }
 
     std::string offer() const {
@@ -170,8 +183,8 @@ struct Media::Impl {
     void tick(uint64_t now) {
         if (!first && now - started > 12000) {
             // Count raw datagrams, even if they could not be decoded.
-            if (accepted && size.x && !previousBytes && !audio->bytes && !video->bytes)
-                throw Failure::MediaNoUdp;
+            if (accepted && size.x && !previousBytes)
+                throw audio->bytes || video->bytes ? Failure::MediaNoPicture : Failure::MediaNoUdp;
             throw Failure::Media;
         }
         if (!video) return;
@@ -190,6 +203,7 @@ struct Media::Impl {
         if (wantKey && rate.source && now - lastPli >= 500) {
             video->report(be32(0x81ce0002) + be32(video->keys.ssrc) + be32(rate.source));
             lastPli = now;
+            ++owner.keyRequests;
         }
     }
 
@@ -210,30 +224,45 @@ struct Media::Impl {
                 units = {};
                 wantKey = true;
             }
+            auto missing = order.missing, recovered = order.recovered;
+            order.delivered(p);
+            if (owner.reorderWaitMs != order.waitMs()) owner.reorderWaitMs = order.waitMs();
+            ++owner.videoReceived;
+            if (order.missing != missing) owner.videoMissing += order.missing - missing;
+            if (order.recovered != recovered) ++owner.videoRecovered;
             rate.update(p, GetTickCount64());
             auto unit = units.push(p);
             if (units.lost) wantKey = true;
+            if (wantKey && !owner.waitingSince) owner.waitingSince = GetTickCount64();
             if (unit.empty()) return;
+            ++owner.videoUnits;
             // A decoder can conceal missing references and still return a
             // frame. Never acknowledge it or cancel the pending PLI.
             if (wantKey && !units.keyframe) return;
             if (wantKey) pictures.reset();
+            auto start = std::chrono::steady_clock::now();
             auto result = pictures.submit(p.type, unit, units.keyframe, size, owner.frames);
+            auto elapsed = std::chrono::steady_clock::now() - start;
             wantKey = result == VideoResult::NeedKeyframe;
+            if (wantKey && !owner.waitingSince) owner.waitingSince = GetTickCount64();
             if (wantKey || result == VideoResult::Buffered) return;
+            if (auto since = owner.waitingSince.exchange(0)) owner.recoveryMs = GetTickCount64() - since;
+            owner.decodeUs = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
             wake |= result == VideoResult::PublishedAndWake;
             if (p.type == 100)
                 video->report(be32(0x80cc0003) + be32(video->keys.ssrc) + be32(5) + be32(p.time));
             first = true;
+            owner.hardwareDecode = pictures.hardwareActive();
             owner.encoding = p.type;
             owner.mediaActive = true;
             owner.framePublished();
-        });
+        }, &order);
         return wake;
     }
 };
 
-Media::Media(fit::Session& owner, SOCKET tcp, Profile profile) : impl(std::make_unique<Impl>(owner, tcp, profile)) {}
+Media::Media(fit::Session& owner, SOCKET tcp, Profile profile, bool preferHardwareDecode)
+    : impl(std::make_unique<Impl>(owner, tcp, profile, preferHardwareDecode)) {}
 Media::~Media() = default;
 
 std::string Media::display() const { return media::display({impl->target, impl->target}); }
@@ -277,6 +306,7 @@ std::string Media::reply(std::string_view body) {
 
 bool Media::active() const { return impl->first; }
 bool Media::poll() { return impl->poll(); }
+uint32_t Media::reorderTimeout(uint32_t limit) const { return impl->order.timeoutMs(limit); }
 void Media::refresh() { impl->wantKey = true; }
 uint64_t Media::bytes() const {
     return impl->previousBytes + (impl->video ? impl->video->bytes + impl->audio->bytes : 0);

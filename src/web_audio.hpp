@@ -18,6 +18,8 @@ public:
     ~WebAudio();
     bool ready() const;
     bool failed() const;
+    // Consume a single bad-packet notification. The page can accept the next unit.
+    bool takeRejection();
     bool send(std::string_view packet);
 private:
     struct Impl;

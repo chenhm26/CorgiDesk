@@ -9,7 +9,7 @@ from loopback import listener
 from shortcuts_ui import active_desktop
 from tabs_ui import letter, tap, visible
 from ui_smoke import (fill, find_viewer, home_click, key, menu_items, owned_dialog, post_button, quiet_environment,
-                      send, size, snapshot, user, value_of, wait_for, wait_for_desktop)
+                      send, size, snapshot, user, value_of, wait_for, wait_for_desktop, wait_for_keyboard)
 from ui_viewer import launch_viewer
 
 
@@ -110,6 +110,9 @@ def deferred(proc, root):
         send(win, 0x111, 1, 0)
         with active_desktop(server) as (peer, _):
             wait_for_desktop(win)
+            # The login controls can disappear before the new session receives focus.
+            wait_for(lambda: "127.0.0.1" in value_of(win))
+            wait_for_keyboard(win)
             key(win, 0x7b)
             other = wait_for(lambda: visible(proc.pid, win))
             wait_for(lambda: user.GetDlgItem(other, 101))

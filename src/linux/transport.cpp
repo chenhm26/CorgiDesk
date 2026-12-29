@@ -94,6 +94,13 @@ void Transport::open(const Endpoint& endpoint, int cancel) {
     if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on))) throw Failure::Connect;
 }
 
+uint64_t Transport::roundTripUs() const {
+    tcp_info info{};
+    socklen_t size = sizeof(info);
+    if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &size)) return 0;
+    return info.tcpi_rtt;
+}
+
 bool Transport::receive(apple::Buffer& input) {
     uint8_t block[65536];
     const auto n = recv(fd, block, sizeof(block), MSG_DONTWAIT);

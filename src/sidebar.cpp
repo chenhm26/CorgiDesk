@@ -11,6 +11,14 @@ constexpr int resolutionLimits[]{-1, 0, 1280, 960, 800};
 std::wstring dimensions(Point size) {
     return std::to_wstring(size.x) + L" × " + std::to_wstring(size.y);
 }
+
+const wchar_t* audioHint(AudioState state, bool chinese) {
+    if (state == AudioState::OutputError)
+        return chinese ? L"请在 Windows 中选择声音输出设备" : L"Check Windows audio output.";
+    if (state == AudioState::Unavailable)
+        return chinese ? L"请检查连接和 WebView2" : L"Check the connection and WebView2.";
+    return L"";
+}
 }
 
 void Window::scheduleDisplay() {
@@ -26,14 +34,14 @@ void Window::applyDisplay() {
     auto p = session->picture();
     // Keep only the latest window size. Let the current request finish and
     // avoid changing the coordinate space under a drag or an open dialog.
-    if (!session->mediaActive || p.resizeStatus == ResizeStatus::Pending ||
+    if (!virtualSession() || (highPerformance && !session->mediaActive) || p.resizeStatus == ResizeStatus::Pending ||
         mask || panning || activeMenu || composing || !heldKeys.empty() ||
         !pendingDropPaths.empty() || !IsWindowEnabled(hwnd)) return;
     KillTimer(hwnd, displayTimer);
     displayScheduled = false;
     if (!p.canResize || inputPaused() || virtualFit == VirtualFit::Hold) return;
     if (noticeKind == NoticeKind::Display) notice.clear();
-    auto preset = virtualPreset(profile);
+    auto preset = virtualPreset(tcpVirtual ? p.profile : profile);
     std::optional<DisplayMode> desired = DisplayMode{preset, preset};
     if (virtualFit != VirtualFit::Preset) {
         // Opening the temporary settings panel should not move Mac windows.
@@ -101,7 +109,7 @@ void Window::layoutSidebar() {
 
     const auto p = session->picture();
     const bool paused = inputPaused();
-    const bool shared = clip.enabled && !readOnly;
+    const bool shared = clip.enabled() && !readOnly;
     const auto off = tr(L"已关", L"Off");
     const auto on = tr(L"已开", L"On");
     const auto unavailable = tr(L"不支持", L"Unavailable");
@@ -111,19 +119,33 @@ void Window::layoutSidebar() {
     const auto sharingHint = paused ? tr(L"连接不稳定，操作已暂停", L"Connection unstable. Input paused.") :
         readOnly ? tr(L"只读时不能使用键鼠或传输", L"View only blocks input and transfers.") :
         !clip.available ? tr(L"此连接不支持共享", L"Sharing unavailable in this session.") :
+        clip.textOnly() ? tr(L"仅传文字，点此选择图片和文件", L"Text only. Choose images and files here.") :
         !session->appleFiles ? tr(L"此连接仅支持文字和图片", L"Text and images only on this Mac.") :
         shared ? tr(L"仅当前连接可传输文字、图片和文件", L"Text, images and files in this session.") :
                  tr(L"开启后可传输文字、图片和文件", L"Share text, images and files.");
-    row(SideSharing, tr(L"剪贴板与文件", L"Clipboard and files"), shared ? on : off, sharingHint, !paused);
+    row(SideSharing, tr(L"剪贴板与文件", L"Clipboard and files"),
+        clip.textOnly() ? tr(L"仅文字", L"Text only") : shared ? on : off, sharingHint, !paused);
 
     section(tr(L"画面", L"Display"));
     auto zoom = view.fit() ? std::wstring(tr(L"适应窗口", L"Fit to window")) :
         std::to_wstring(std::lround(view.scale() * 100)) + L"%";
     row(SideZoom, tr(L"本地缩放", L"Local zoom"), zoom);
     if (highPerformance) {
-        row(SideAudio, tr(L"Mac 声音", L"Mac audio"), session->muted ? tr(L"静音", L"Muted") : tr(L"播放", L"On"),
-            session->soundError ? tr(L"请检查 WebView2 和播放设备", L"Check WebView2 and audio output.") : L"", !paused);
-        bool pending = !session->mediaActive || p.resizeStatus == ResizeStatus::Pending;
+        const auto state = currentCodec().audioState();
+        const auto label = state == AudioState::Muted ? tr(L"静音", L"Muted") :
+                           state == AudioState::Waiting ? tr(L"等待声音", L"Waiting") :
+                           state == AudioState::Playing ? tr(L"播放", L"On") : tr(L"无法播放", L"No audio");
+        row(SideAudio, tr(L"Mac 声音", L"Mac audio"), label, audioHint(state, chinese), !paused);
+    } else {
+        const auto quality = p.lossless ? tr(L"无损", L"Lossless") :
+            p.profile == Profile::Bandwidth ? tr(L"省流量", L"Low bandwidth") :
+            autoProfile ? tr(L"自动", L"Auto") : profileName(p.profile);
+        row(SideQuality, tr(L"远端画质", L"Remote quality"), p.available ? quality : unavailable,
+            p.profile == Profile::Bandwidth && (tcpVirtual || p.canScale) ?
+                tr(L"省流量 · 本次上传最高约 4 Mb/s", L"Uploads limited to ~4 Mb/s.") : L"", p.available && !paused);
+    }
+    if (virtualSession()) {
+        bool pending = (highPerformance && !session->mediaActive) || p.resizeStatus == ResizeStatus::Pending;
         auto label = !p.canResize ? unavailable : pending ? tr(L"调整中…", L"Resizing…") :
             virtualFit == VirtualFit::Automatic ? tr(L"跟随窗口", L"Match window") :
             virtualFit == VirtualFit::Retina ? L"Retina 2×" :
@@ -133,11 +155,10 @@ void Window::layoutSidebar() {
         row(SideResolution, tr(L"虚拟屏", L"Virtual display"), label, actual.c_str(),
             p.canResize && !pending && !paused);
     } else {
-        const auto quality = p.lossless ? tr(L"无损", L"Lossless") : tr(L"自动", L"Auto");
-        row(SideQuality, tr(L"远端画质", L"Remote quality"), p.available ? quality : unavailable,
-            p.canScale && p.profile == Profile::Bandwidth ?
-                tr(L"省流量 · 本次上传最高约 4 Mb/s", L"Uploads limited to ~4 Mb/s.") : L"", p.available && !paused);
         std::wstring limit = p.limit < 0 ? tr(L"自动", L"Auto") : p.limit ? std::to_wstring(p.limit) + L" px" : tr(L"原始", L"Native");
+        if (p.limit < 0 && p.scaled) limit = tr(L"自动 · 已缩图", L"Auto · Reduced");
+        else if (p.limit < 0 && p.profile != Profile::Bandwidth && (!autoProfile || p.lossless))
+            limit = tr(L"原始", L"Native");
         row(SideResolution, tr(L"传输分辨率", L"Resolution"), p.canScale ? limit : unavailable,
             p.canScale ? L"" : tr(L"此连接不支持远端缩放", L"Remote scaling is not supported."), p.canScale && !paused);
     }
@@ -189,7 +210,7 @@ void Window::drawSidebar() {
     c.label(tr(L"会话设置", L"Session settings"), box(x, topY + 10, w - 70, 26), 18, ui.ink, true);
     auto name = sessionAlias.empty() ? host : sessionAlias;
     if (sharesEndpoint()) name = sessionUser + L" · " + name;
-    auto scope = tr(L" · 仅本次连接", L" · This session");
+    auto scope = tr(L" · 当前连接", L" · Current session");
     float suffix = c.textWidth(scope, 13) + 1;
     float n = std::min(w - suffix - 40, c.textWidth(name, 13) + 1);
     c.label(name, box(x, topY + 36, n, 23), 13, ui.muted);
@@ -299,7 +320,7 @@ void Window::sideAction(Id id) {
         showShortcuts();
         break;
     case SideText:
-        if (!readOnly && clip.enabled && session->encrypted) {
+        if (!readOnly && clip.enabled() && session->encrypted) {
             setSidebar(false);
             composeText();
         }
@@ -354,10 +375,16 @@ void Window::sessionMenu(Id id) {
         note(tr(L"本地缩放  ", L"Local zoom  ") + std::to_wstring(std::lround(view.scale() * 100)) + L"%");
         break;
     case SideQuality:
-        add(1, tr(L"自动画质", L"Automatic quality"));
+        add(1, tr(L"自动编码", L"Automatic encoding"));
         add(2, tr(L"无损画质", L"Lossless quality"));
         radio(1, 2, p.lossless ? 2 : 1);
-        if (p.canScale) {
+        if (tcpVirtual && p.canResize && p.resizeStatus != ResizeStatus::Pending) {
+            separator();
+            const auto normal = profile == Profile::Local ? Profile::Local : Profile::Balanced;
+            add(6, tr(L"省流量 · 固定 ", L"Low bandwidth · Fixed ") + dimensions(virtualPreset(Profile::Bandwidth)),
+                p.profile == Profile::Bandwidth);
+            add(7, tr(L"取消省流量 · 固定 ", L"Disable low bandwidth · Fixed ") + dimensions(virtualPreset(normal)));
+        } else if (p.canScale) {
             separator();
             add(6, tr(L"省流量 · 本次上传最高约 4 Mb/s", L"Low bandwidth · Uploads up to ~4 Mb/s"),
                 p.profile == Profile::Bandwidth);
@@ -365,8 +392,8 @@ void Window::sessionMenu(Id id) {
         }
         break;
     case SideResolution: {
-        if (highPerformance) {
-            add(15, tr(L"固定为连接预设   ", L"Fixed preset   ") + dimensions(virtualPreset(profile)));
+        if (virtualSession()) {
+            add(15, tr(L"固定为连接预设   ", L"Fixed preset   ") + dimensions(virtualPreset(tcpVirtual ? p.profile : profile)));
             add(16, tr(L"跟随窗口 · 自动选择 Retina", L"Match window · Automatic Retina"));
             add(17, tr(L"跟随窗口 · Retina 2×", L"Match window · Retina 2×"));
             if (virtualFit != VirtualFit::Hold) radio(15, 17, 15 + int(virtualFit));
@@ -376,7 +403,9 @@ void Window::sessionMenu(Id id) {
             note(tr(L"自动模式下，Windows 缩放 ≥ 150% 时使用 2×", L"Automatic uses 2× at 150% Windows scaling or above"));
             break;
         }
-        add(10, tr(L"按连接模式自动调整", L"Automatic (profile)"));
+        add(10, p.profile != Profile::Bandwidth && (!autoProfile || p.lossless) ?
+            tr(L"按连接预设 · 原始", L"Use preset · Native") :
+            tr(L"按连接模式自动调整", L"Automatic (profile)"));
         add(11, tr(L"原始分辨率", L"Native resolution"));
         int selected = 10;
         for (int i = 0; i < int(std::size(resolutionLimits)); ++i) {
@@ -404,12 +433,13 @@ void Window::sessionMenu(Id id) {
         radio(20, 20 + int(p.screens.size()), selected);
         break;
     }
-    case SideAudio:
+    case SideAudio: {
         add(4, tr(L"静音", L"Mute"));
         add(5, tr(L"播放 Mac 声音", L"Play Mac audio"));
         radio(4, 5, session->muted ? 4 : 5);
-        if (session->soundError) note(tr(L"请检查 WebView2 和播放设备", L"Check WebView2 and sound output"));
+        if (auto hint = audioHint(currentCodec().audioState(), chinese); *hint) note(hint);
         break;
+    }
     case SidePointer: {
         const auto& settings = workspace.pointerSettings;
         auto scroll = [&](int base, const wchar_t* name, int speed, bool enabled) {
@@ -444,6 +474,8 @@ void Window::sessionMenu(Id id) {
         add(8, tr(L"Windows 输入法", L"Windows IME"));
         add(9, tr(L"Mac 输入法", L"Mac input method"));
         add(10, tr(L"Windows 输入法 · 特殊字符用粘贴", L"Windows IME · Paste special characters"));
+        if (auto saved = devices.find(host); saved && !sessionUser.empty() && saved->username == sessionUser)
+            note(tr(L"此账号会记住普通输入法。特殊字符粘贴仅限本次。", L"Regular input is saved for this account. Special paste is temporary."));
         if (transferRestriction()) {
             EnableMenuItem(menu, 10, MF_BYCOMMAND | MF_GRAYED);
             note(tr(L"特殊字符粘贴需开启本次共享", L"Turn on sharing to paste special characters"));
@@ -490,12 +522,19 @@ void Window::sessionMenu(Id id) {
         }
     } else if (id == SideQuality) {
         if (choice == 1 || choice == 2) session->fullQuality(choice == 2);
-        if ((choice == 6 || choice == 7) && p.canScale) {
+        if ((choice == 6 || choice == 7) && (p.canScale || tcpVirtual)) {
             session->lowBandwidth(choice == 6);
+            if (tcpVirtual) {
+                virtualFit = VirtualFit::Preset;
+                view.adapt();
+                scheduleDisplay();
+                return;
+            }
             clipNotice(choice == 6 ? tr(L"省流量 · 上传最高约 4 Mb/s，小字可能变模糊", L"Upload up to ~4 Mb/s. Text may look softer.") :
                                      tr(L"已请求原始分辨率，取消上传限速", L"Native resolution requested. Upload cap removed."));
         }
     } else if (id == SideAudio && session->mediaActive && (choice == 4 || choice == 5)) {
+        if (choice == 5 && session->muted) session->audioOutput = AudioState::Waiting;
         session->muted = choice == 4;
     } else if (id == SideIme && !readOnly && choice >= 8 && choice <= 10) {
         if (choice == 10 && transferRestriction()) return;
@@ -504,10 +543,16 @@ void Window::sessionMenu(Id id) {
         if (pasteSpecial)
             return clipNotice(tr(L"特殊字符用粘贴。本次输入会替换 Mac 剪贴板，请勿输入敏感内容",
                                  L"Special characters use the Mac clipboard. Avoid sensitive text."));
+        if (auto saved = devices.find(host); saved && !sessionUser.empty() && saved->username == sessionUser) {
+            if (!devices.setWindowsIme(host, sessionUser, windowsIme))
+                return clipNotice(tr(L"本次已切换输入法，未能保存选择", L"Input method changed for this session only."));
+            return clipNotice(windowsIme ? tr(L"此账号下次仍用 Windows 输入法", L"Windows IME saved for this account.")
+                                         : tr(L"此账号已恢复 Mac 输入法", L"Mac input restored for this account."));
+        }
         clipNotice(windowsIme ? tr(L"已切换到 Windows 输入法。若文字未显示，请切回 Mac 输入法",
                                     L"Windows IME on. If text is missing, switch back to Mac input.")
                               : tr(L"已切回 Mac 输入法", L"Using the Mac input method"));
-    } else if (id == SideResolution && highPerformance && p.canResize && choice >= 15 && choice <= 17) {
+    } else if (id == SideResolution && virtualSession() && p.canResize && choice >= 15 && choice <= 17) {
         if (noticeKind == NoticeKind::Display) notice.clear();
         virtualFit = VirtualFit(choice - 15);
         view.adapt();

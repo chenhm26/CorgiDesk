@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from apple_desktop import layout, pushing
+from apple_desktop import layout, pushing, virtual_display
 from apple_media import display_request, exercise
 from loopback import read
 from ui_smoke import (fill, find_viewer, home_click, key, menu_items, quiet_environment, send,
@@ -93,10 +93,45 @@ def check(window, sock, rfb, present):
     assert read(rfb, len(expected)) == expected
 
 
+def tcp_window(window, rfb, confirm, pixels):
+    wait_for_desktop(window)
+    assert menu_items(window, "quality", checked=True) == {1}
+    assert {6, 7} <= menu_items(window, "quality")
+    menu_items(window, "quality", select=6)
+    assert read(rfb, 16) == pushing(1600, 900, 80000)
+    assert display_request(rfb) == (1280, 720, 1280, 720)
+    confirm(1280, 720, 1280, 720, 80000)
+    rfb.sendall(pixels(1280, 720, 0xbb3344))
+    cw, ch = size(window)
+    wait_for(lambda: snapshot(window, None)(cw // 2, ch // 2)[2] > 160)
+    assert menu_items(window, "quality", checked=True) == {1, 6}
+    menu_items(window, "quality", select=7)
+    assert read(rfb, 16) == pushing(1280, 720)
+    assert display_request(rfb) == (1600, 900, 1600, 900)
+    confirm(1600, 900, 1600, 900)
+    rfb.sendall(pixels(1600, 900, 0x336699))
+    wait_for(lambda: snapshot(window, None)(cw // 2, ch // 2)[2] < 90)
+    assert menu_items(window, "quality", checked=True) == {1}
+    assert menu_items(window, "resolution", checked=True) == {15}
+    menu_items(window, "resolution", select=17)
+    w, h, lw, lh = display_request(rfb)
+    assert (w, h) == (lw * 2, lh * 2)
+    confirm(w, h, lw, lh)
+    rfb.sendall(pixels(w, h, 0x1111dd))
+    cw, ch = size(window)
+    wait_for(lambda: snapshot(window, None)(cw // 2, ch // 2)[0] > 175)
+    assert menu_items(window, "resolution", checked=True) == {17}
+    side_row(window, "resolution", invoke=False)
+    snapshot(window, "tcp-virtual-retina")
+    key(window, 0x1b)
+
+
 def run(proc, server):
     window = wait_for(lambda: find_viewer(proc.pid))
     wait_for(lambda: user.GetDlgItem(window, 101))
     time.sleep(.15)
+    home_click(window, "virtual_display")
+    home_click(window, "customize")
     home_click(window, "performance")
     for i, text in enumerate(("127.0.0.2:" + str(server.getsockname()[1]), "fixture", "test")):
         fill(user.GetDlgItem(window, 101 + i), text)
@@ -104,6 +139,15 @@ def run(proc, server):
     with closing(server.accept()[0]) as peer:
         peer.settimeout(9)
         exercise(peer, "media_retina", lambda rfb, present: check(window, peer, rfb, present))
+    wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
+    home_click(window, "tcp_virtual")
+    snapshot(window, "tcp-virtual-login")
+    fill(user.GetDlgItem(window, 103), "test")
+    send(window, 0x111, 1, 0)
+    with closing(server.accept()[0]) as peer:
+        peer.settimeout(9)
+        virtual_display(peer, "tcp_virtual", (1600, 900),
+                        lambda *args: tcp_window(window, *args))
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))
     send(window, 0x10, 0, 0)
     assert proc.wait(timeout=4) == 0

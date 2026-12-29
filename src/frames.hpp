@@ -40,10 +40,11 @@ inline void addPatch(Patches& patches, Box r) {
 // so it can recreate its bitmap after losing the graphics device.
 class Frames {
 public:
-    bool publish(int w, int h, const uint32_t* source, int stride, const Patches& changes) {
+    bool publish(int w, int h, const uint32_t* source, int stride, const Patches& changes, DisplayKey display = {}) {
         std::lock_guard lock(mutex);
         const bool wake = pending.empty();
-        if (width != w || height != h) {
+        if (width != w || height != h || current != display) {
+            current = display;
             width = w;
             height = h;
             pixels.resize(size_t(w) * h);
@@ -62,9 +63,18 @@ public:
 
     template<typename Upload>
     void read(Upload upload, ReadMode mode = Present) {
+        readDisplay([&](int w, int h, const uint32_t* data, const Patches& changes, DisplayKey) {
+            upload(w, h, data, changes);
+        }, mode);
+    }
+
+    // Metadata can advance before the next complete image. Pair the selection
+    // with its pixels under this lock, including on a redirected window paint.
+    template<typename Upload>
+    void readDisplay(Upload upload, ReadMode mode = Present) {
         std::lock_guard lock(mutex);
         if (!width) return;
-        upload(width, height, pixels.data(), pending);
+        upload(width, height, pixels.data(), pending, current);
         if (mode == Present) pending.clear();
     }
 
@@ -80,6 +90,7 @@ private:
     }
 
     std::mutex mutex;
+    DisplayKey current;
     int width{}, height{};
     std::vector<uint32_t> pixels;
     Patches pending;

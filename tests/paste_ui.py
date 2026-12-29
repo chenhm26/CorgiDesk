@@ -20,6 +20,16 @@ def control(window, letter):
     send(window, WM_KEYUP, 0x11, 1)
 
 
+def copy_shortcut(window, peer):
+    """Check that a comparison read never holds up the actual Mac shortcut."""
+    control(window, "C")
+    assert message(peer) == ("key", 1, 0xffeb)
+    before = request(peer)
+    assert [message(peer) for _ in range(3)] == [
+        ("key", 1, ord("c")), ("key", 0, ord("c")), ("key", 0, 0xffeb)]
+    return before
+
+
 def exercise(proc, server):
     window = wait_for(lambda: find_viewer(proc.pid))
     wait_for(lambda: user.GetDlgItem(window, 101))
@@ -85,9 +95,7 @@ def exercise(proc, server):
             up, down, ("key", 1, ord("v")), ("key", 0, ord("v")), up]
         # Without file transfer support a file label must not replace the clipboard.
         assert user.RemovePropW(window, "CorgiDeskTestCopied")
-        control(window, "C")
-        assert [message(peer) for _ in range(4)] == [
-            down, ("key", 1, ord("c")), ("key", 0, ord("c")), up]
+        peer.sendall(reply(copy_shortcut(window, peer), sample))
         token = request(peer)
         raw = archive("Installer.dmg") + pack(">I", 1) + field(b"public.file-url") + bytes(8) + field(b"file:///a")
         peer.sendall(pack(">III", 0x1f000000, token, len(raw)) + field(zlib.compress(raw)))

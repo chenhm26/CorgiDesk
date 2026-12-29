@@ -1,5 +1,7 @@
 #include "media_video.hpp"
 #include <windows.h>
+#include <d3d10.h>
+#include <d3d11.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mftransform.h>
@@ -21,6 +23,7 @@ struct Platform {
     decltype(&MFCreateMemoryBuffer) buffer = load<decltype(buffer)>("MFCreateMemoryBuffer");
     decltype(&MFCreateMediaType) mediaType = load<decltype(mediaType)>("MFCreateMediaType");
     decltype(&MFTEnumEx) enumerate = load<decltype(enumerate)>("MFTEnumEx");
+    decltype(&MFCreateDXGIDeviceManager) manager = load<decltype(manager)>("MFCreateDXGIDeviceManager");
     decltype(&MFShutdown) shutdown = load<decltype(shutdown)>("MFShutdown");
 
     void start() {
@@ -86,6 +89,11 @@ struct Format {
         if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) return false;
         Lock src(buffer.Get());
         if (!src.buffer || src.length < size_t(stride) * (ayuv ? height : height + height / 2)) return false;
+        convert(src.data, stride, height, size, pixels);
+        return true;
+    }
+
+    void convert(const BYTE* data, UINT pitch, UINT rows, Point size, std::vector<uint32_t>& pixels) const {
         pixels.resize(size_t(size.x) * size.y);
         // Fixed-point BT.601/709, with separate coefficients for full-range samples.
         int rv = hd ? (full ? 403 : 459) : (full ? 359 : 409);
@@ -94,8 +102,8 @@ struct Format {
         int bu = hd ? (full ? 475 : 541) : (full ? 454 : 516);
         auto clip = [](int n) { return uint32_t(std::clamp((n + 128) >> 8, 0, 255)); };
         for (int y = 0; y < size.y; ++y) {
-            auto row = src.data + y * stride;
-            auto uv = ayuv ? row : src.data + (height + y / 2) * stride;
+            auto row = data + y * pitch;
+            auto uv = ayuv ? row : data + (rows + y / 2) * pitch;
             auto dst = pixels.data() + y * size.x;
             for (int x = 0; x < size.x; ++x) {
                 int luma = ayuv ? row[4*x+2] : row[x];
@@ -106,6 +114,72 @@ struct Format {
                          (clip(l - gu * u - gv * v) << 8) | clip(l + bu * u);
             }
         }
+    }
+};
+
+// The decoder owns the DXGI samples. Copy just the selected array slice into a
+// reusable staging texture, then use the same colour conversion as the CPU path.
+struct VideoDevice {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IMFDXGIDeviceManager> manager;
+    ComPtr<ID3D11Texture2D> staging;
+
+    bool start(const Platform& mf, IMFTransform* transform) {
+        if (!mf.manager) return false;
+        // D3D11 workers can outlive the device. Load on first use and keep one
+        // reference until process exit, including across resizes and reconnects.
+        static const auto module = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module) return false;
+        auto create = std::bit_cast<decltype(&D3D11CreateDevice)>(GetProcAddress(module, "D3D11CreateDevice"));
+        constexpr UINT flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if (!create || FAILED(create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0,
+                                     D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
+        ComPtr<ID3D10Multithread> threads;
+        if (FAILED(device.As(&threads))) return false;
+        threads->SetMultithreadProtected(TRUE);
+        UINT token{};
+        return SUCCEEDED(mf.manager(&token, &manager)) && SUCCEEDED(manager->ResetDevice(device.Get(), token)) &&
+               SUCCEEDED(transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, ULONG_PTR(manager.Get())));
+    }
+
+    bool read(IMFSample* sample, const Format& format, Point size, std::vector<uint32_t>& pixels) {
+        ComPtr<IMFMediaBuffer> buffer;
+        ComPtr<IMFDXGIBuffer> dxgi;
+        ComPtr<ID3D11Texture2D> texture;
+        UINT index{};
+        if (format.ayuv || FAILED(sample->GetBufferByIndex(0, &buffer)) || FAILED(buffer.As(&dxgi)) ||
+            FAILED(dxgi->GetResource(IID_PPV_ARGS(&texture))) || FAILED(dxgi->GetSubresourceIndex(&index)))
+            return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        ComPtr<ID3D11Device> source;
+        texture->GetDevice(&source);
+        if (source.Get() != device.Get() || desc.Format != DXGI_FORMAT_NV12 ||
+            !(desc.BindFlags & D3D11_BIND_DECODER) || desc.MipLevels != 1 || index >= desc.ArraySize ||
+            desc.Width < format.width || desc.Height < format.height || desc.SampleDesc.Count != 1) return false;
+        if (staging) {
+            D3D11_TEXTURE2D_DESC previous{};
+            staging->GetDesc(&previous);
+            if (previous.Width != desc.Width || previous.Height != desc.Height) staging.Reset();
+        }
+        if (!staging) {
+            desc.ArraySize = 1;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            desc.BindFlags = desc.MiscFlags = 0;
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+        }
+        context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), index, nullptr);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        struct Unmap {
+            VideoDevice& owner;
+            ~Unmap() { owner.context->Unmap(owner.staging.Get(), 0); }
+        } unmap{*this};
+        // The NV12 chroma plane starts after all allocated rows, including padding.
+        if (!mapped.pData || mapped.RowPitch < desc.Width) return false;
+        format.convert(static_cast<const BYTE*>(mapped.pData), mapped.RowPitch, desc.Height, size, pixels);
         return true;
     }
 };
@@ -132,6 +206,9 @@ struct Candidates {
 
 struct VideoDecoder::Impl {
     Platform mf;
+    std::unique_ptr<VideoDevice> gpu;
+    bool allowHardware{}, hardwareActive{};
+    ComPtr<IMFActivate> activation;
     ComPtr<IMFTransform> transform;
     ComPtr<IMFActivate> hevc;
     ComPtr<IMFSample> output;
@@ -141,16 +218,29 @@ struct VideoDecoder::Impl {
     LONGLONG pts{};
     std::vector<uint32_t> pixels;
 
+    ~Impl() { reset(); }
+
     void reset() {
-        if (transform) transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        if (codec) {
+            transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        }
         output.Reset();
+        if (gpu) transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+        // DetachObject is optional. Shut down the cached transform before
+        // dropping its device or reusing this activation for software fallback.
+        if (activation) activation->ShutdownObject();
         transform.Reset();
+        activation.Reset();
+        gpu.reset();
+        hardwareActive = false;
         codec = 0;
         pts = 0;
     }
 
     bool configureOutput() {
         output.Reset();
+        if (gpu) gpu->staging.Reset();
         for (DWORD i = 0; i < 32; ++i) {
             ComPtr<IMFMediaType> type;
             if (FAILED(transform->GetOutputAvailableType(0, i, &type))) return false;
@@ -158,6 +248,7 @@ struct VideoDecoder::Impl {
             MFT_OUTPUT_STREAM_INFO info{};
             if (FAILED(transform->GetOutputStreamInfo(0, &info))) return false;
             if (info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) return true;
+            if (gpu) return (info.dwFlags & MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES) != 0;
             if (!info.cbSize || info.cbSize > 64 * 1024 * 1024) return false;
             ComPtr<IMFMediaBuffer> buffer;
             return SUCCEEDED(mf.sample(&output)) && SUCCEEDED(mf.buffer(info.cbSize, &buffer)) &&
@@ -166,13 +257,20 @@ struct VideoDecoder::Impl {
         return false;
     }
 
-    bool open(IMFActivate* candidate, int type, Point target) {
+    bool open(IMFActivate* candidate, int type, Point target, bool useDevice = false) {
         reset();
         size = target;
         if (FAILED(candidate->ActivateObject(IID_PPV_ARGS(&transform)))) return false;
-        candidate->DetachObject();
+        activation = candidate;
         ComPtr<IMFAttributes> attributes;
         if (SUCCEEDED(transform->GetAttributes(&attributes))) attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
+        if (useDevice) {
+            UINT32 aware{};
+            if (!attributes || FAILED(attributes->GetUINT32(MF_SA_D3D11_AWARE, &aware)) || !aware) return false;
+            auto device = std::make_unique<VideoDevice>();
+            if (!device->start(mf, transform.Get())) return false;
+            gpu = std::move(device);
+        }
         ComPtr<IMFMediaType> input;
         if (FAILED(mf.mediaType(&input)) || FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
             FAILED(input->SetGUID(MF_MT_SUBTYPE, type == 100 ? MFVideoFormat_HEVC : MFVideoFormat_H264)) ||
@@ -197,11 +295,16 @@ struct VideoDecoder::Impl {
         }
         if (FAILED(buffer->SetCurrentLength(DWORD(unit.size()))) || FAILED(input->AddBuffer(buffer.Get())) ||
             FAILED(input->SetSampleTime(pts)) || FAILED(input->SetSampleDuration(333333))) return false;
+        const bool first = pts == 0;
         pts += 333333;
         auto hr = transform->ProcessInput(0, input.Get(), 0);
         if (hr == MF_E_NOTACCEPTING && readPictures(produced))
             hr = transform->ProcessInput(0, input.Get(), 0);
-        return SUCCEEDED(hr) && readPictures(produced);
+        if (FAILED(hr) || !readPictures(produced)) return false;
+        // The Windows H.264 software MFT can ask for input just before the
+        // initial format change. Check once more without resubmitting the IDR.
+        if (first && !produced && !gpu && codec == 123) return readPictures(produced);
+        return true;
     }
 
     bool readPictures(bool& produced) {
@@ -226,7 +329,10 @@ struct VideoDecoder::Impl {
             if (FAILED(hr)) return false;
             if ((result.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)
                 continue;
-            if (!result.pSample || !format.convert(result.pSample, size, pixels)) return false;
+            if (!result.pSample) return false;
+            if (gpu) {
+                if (!gpu->read(result.pSample, format, size, pixels)) return false;
+            } else if (!format.convert(result.pSample, size, pixels)) return false;
             produced = true;
         }
         return false;
@@ -238,6 +344,11 @@ struct VideoDecoder::Impl {
         MFT_REGISTER_TYPE_INFO input{MFMediaType_Video, type == 100 ? MFVideoFormat_HEVC : MFVideoFormat_H264};
         if (FAILED(mf.enumerate(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
                                 &input, nullptr, &choices.list, &choices.count))) return false;
+        if (type == 123 && allowHardware) {
+            for (UINT32 i = 0; i < choices.count; ++i)
+                if (open(choices.list[i], type, target, true)) return true;
+            allowHardware = false;
+        }
         for (UINT32 i = 0; i < choices.count; ++i) {
             if (!open(choices.list[i], type, target)) continue;
             if (type == 123) return true;
@@ -253,13 +364,15 @@ struct VideoDecoder::Impl {
     }
 };
 
-VideoDecoder::VideoDecoder() : impl(std::make_unique<Impl>()) {
+VideoDecoder::VideoDecoder(bool allowHardware) : impl(std::make_unique<Impl>()) {
+    impl->allowHardware = allowHardware;
     impl->mf.start();
     impl->select(100, {320, 180});
     reset();
 }
 VideoDecoder::~VideoDecoder() = default;
 void VideoDecoder::reset() { impl->reset(); }
+bool VideoDecoder::hardwareActive() const { return impl->hardwareActive; }
 bool VideoDecoder::supportsHevc() const { return impl->hevc != nullptr; }
 
 VideoResult VideoDecoder::submit(int type, std::string_view unit, bool keyframe, Point size, Frames& frames) {
@@ -272,10 +385,19 @@ VideoResult VideoDecoder::submit(int type, std::string_view unit, bool keyframe,
     }
     bool produced = false;
     if (!impl->decode(unit, produced)) {
+        // After a device failure, retry an IDR immediately. A delta frame needs
+        // a fresh IDR from the existing PLI recovery path before switching.
+        bool retry = impl->gpu && keyframe;
+        if (impl->gpu) impl->allowHardware = false;
         reset();
-        return VideoResult::NeedKeyframe;
+        produced = false;
+        if (!retry || !impl->select(type, size) || !impl->decode(unit, produced)) {
+            reset();
+            return VideoResult::NeedKeyframe;
+        }
     }
     if (!produced) return VideoResult::Buffered;
+    impl->hardwareActive = bool(impl->gpu);
     bool wake = frames.publish(size.x, size.y, impl->pixels.data(), size.x, {{0, 0, size.x, size.y}});
     return wake ? VideoResult::PublishedAndWake : VideoResult::Published;
 }

@@ -39,7 +39,9 @@ bool Window::toolbarKey(UINT key, bool down, bool repeat) {
         }
     } else if (key == VK_LEFT || key == VK_RIGHT || key == VK_TAB || key == VK_HOME || key == VK_END ||
                key == VK_UP || key == VK_DOWN) {
-        std::vector<Id> order{Details, Clipboard, TransferMenu, Full, Sidebar, Disconnect};
+        std::vector<Id> order{Details};
+        if (canToggleText()) order.push_back(QuickText);
+        order.insert(order.end(), {Clipboard, TransferMenu, Full, Sidebar, Disconnect});
         if (!readOnly && !inputPaused() && session->encrypted) order.push_back(DisconnectOptions);
         order.push_back(Brand);
         for (const auto& button : buttons)
@@ -109,7 +111,7 @@ void Window::drawBar() {
     right -= span;
     auto main = box(right, 9, span - (options ? 34 : 0), 36);
     if (hot(Disconnect)) c.fill(main, ui.dangerFill, 7);
-    c.center(lockOnLeave ? tr(L"锁屏并断开…", L"Lock & leave…") : tr(L"断开", L"Disconnect"), main, 14, ui.danger, true);
+    c.center(lockOnLeave ? tr(L"询问锁屏…", L"Ask to lock…") : tr(L"断开", L"Disconnect"), main, 14, ui.danger, true);
     buttons.push_back({Disconnect, main});
     if (options) {
         auto arrow = box(main.right, 9, 34, 36);
@@ -160,13 +162,31 @@ void Window::drawBar() {
             box(left + 28, details.top, details.right - left - 28, h), size, security, true);
     buttons.push_back({Details, details});
     c.line(details.right + 6, center - 9, details.right + 6, center + 9, ui.border);
-    bool shared = clip.enabled && !readOnly;
     const float shareLeft = details.right + 12;
-    auto share = box(shareLeft, details.top, std::min(chinese ? 86.f : 98.f, right - shareLeft), h);
-    if (hot(Clipboard)) c.fill(share, ui.wash, 6);
-    c.center(shared ? tr(L"共享已开", L"Sharing on") : tr(L"共享已关", L"Sharing off"), share, size,
-             shared ? ui.accent : ui.ink, shared);
-    buttons.push_back({Clipboard, share});
+    const float shareRight = std::min(separate ? 256.f : 320.f, right);
+    auto share = box(shareLeft, details.top, shareRight - shareLeft, h);
+    const bool quick = canToggleText();
+    const bool active = clip.enabled() && !readOnly;
+    const float arrowWidth = 28;
+    auto button = box(shareLeft, share.top, shareRight - shareLeft - arrowWidth, h);
+    auto optionsBox = box(button.right, share.top, arrowWidth, h);
+    const auto label = readOnly ? tr(L"仅查看屏幕", L"View only") :
+        !clip.available ? tr(L"仅 Mac 内可用", L"Mac only") :
+        clip.full() ? tr(L"共享已开", L"Sharing on") :
+        active ? tr(L"文字互传已开", L"Text on") : tr(L"开启文字互传", L"Share text");
+    const auto brief = readOnly ? tr(L"仅查看", L"View") : !clip.available ? tr(L"仅 Mac", L"Mac") :
+        clip.full() ? tr(L"已共享", L"Shared") : active ? tr(L"文字已开", L"On") : tr(L"传文字", L"Text");
+    if (active || hot(QuickText) || hot(Clipboard)) c.fill(share, active ? ui.selected : ui.wash, 5);
+    if (quick) {
+        if (hot(QuickText)) c.fill(button, ui.hover, 5);
+        if (hot(Clipboard)) c.fill(optionsBox, ui.hover, 5);
+        c.line(button.right, center - 7, button.right, center + 7, ui.border);
+        buttons.push_back({QuickText, button});
+    }
+    c.center(c.textWidth(label, size, active) + 4 <= button.right - button.left ? label : brief,
+             button, size, quick || active ? ui.accent : ui.muted, active);
+    c.symbol(L'\uE70D', optionsBox, 11, ui.ink);
+    buttons.push_back({Clipboard, quick ? optionsBox : share});
     if (secure && !paused && share.right + (chinese ? 108 : 138) < right) {
         c.label(tr(L"设备身份未核验", L"Identity unverified"),
                 box(share.right + 14, share.top, right - share.right - 14, h), 12, ui.warning);
@@ -200,11 +220,27 @@ std::wstring Window::toolName(Id id) const {
     case Sidebar: text = tr(L"会话设置", L"Session settings"); break;
     case Full: text = shortcutHint(tr(L"全屏", L"Full screen"), shortcut::Full); break;
     case DisconnectOptions: text = tr(L"断开选项", L"Disconnect options"); break;
-    case Disconnect: text = lockOnLeave ? tr(L"先锁屏再断开", L"Lock before disconnecting") :
+    case Disconnect: text = lockOnLeave ? tr(L"断开前询问是否请求锁屏", L"Ask to lock before disconnecting") :
         readOnly ? tr(L"仅断开", L"Disconnect only") : tr(L"断开连接 · 右键查看锁屏选项", L"Disconnect · Right-click for lock options"); break;
-    case Clipboard: text = tr(L"剪贴板与文件", L"Clipboard and files"); break;
+    case QuickText:
+        if (!clip.enabled() && macKeys && clip.shortcuts)
+            text = tr(L"仅在 Mac 内复制粘贴 · 互传会替换目标剪贴板，复制前后会读取 Mac 剪贴板",
+                      L"Mac only · Sharing replaces the target clipboard and reads Mac text before and after copying");
+        else if (!clip.enabled())
+            text = tr(L"开启本次文字互传 · 手动传文字会替换目标剪贴板",
+                      L"Share text this session · Manual transfers replace the target clipboard");
+        else if (!macKeys || !clip.shortcuts)
+            text = tr(L"关闭文字互传 · 当前为手动传文字", L"Turn off text sharing · Manual transfers only");
+        else text = tr(L"关闭文字互传 · 复制到 Windows，从 Windows 粘贴",
+                       L"Turn off text sharing · Copy to Windows, paste from Windows");
+        break;
+    case Clipboard:
+        text = readOnly ? tr(L"仅查看屏幕，无法共享", L"View only. Sharing unavailable.") :
+            !clip.available ? tr(L"仅在 Mac 内复制粘贴，当前连接不支持共享", L"Mac only. Sharing unavailable.") :
+            tr(L"剪贴板与文件设置", L"Clipboard and file settings");
+        break;
     case TransferMenu:
-        if (auto restriction = transferRestriction()) text = restriction;
+        if (auto restriction = transferRestriction(true)) text = restriction;
         else text = tr(L"传输文件和图片", L"Files and images");
         break;
     default: {
@@ -235,8 +271,9 @@ void Window::drawTip(Id id) {
 
 CodecStatus Window::currentCodec() const {
     return {.encoding = session->encoding.load(), .hardware = canvas.hardware(),
-            .mediaActive = session->mediaActive.load(), .muted = session->muted.load(),
-            .soundError = session->soundError.load(), .audioFrames = session->audioFrames.load()};
+            .mediaActive = session->mediaActive.load(), .hardwareDecode = session->hardwareDecode.load(),
+            .muted = session->muted.load(), .soundError = session->soundError.load(),
+            .audioFrames = session->audioFrames.load(), .output = session->audioOutput.load()};
 }
 
 void Window::statistics() {
@@ -247,7 +284,7 @@ void Window::statistics() {
     std::swprintf(buffer, 96, L"%.0f fps   %.1f Mb/s", presented * 1000 / elapsed,
                   (bytes - lastBytes) * 0.008 / elapsed);
     rate = buffer;
-    codec = currentCodec().label();
+    codec = currentCodec().label(chinese);
     stats = rate + L"    " + codec;
     rateWidth = canvas.textWidth(rate, 12);
     codecWidth = canvas.textWidth(codec, 12);

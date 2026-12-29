@@ -271,7 +271,7 @@ struct Window::UploadScan {
 };
 
 bool Window::canTransferFiles() const {
-    return viewing && session && !inputPaused() && !readOnly && clip.enabled &&
+    return viewing && session && !inputPaused() && !readOnly && clip.full() &&
            session->encrypted && session->appleFiles;
 }
 
@@ -635,7 +635,7 @@ void Window::showFileManager(std::vector<std::string> paths) {
     };
     panel.initialize = [&](HWND d) {
         SetDlgItemTextW(d, 961, tr(L"Windows · 要发送的项目", L"Windows · Items to send"));
-        SetDlgItemTextW(d, 962, (L"Mac · " + displayName).c_str());
+        SetDlgItemTextW(d, 962, (tr(L"Mac · 访达已选项目 · ", L"Mac · Finder selection · ") + displayName).c_str());
         SetDlgItemTextW(d, 963, tr(L"接收到 Windows 文件夹", L"Save to this Windows folder"));
         SetDlgItemTextW(d, 954, tr(L"浏览…", L"Browse…"));
         SetDlgItemTextW(d, 955, tr(L"添加文件", L"Add files"));
@@ -871,20 +871,33 @@ void Window::advanceQueue() {
         publishedFiles = std::move(pendingFiles);
         clearFileQueue();
         return clipNotice(tr(L"文件已就绪，请按 Ctrl+V 粘贴。粘贴前勿复制其他内容或退出",
-                             L"Files ready. Paste with Ctrl+V before copying again or exiting."));
+                             L"Files ready. Paste with Ctrl+V before copying again or exiting."), NoticeKind::FilesReady);
     }
     std::wstring message;
     const auto skipped = activeBatch ? activeBatch->count(TaskState::Skipped) : 0;
+    const auto last = std::find_if(fileQueue.rbegin(), fileQueue.rend(),
+        [](const auto& item) { return item->state() == TaskState::Complete; });
+    NoticeKind kind = NoticeKind::General;
     if (activeBatch && activeBatch->remaining())
         message = tr(L"部分项目未完成，请查看任务", L"Some items remain. See View tasks.");
+    else if (last == fileQueue.rend())
+        message = tr(L"没有新完成的项目", L"No new items completed.");
     else if (!savedNames.empty()) message = tr(L"Mac 已改名为 ", L"Renamed by Mac to ") + savedNames;
-    else if (skipped)
-        message = tr(L"已完成 ", L"Completed ") + std::to_wstring(activeBatch->count(TaskState::Complete));
-    else if (uploadDirectory.empty()) message = tr(L"已保存所选项目", L"Items saved");
-    else message = tr(L"已发送到 ", L"Sent to ") + toWindows(uploadDirectory);
+    else {
+        const auto count = activeBatch ? activeBatch->count(TaskState::Complete) : 1;
+        if (count > 1) message = tr(L"已完成 ", L"Completed ") + std::to_wstring(count) + L"   ·   ";
+        if (!(*last)->remote.empty()) {
+            savedDownload = *last;
+            kind = NoticeKind::DownloadSaved;
+            message += tr(L"已保存 ", L"Saved ") + (*last)->savedName();
+        } else {
+            message += tr(L"已发送 ", L"Sent ") + (*last)->savedName() +
+                       tr(L" 到 ", L" to ") + toWindows(uploadDirectory);
+        }
+    }
     if (skipped) message += tr(L"   ·   已跳过 ", L"   ·   Skipped ") + std::to_wstring(skipped);
     clearFileQueue();
-    clipNotice(message.c_str());
+    clipNotice(message.c_str(), kind);
 }
 
 void Window::updateFileMeter(uint64_t now) {
@@ -951,6 +964,21 @@ void Window::drawFolderPicker() {
     if (!reading) buttons.push_back({UseFolder, use});
 }
 
+void Window::drawSavedDownload() {
+    float w = std::min(560.f, visibleWidth() / scale - 20.f);
+    float x = (visibleWidth() / scale - w) / 2, y = height / scale - 80;
+    auto panel = box(x, y, w, 54);
+    canvas.fill(panel, ui.surface, 9);
+    canvas.outline(panel, ui.border, 9);
+    buttons.push_back({FilePanel, panel});
+    canvas.label(notice, box(x + 16, y, w - 178, 54), 14, ui.ink, true);
+    auto open = box(x + w - 150, y + 9, 138, 36);
+    bool hot = pressed == OpenFolder || hover == OpenFolder;
+    canvas.fill(open, hot ? ui.primaryHot : ui.primary, 7);
+    canvas.center(tr(L"打开所在文件夹", L"Open folder"), open, 14, ui.primaryInk, true);
+    buttons.push_back({OpenFolder, open});
+}
+
 void Window::drawFileMeter() {
     if (choosingFolder) return drawFolderPicker();
     if (transferDeadline == UINT64_MAX) return; // The review dialog owns cancellation now.
@@ -984,7 +1012,7 @@ void Window::nativeTransfer(int choice, HDROP drop) {
     }
     if (transferDeadline || pendingCopy)
         return clipNotice(tr(L"传输中，请稍候", L"Transfer in progress"));
-    if (!viewing || !session || inputPaused() || readOnly || !session->encrypted || !clip.enabled ||
+    if (!viewing || !session || inputPaused() || readOnly || !session->encrypted || !clip.full() ||
         (choice >= 62 && !canTransferFiles()))
         return clipStatus(ClipCode::Unsupported);
     pasteOnSuccess = false;

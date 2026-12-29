@@ -5,7 +5,7 @@ import tempfile
 
 from apple_peer import message
 from devices_ui import button, click
-from history_ui import endpoint, viewer
+from history_ui import endpoint, submit_login, viewer
 from loopback import listener
 from shortcuts_ui import active_desktop
 from ui_smoke import (fill, key, owned_dialog, send, side_row, snapshot, user,
@@ -15,6 +15,7 @@ from ui_smoke import (fill, key, owned_dialog, send, side_row, snapshot, user,
 @contextmanager
 def session(folder, server, save=False):
     with viewer(folder) as win:
+        previous = value_of(user.GetDlgItem(win, 101))
         fill(user.GetDlgItem(win, 101), endpoint(server))
         if save:
             click(win, 350, 434)
@@ -23,10 +24,10 @@ def session(folder, server, save=False):
             button(panel, 1)
             wait_for(lambda: not user.IsWindow(panel))
             assert value_of(user.GetDlgItem(win, 101)) == endpoint(server)
-        # Saving without an account deliberately clears any username on the form.
+        # This device was saved before the user supplied an account.
         fill(user.GetDlgItem(win, 102), "desktop")
         fill(user.GetDlgItem(win, 103), "test")
-        send(win, 0x111, 1, 0)
+        submit_login(win, server, previous and previous != endpoint(server))
         with active_desktop(server) as (peer, _):
             wait_for_desktop(win)
             wait_for_keyboard(win)

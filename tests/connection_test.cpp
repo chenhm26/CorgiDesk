@@ -1,6 +1,7 @@
 #include "session.hpp"
 #include "apple_wire.hpp"
 #ifdef _WIN32
+#include "transport.hpp"
 #include "keyboard.hpp"
 #endif
 
@@ -12,6 +13,27 @@ using namespace fit;
 using namespace std::chrono_literals;
 
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
+
+#ifdef _WIN32
+static void checkSocketLifetime() {
+    // Exercise the same process-wide socket provider as reconnects and device
+    // checks. Never bind, listen or send traffic to any address.
+    auto cycle = [] {
+        Transport network;
+        auto probe = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        CHECK(probe != INVALID_SOCKET);
+        CHECK(closesocket(probe) == 0);
+    };
+    for (int i = 0; i < 8; ++i) cycle();
+    DWORD before{}, after{};
+    CHECK(GetProcessHandleCount(GetCurrentProcess(), &before));
+    for (int i = 0; i < 32; ++i) cycle();
+    CHECK(GetProcessHandleCount(GetCurrentProcess(), &after));
+    std::cout << "After 32 socket cycles: " << before << " -> " << after << " handles\n";
+    // Allow incidental provider activity, but catch growth per connection.
+    CHECK(after <= before + 8);
+}
+#endif
 
 static void checkFrames() {
     Patches patches;
@@ -49,6 +71,18 @@ static void checkFrames() {
     CHECK(frames.publish(2, 1, source, 4, {{0, 0, 2, 1}}));
     frames.read([](int w, int h, const uint32_t* data, const auto& rects) {
         CHECK(w == 2 && h == 1 && data[1] == 0 && rects[0] == Box(0, 0, 2, 1));
+    });
+    // Snapshot and real paints must receive the exact identity of the pixels,
+    // even if a second display with the same dimensions arrives before paint.
+    CHECK(frames.publish(2, 1, source, 4, {{0, 0, 2, 1}}, {1, 14}));
+    frames.readDisplay([](int, int, const uint32_t*, const auto&, DisplayKey key) {
+        CHECK(key == DisplayKey(1, 14));
+    }, Frames::Snapshot);
+    source[1] = 42;
+    CHECK(!frames.publish(2, 1, source, 4, {{0, 0, 1, 1}}, {1, 42}));
+    frames.readDisplay([](int, int, const uint32_t* pixels, const auto& dirty, DisplayKey key) {
+        CHECK(key == DisplayKey(1, 42) && pixels[1] == 42);
+        CHECK(dirty.size() == 1 && dirty.front() == Box(0, 0, 2, 1));
     });
 }
 
@@ -222,6 +256,8 @@ int main(int argc, char** argv) {
             checkWire();
 #ifdef _WIN32
             checkKeyboard();
+        } else if (argc == 2 && std::string_view(argv[1]) == "sockets") {
+            checkSocketLifetime();
 #endif
         } else checkSession(std::stoi(argv[1]), argv[2]);
     } catch (const std::exception& error) {

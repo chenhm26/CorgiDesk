@@ -7,6 +7,7 @@
 #include <atomic>
 #include <bit>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 // MinGW doesn't synthesize __uuidof from MIDL_INTERFACE attributes.
@@ -45,13 +46,19 @@ function output(frame) {
         frame.close();
     }
 }
-try {
-    let timestamp = 0;
-    const decoder = new AudioDecoder({output, error: () => send("error")});
+function openDecoder() {
+    const error = e => send(e.name === "EncodingError" ? "rejected" : "error");
+    const decoder = new AudioDecoder({output, error});
     decoder.configure({codec: "mp4a.40.2", numberOfChannels: 2, sampleRate: 48000,
                        description: new Uint8Array([248, 230, 80, 0])});
+    return decoder;
+}
+try {
+    let timestamp = 0;
+    let decoder = openDecoder();
     chrome.webview.addEventListener("message", event => {
         try {
+            if (decoder.state === "closed") decoder = openDecoder();
             const data = Uint8Array.from(atob(event.data), c => c.charCodeAt(0));
             decoder.decode(new EncodedAudioChunk({type: "key", timestamp, data}));
             timestamp += 10000;
@@ -126,7 +133,7 @@ struct WebAudio::Impl final : EnvironmentReady, ControllerReady, Resource, Messa
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> view;
-    bool ready{}, failed{};
+    bool ready{}, failed{}, rejected{};
 
     explicit Impl(Sink callback) : sink(std::move(callback)) {}
 
@@ -183,7 +190,9 @@ struct WebAudio::Impl final : EnvironmentReady, ControllerReady, Resource, Messa
         if (!host) return S_OK;
         controller = control;
         EventRegistrationToken token{};
-        failed = FAILED(result) || !control || FAILED(control->put_IsVisible(FALSE)) ||
+        // The native popup stays hidden. Background scheduling can stall
+        // audio messages for seconds under load, so only hide the standby page.
+        failed = FAILED(result) || !control || FAILED(control->put_IsVisible(sink ? TRUE : FALSE)) ||
             FAILED(control->get_CoreWebView2(&view)) ||
             FAILED(view->add_ProcessFailed(this, &token));
         if (failed) return S_OK;
@@ -228,6 +237,10 @@ struct WebAudio::Impl final : EnvironmentReady, ControllerReady, Resource, Messa
             ready = true;
             return S_OK;
         }
+        if (!wcscmp(message.data, L"rejected")) {
+            rejected = true;
+            return S_OK;
+        }
         Pcm pcm{};
         DWORD n = sizeof(pcm);
         if (wcslen(message.data) == 2560 && CryptStringToBinaryW(message.data, 2560,
@@ -247,6 +260,7 @@ WebAudio::~WebAudio() {
 }
 bool WebAudio::ready() const { return impl->ready; }
 bool WebAudio::failed() const { return impl->failed; }
+bool WebAudio::takeRejection() { return std::exchange(impl->rejected, false); }
 
 bool WebAudio::send(std::string_view packet) {
     wchar_t encoded[5500]{};

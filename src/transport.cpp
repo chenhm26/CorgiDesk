@@ -1,4 +1,5 @@
 #include "transport.hpp"
+#include <mstcpip.h>
 
 #include <algorithm>
 #include <memory>
@@ -21,14 +22,31 @@ Event::Event() : handle(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
     if (!handle) throw std::runtime_error("Cannot create network event");
 }
 
-Transport::Transport() {
-    WSADATA data{};
-    if (WSAStartup(MAKEWORD(2, 2), &data)) throw Failure::Connect;
+uint64_t Transport::roundTripUs() const {
+    DWORD version = 0, bytes = 0;
+    TCP_INFO_v0 info{};
+    if (WSAIoctl(socketHandle, SIO_TCP_INFO, &version, sizeof(version), &info, sizeof(info),
+                 &bytes, nullptr, nullptr) || bytes < sizeof(info)) return 0;
+    return info.RttUs;
 }
+
+void ensureWinsock() {
+    // Some providers retain a handle each time the final Winsock reference
+    // is released. Share one startup across connections, discovery and wake.
+    struct Winsock {
+        Winsock() {
+            WSADATA data{};
+            if (WSAStartup(MAKEWORD(2, 2), &data)) throw Failure::Connect;
+        }
+        ~Winsock() { WSACleanup(); }
+    };
+    static const Winsock runtime;
+}
+
+Transport::Transport() { ensureWinsock(); }
 
 Transport::~Transport() {
     if (socketHandle != INVALID_SOCKET) closesocket(socketHandle);
-    WSACleanup();
 }
 
 std::unique_ptr<SocketAddresses> Transport::addresses() const {

@@ -44,6 +44,7 @@ def encodings(conn, mode):
     assert msg == 2
     enc = unpack(">" + "i" * count, read(conn, count * 4))
     assert {0, 6, -223, -224, 1104, 1105} <= set(enc)
+    assert 1010 not in enc and 16 not in enc
     assert (1011 in enc) == (mode != "full")
     if mode != "full":
         assert enc.index(1011) < enc.index(6)
@@ -173,7 +174,112 @@ def check_link(sock, mode):
     assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 98) for down in (1, 0))
 
 
+def virtual_display(sock, mode, preset=(1280, 720), ready=None, interval=0):
+    from apple_media import compact_layout, display_layout as single, display_request
+
+    channel = Records(sock)
+    commands = {8, 9, 13, 18, 33}  # no media command
+    if mode != "tcp_refused":
+        commands.add(29)
+    assert handshake(sock, "mac", 16, 8, commands=commands, clipboard=False, channel=channel)
+    if mode == "tcp_refused":
+        assert not channel.recv(1)
+        return
+    actual = display_request(channel, dynamic=False)
+    assert actual == preset * 2, ("Initial virtual display", actual, preset * 2)
+    setup(channel, mode)
+    if mode == "tcp_multi":
+        channel.sendall(update(display_layout(0xffffffff, 16, 8)))
+        assert not channel.recv(1)
+        return
+    if mode == "tcp_timeout":
+        sock.settimeout(9)
+        assert not channel.recv(1)
+        return
+
+    def pixels(w, h, color, y=0):
+        data = zlib.compress(pack("<I", color) * (w * h))
+        return update(rect(0, y, w, h, 6, counted(data)))
+
+    # The old physical screen must never be shown. Send the first layout
+    # and a stale full picture before the dynamic mode has been confirmed.
+    channel.sendall(single(*preset, *preset) + pixels(*preset, 0x123456))
+    assert display_request(channel) == preset * 2
+
+    def confirm(w, h, lw, lh, delay=interval):
+        channel.sendall(compact_layout(w, h, lw, lh, True))
+        assert read(channel, 10) == pack(">BB4H", 3, 0, 0, 0, w, h)
+        assert read(channel, 16) == pushing(w, h, delay)
+
+    if mode == "tcp_slow_start":
+        time.sleep(.55)
+    confirm(*preset, *preset)
+    if mode == "tcp_partial":
+        channel.sendall(pixels(preset[0], 8, 0xff))
+        assert read(channel, 10) == pack(">BB4H", 3, 0, 0, 0, *preset)
+        sock.settimeout(9)
+        assert not channel.recv(1)
+        return
+    if mode == "tcp_pacing":
+        # The prestaged full update is still arriving after 250 ms. A second
+        # full request would enqueue another screen ahead of the next click.
+        screen = pixels(*preset, 0x336699)
+        for i in range(0, len(screen), 900):
+            channel.send_record(screen[i:i + 900])
+            time.sleep(.075)
+    else:
+        channel.sendall(pixels(*preset, 0x336699))
+    if ready:
+        ready(channel, confirm, pixels)
+        return
+    assert display_request(channel) == (800, 600, 400, 300)
+    channel.sendall(pixels(16, 8, 0x123456))
+    if mode == "tcp_resize_timeout":
+        sock.settimeout(9)
+        assert not channel.recv(1)
+        return
+    confirm(800, 600, 400, 300)
+    channel.sendall(pixels(800, 300, 0xff00))
+    time.sleep(.06)
+    channel.sendall(pixels(800, 300, 0xff, 300))
+    assert read(channel, 12) == b"".join(pack(">BBHH", 5, b, 799, 599) for b in (1, 0))
+
+
 def exercise(conn, mode, folder):
+    if mode == "tcp_pacing":
+        def busy(channel, confirm, pixels):
+            # Fragment four large rectangles. Their transfer time, not the
+            # initial full frame or time spent idle, must slow future pushes.
+            sock = channel.sock
+            sock.settimeout(3)
+            for i in range(4):
+                data = update(rect(20, 20, 125, 100, 0, bytes([i]) * 50000))
+                channel.send_record(data[:1000])
+                time.sleep(.080)
+                channel.send_record(data[1000:])
+            push = read(channel, 16)
+            delay = unpack(">I", push[4:8])[0]
+            assert 80000 <= delay <= 250000 and push == pushing(1600, 900, delay), push
+            # Each pair of slow updates can tighten the limit. Check the
+            # second subscription, if any, and require that one on resume.
+            head = read(channel, 1)
+            if head == b"\x09":
+                push = head + read(channel, 15)
+                latest = unpack(">I", push[4:8])[0]
+                assert latest % 10000 == 0, latest
+                assert delay + 20000 <= latest <= 250000 and push == pushing(1600, 900, latest), push
+                head = read(channel, 1)
+            click = head + read(channel, 11)
+            assert click == b"".join(pack(">BBHH", 5, b, 499, 450) for b in (1, 0)), click
+            assert read(channel, 16) == pushing(1600, 900, 0xffffffff)
+            assert read(channel, 10) == pack(">BB4H", 3, 1, 0, 0, 1600, 900)
+            assert read(channel, 16) == push
+            channel.sendall(pixels(4, 4, 0x4488))
+            time.sleep(.08)
+
+        return virtual_display(conn, mode, (1600, 900), busy)
+    if mode.startswith("tcp_"):
+        return virtual_display(conn, mode, interval=80000)
     if mode in ("idle", "recover", "link_timeout"):
         return check_link(conn, mode)
     if mode in ("display_remove", "display_invalid", "display_unconfirmed"):
@@ -315,6 +421,7 @@ def exercise(conn, mode, folder):
         assert read(conn, 6) == pack(">BBHH", 5, 0, 100, 100)
         show(42, 800, 450, 800 / 1920)
         assert read(conn, 6) == pack(">BBHH", 5, 0, 240, 240)
+        assert read(conn, 6) == pack(">BBHH", 5, 0, 1919, 1079)
         for quality in ("full", "adaptive"):
             encodings(conn, quality)
             assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 800, 450)

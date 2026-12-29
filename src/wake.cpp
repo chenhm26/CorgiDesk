@@ -8,8 +8,11 @@ std::wstring wakeHardware(const SocketAddresses& socket) {
 }
 
 bool sendWakePacket(const WakePacket& packet) {
-    WSADATA data{};
-    if (WSAStartup(MAKEWORD(2, 2), &data)) return false;
+    try {
+        ensureWinsock();
+    } catch (Failure) {
+        return false;
+    }
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     BOOL yes = TRUE;
     sockaddr_in destination{};
@@ -21,7 +24,6 @@ bool sendWakePacket(const WakePacket& packet) {
         sendto(s, reinterpret_cast<const char*>(packet.data()), int(packet.size()), 0,
                reinterpret_cast<sockaddr*>(&destination), sizeof(destination)) == int(packet.size());
     if (s != INVALID_SOCKET) closesocket(s);
-    WSACleanup();
     return sent;
 }
 

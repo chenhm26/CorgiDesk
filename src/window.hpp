@@ -25,8 +25,12 @@ namespace fit {
 constexpr UINT refreshPalette = WM_APP + 51;
 
 struct ClipSettings {
-    bool enabled{}, shortcuts = true;
+    ClipboardScope scope{ClipboardScope::Off};
+    bool shortcuts = true;
     bool macKeys{}, available{};
+    bool enabled() const { return scope != ClipboardScope::Off; }
+    bool textOnly() const { return scope == ClipboardScope::Text; }
+    bool full() const { return scope == ClipboardScope::All; }
 };
 
 class Window;
@@ -67,7 +71,9 @@ private:
         RecentRow, RemoveRow = RecentRow + History::limit, RecentEnd = RemoveRow + History::limit,
         FilePanel, CancelFiles, BackToReview, UseFolder, ReviewTarget, Details, Standard,
         Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, Tasks, DisconnectOptions,
-        Settings, Help, Language, StandardMode, CtrlInfo, CopyKeys, TestConnection,
+        Settings, Help, Language, StandardMode, CtrlInfo, CopyKeys, TestConnection, TcpVirtual, VirtualDisplay, RetryTcp,
+        CustomizeModes, UseRecommendation, QuickText, UserHelp, LoginOptions, MyMacs, OpenFolder,
+        RememberPassword, ChangePassword, RemovePassword, ControlMac, WatchMac, ClearHomeFilter, HomeSearch = 199,
         Search = 200, DevicesHome, SaveDevice, Favorites, MyDevices, DeviceHistory, Nearby,
         NewConnection, CheckDevices, PreviousPage, NextPage, DeviceBack, ClearHistory,
         DeviceRow, StarRow = DeviceRow + 4, EditRow = StarRow + 4, MoreRow = EditRow + 4,
@@ -79,6 +85,8 @@ private:
     static constexpr int homeWidth = 840, homeHeight = 554, headerHeight = 72, barHeight = 54;
     static constexpr int mediumBar = 940, wideBar = 1180;
     static constexpr int fieldTop = 170, fieldHeight = 38, fieldStep = 78, valueLeft = 74, formRight = 402;
+    static constexpr int loginShift = 304, splitLeft = 344, splitRight = 800, splitValue = 480;
+    static constexpr int splitTop = 174, splitStep = 47;
     static constexpr UINT sessionEvent = WM_APP + 50, scanEvent = WM_APP + 52, reviewEvent = WM_APP + 53;
     static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4, lookupTimer = 5, updateTimer = 6, displayTimer = 7;
     static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -138,6 +146,8 @@ private:
     void toggleChimes();
     void playChime(bool connected) const;
     const std::wstring preferences = localFile(L"preferences.ini", false);
+    bool preferHardwareDecode = preferences.empty() || GetPrivateProfileIntW(L"Interface", L"HardwareDecode", 1, preferences.c_str());
+    bool askLockOnLeave = !preferences.empty() && GetPrivateProfileIntW(L"Interface", L"AskLockOnLeave", 0, preferences.c_str());
     bool chimes = !preferences.empty() && GetPrivateProfileIntW(L"Interface", L"Chimes", 0, preferences.c_str());
     UINT themeMode = preferences.empty() ? 0 : GetPrivateProfileIntW(L"Interface", L"Theme", 0, preferences.c_str());
     Palette ui = lightTheme;
@@ -174,8 +184,13 @@ private:
     void nameFields(bool clear = false);
     std::wstring toolName(Id id) const;
     void drawLogin();
+    void drawMacList();
+    void drawLoginFields();
+    void drawSetup();
     void drawConnectionModes();
-    void drawPicturePresets();
+    void drawConnectionSummary(Profile choice);
+    void drawUseRecommendation(float y);
+    void drawChoice(Id id, Rect r, const wchar_t* name);
     void drawPreferences();
     void drawHistory();
     static std::wstring getText(HWND edit);
@@ -188,8 +203,13 @@ private:
     void deviceAction(Id id);
     Device formDevice() const;
     void restoreDevice();
-    Window* reusableSession(const Device& item, bool sharing) const;
+    Window* reusableSession(const Device& item, bool sharing, bool virtualTcp = false) const;
     void selectDevice(const Device& item);
+    void focusNextLoginField();
+    void listMacs(bool preselect, bool refresh = false);
+    static std::wstring deviceTime(std::time_t time, bool date);
+    void expandLogin();
+    void chooseMac(const Device& item);
     void editDevice(Device item, bool existing);
     void forgetDevice(const Device& item);
     void removeRecent(std::wstring target);
@@ -210,8 +230,9 @@ private:
     std::vector<std::wstring> checking;
     Id devicePage = Empty;
     size_t rowOffset{};
-    HWND search{};
-    bool deviceError{};
+    HWND search{}, homeSearch{};
+    void filterHome();
+    bool deviceError{}, macList{}, userHelp{}, filteredOut{};
     std::wstring displayName, sessionAlias, endpointLabel;
     // A saved address with no saved account is distinct from a new opt-in.
     std::optional<std::wstring> historyAccount;
@@ -230,6 +251,22 @@ private:
     void restoreAccount();
     void showPassword(bool visible);
     void clearPassword();
+    void resetLogin();
+    void selectLogin();
+    void passwordAction(Id id);
+    bool confirmPassword(const Device& item);
+    void drawPasswordChoice(float x, float y, float right);
+    void drawSplitFields();
+    void finishPassword();
+    std::optional<DeviceLogin> loginChoice;
+    bool useSaved{}, rememberPassword{};
+    struct PendingPassword {
+        std::array<char, 64> bytes{};
+        size_t size{};
+        bool protect(std::string_view pass);
+        void clear();
+        ~PendingPassword() { clear(); }
+    } pendingPassword;
     void drawBar();
     static constexpr UINT focusTools = 0x2100;
     void updateSystemMenu();
@@ -293,7 +330,7 @@ private:
     void composeText();
     int chooseTransfer(bool busy);
     void transferMenu();
-    const wchar_t* transferRestriction() const;
+    const wchar_t* transferRestriction(bool media = false) const;
     void beginSession();
     bool reviewTarget(bool connecting);
     void testConnection();
@@ -309,15 +346,18 @@ private:
         ConnectionProgress progress;
         Failure failure{};
         Profile profile{};
-        bool highPerformance{}, interrupted{};
+        bool highPerformance{}, tcpVirtual{}, interrupted{}, waiting{};
         Point dimensions{};
         int zoom{};
         std::wstring rate;
         CodecStatus codec;
+        uint64_t rttUs{}, decodeUs{}, updateMs{}, published{}, drawn{};
+        uint32_t pushIntervalUs{}, reorderWaitMs{};
+        uint64_t received{}, missing{}, recovered{}, units{}, requests{}, waitingMs{}, recoveryMs{};
     };
     struct Resume {
         Profile profile, activeProfile;
-        bool highPerformance, lossless;
+        bool highPerformance, tcpVirtual, lossless;
         uint32_t screen;
         int limit;
         double zoom;
@@ -327,6 +367,7 @@ private:
     double restoreZoom{};
     bool unfinishedTransfer{};
     Report report(Failure failure);
+    std::wstring diagnosticText(const Report& data) const;
     void showDiagnostics();
     void restorePicture();
     void checkSession();
@@ -370,9 +411,12 @@ private:
     bool keyboard(MSG& msg);
     void startClipboard();
     void configureClipboard();
+    bool canToggleText() const;
+    void toggleTextSharing();
+    void describeSharing();
     bool clipboardShortcut(shortcut::Action id);
     void transferText(bool upload, bool paste = false);
-    void offerMacText(std::string text);
+    bool acceptCopyRead(const ClipResult& result, bool inTime);
     void pasteIntoMac();
     bool clipboardReadCurrent(uint64_t revision, DWORD sequence);
     void sendClipboardImage(DWORD sequence, bool paste);
@@ -393,6 +437,7 @@ private:
     void finishDrop(ClipResult result);
     void scanFiles();
     void showTasks();
+    void openTransferFolder(const TransferItem& item);
     void cancelItems(const TransferItems& selectedItems);
     void retryFiles(std::shared_ptr<TransferBatch> batch, TransferItems items);
     void showFileManager(std::vector<std::string> paths = {});
@@ -426,6 +471,8 @@ private:
     void nextFile();
     void updateFileMeter(uint64_t now);
     void drawFileMeter();
+    void drawSavedDownload();
+    std::weak_ptr<TransferItem> savedDownload;
     FileMeter fileMeter;
     std::wstring fileTitle, fileDetails;
     std::shared_ptr<TransferBatch> activeBatch;
@@ -434,9 +481,14 @@ private:
     std::stop_source stopDownloadOnInput{std::nostopstate};
     void nativeResult(ClipResult result, bool toClipboard = false);
     bool richTransfer{};
-    enum class NoticeKind { General, Display, Drop };
+    enum class NoticeKind { General, Display, Drop, FilesReady, DownloadSaved };
+    bool fileCompletionNotice() const {
+        return noticeKind == NoticeKind::FilesReady || noticeKind == NoticeKind::DownloadSaved;
+    }
     void clipNotice(const wchar_t* text, NoticeKind kind = NoticeKind::General);
+    void showNotice();
     void clipStatus(ClipCode code);
+    void suggestFinderCopy(ClipCode reason);
 
     HWND hwnd{}, address{}, username{}, password{};
     HFONT font{};
@@ -458,9 +510,13 @@ private:
     DWORD clipSequence{};
     uint64_t inputRevision{};
     uint64_t noticeUntil{}, transferDeadline{};
-    bool leftCtrlDown{}, pasteOnSuccess{}, pendingCopy{};
-    enum class TextCopy { None, First, Recheck } textCopy{};
-    std::optional<size_t> lastMacText, offeredText;
+    bool leftCtrlDown{}, pasteOnSuccess{}, textPasteRequested{}, pendingCopy{};
+    struct CopyCheck {
+        uint64_t readAfter{};
+        std::vector<size_t> before;
+        bool retried{};
+    };
+    std::optional<CopyCheck> copyCheck;
     bool allowFinderKey{};
     std::vector<std::string> finderNames;
     std::wstring host, error, stats, rate, codec;
@@ -471,7 +527,47 @@ private:
     std::vector<Hit> buttons;
     Id hover = Empty, pressed = Empty, focus = Empty, invalidField = Empty;
     Profile profile = Profile::Balanced;
-    bool highPerformance{};
+    bool highPerformance{}, tcpVirtual{};
+    bool autoProfile = true, customizeModes{};
+    // Per connection form only. Address edits reset this, network changes invalidate it.
+    struct {
+        uint64_t network{};
+        std::optional<uint64_t> responseMs;
+        bool slowUpdates{};
+    } advice;
+    bool hasAdvice() const {
+        return advice.responseMs && advice.network && advice.network == workspace.network.current();
+    }
+    Profile suggestion() const {
+        if (!hasAdvice()) return Profile::Balanced;
+        return recommendedProfile(*advice.responseMs, virtualSession(), advice.slowUpdates);
+    }
+    Profile selectedProfile() const {
+        return autoProfile && !session ? suggestion() : profile;
+    }
+    const wchar_t* profileName(Profile choice) const {
+        return choice == Profile::Bandwidth ? tr(L"省流量", L"Low bandwidth") :
+               choice == Profile::Local ? tr(L"局域网", L"Local network") : tr(L"均衡", L"Balanced");
+    }
+    bool virtualSession() const { return highPerformance || tcpVirtual; }
+    Id selectedChoice(Id id) const {
+        switch (id) {
+        case WatchMac: case ControlMac: return readOnly ? WatchMac : ControlMac;
+        case StandardMode: case VirtualDisplay: return virtualSession() ? VirtualDisplay : StandardMode;
+        case TcpVirtual: case HighPerformance: return highPerformance ? HighPerformance : TcpVirtual;
+        case Balanced: case Bandwidth: case Local: {
+            const auto choice = selectedProfile();
+            return choice == Profile::Balanced ? Balanced : choice == Profile::Bandwidth ? Bandwidth : Local;
+        }
+        default: return id;
+        }
+    }
+    const wchar_t* modeName(bool tcp, bool performance) const {
+        return tcp ? tr(L"虚拟屏幕 · 兼容 TCP", L"Virtual display · Compatible TCP") :
+            performance ? tr(L"虚拟屏幕 · 高性能 UDP", L"Virtual display · High Performance UDP") :
+                          tr(L"共享原屏", L"Share Mac screen");
+    }
+    const wchar_t* modeName() const { return modeName(tcpVirtual, highPerformance); }
     bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
     bool rememberAddress{}, rememberAccount{}, hasAccount{}, reveal{}, readOnly{}, macKeys = true, shareClipboard{};
     bool explainCtrl{}, copyKeys = true;

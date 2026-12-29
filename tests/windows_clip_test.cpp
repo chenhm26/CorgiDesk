@@ -64,6 +64,16 @@ static void files(HWND owner) {
         CHECK(!validLocalName(name));
 }
 
+static void cacheFile(ClipboardFiles& cache, const std::wstring& path, std::string_view data) {
+    auto raw = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, nullptr,
+                           CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(raw != INVALID_HANDLE_VALUE);
+    DiskHandle file(raw);
+    DWORD written{};
+    CHECK(WriteFile(raw, data.data(), DWORD(data.size()), &written, nullptr) && written == data.size());
+    cache.recordFile(path, raw);
+}
+
 static void publishFiles(HWND owner) {
     namespace fs = std::filesystem;
     auto old = GetClipboardSequenceNumber();
@@ -73,11 +83,7 @@ static void publishFiles(HWND owner) {
         ClipboardFiles cache({L"测试 1.txt", L"second.bin"});
         copied = cache.files();
         CHECK(copied.size() == 2);
-        for (const auto& path : copied) {
-            std::ofstream output(fs::path(path), std::ios::binary);
-            output << "local data";
-            CHECK(output.good());
-        }
+        for (const auto& path : copied) cacheFile(cache, path, "local data");
         CHECK(writeWindowsFiles(owner, old, copied) == ClipCode::Changed);
         CHECK(readWindowsText(owner).text == "new selection");
         CHECK(writeWindowsFiles(owner, GetClipboardSequenceNumber(), copied) == ClipCode::File);
@@ -144,7 +150,7 @@ static void folderCopy(HWND owner) {
         handle.reset();
         tree->publish(roots.front(), true);
         cache.retain(std::move(tree));
-        std::ofstream(fs::path(roots.back())) << "abc";
+        cacheFile(cache, roots.back(), "abc");
         CHECK(writeWindowsFiles(owner, GetClipboardSequenceNumber(), roots) == ClipCode::File);
         CHECK(readWindowsFiles(owner) == roots);
         auto scanned = scanUpload(roots.front());

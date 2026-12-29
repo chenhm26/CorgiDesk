@@ -41,9 +41,19 @@ def exercise(proc, server):
             assert user.PostMessageW(window, WM_KEYDOWN, 0xe5, flags | (1 << 30))
         assert user.PostMessageW(window, WM_KEYUP, vk, flags | (3 << 30))
 
+    def packet(size):
+        first = read(peer, 1)
+        if first == b"\x03":
+            # A long composition can outlast the five-second idle check.
+            probe = first + read(peer, 9)
+            assert probe == pack(">BB4H", 3, 0, 0, 0, 1, 1), probe.hex()
+            peer.send_record(FRAME)
+            first = read(peer, 1)
+        return first + read(peer, size - 1)
+
     def expect_key(symbol):
         expected = b"".join(pack(">BBxxI", 4, down, symbol) for down in (1, 0))
-        actual = read(peer, 16)
+        actual = packet(8) + packet(8)
         assert expected == actual, (expected.hex(), actual.hex())
 
     with closing(server.accept()[0]) as sock:
@@ -90,20 +100,20 @@ def exercise(proc, server):
         commit("禁止")
         check_disabled(window, "ime")
         key(window, 0x79)
-        assert read(peer, 8) == bytes.fromhex("0a0000000a000001")
+        assert packet(4) + packet(4) == bytes.fromhex("0a0000000a000001")
         compose()
         processed_key(0x79, repeat=True)  # Pinyin already consumed F10.
-        assert read(peer, 4) == bytes.fromhex("0a000000")
+        assert packet(4) == bytes.fromhex("0a000000")
         commit("禁止")
         key(window, 0x79)
-        assert read(peer, 4) == bytes.fromhex("0a000001")
+        assert packet(4) == bytes.fromhex("0a000001")
         # Microsoft Pinyin leaves only WM_SYSKEYUP during composition.
         compose()
         send(window, 0x105, 0x79, 0xc0440001)
         commit("禁止")
         send(window, 0x105, 0x79, 0xc0440001)  # Cannot turn control back on.
         key(window, 0x79)
-        assert read(peer, 8) == bytes.fromhex("0a0000000a000001")
+        assert packet(4) + packet(4) == bytes.fromhex("0a0000000a000001")
         compose()
         commit("\ud83d")
         compose()
@@ -130,10 +140,10 @@ def exercise(proc, server):
         expect_key(0x01000000 | ord("好"))
         compose()
         processed_key(0x71, repeat=True)
-        assert read(peer, 4) == bytes.fromhex("0a000000")
+        assert packet(4) == bytes.fromhex("0a000000")
         commit("禁止")
         key(window, 0x71)
-        assert read(peer, 4) == bytes.fromhex("0a000001")
+        assert packet(4) == bytes.fromhex("0a000001")
         assert 8 in menu_items(window, "ime", checked=True)
         assert menu_items(window, "ime", select=9) in ("Mac 输入法", "Mac input method")
         assert 8 not in menu_items(window, "ime", checked=True)
@@ -257,9 +267,9 @@ def exercise(proc, server):
         # Sharing is revoked by view-only. Re-enabling control and sharing
         # must not restore clipboard input without a fresh selection.
         key(window, 0x71)
-        assert read(peer, 4) == bytes.fromhex("0a000000")
+        assert packet(4) == bytes.fromhex("0a000000")
         key(window, 0x71)
-        assert read(peer, 4) == bytes.fromhex("0a000001")
+        assert packet(4) == bytes.fromhex("0a000001")
         restore_sharing(window)
         assert 8 in menu_items(window, "ime", checked=True)
         compose()

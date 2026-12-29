@@ -69,7 +69,11 @@ bool PrivateFile::read(std::wstring& text, bool acceptLegacy) {
 
 bool PrivateFile::write(std::wstring data) {
     if (!lock) return false;
-    if (data.empty()) return !exists || DeleteFileW(path.c_str());
+    if (data.empty()) {
+        if (exists && !DeleteFileW(path.c_str())) return false;
+        exists = false;
+        return true;
+    }
     if (data.size() > 500000) return false;
     DATA_BLOB input{DWORD(data.size() * sizeof(wchar_t)), reinterpret_cast<BYTE*>(data.data())};
     Blob encrypted;
@@ -88,8 +92,10 @@ bool PrivateFile::write(std::wstring data) {
     bool ready = output && WriteFile(raw, encrypted.data.pbData, encrypted.data.cbData, &written, nullptr) &&
                  written == encrypted.data.cbData && FlushFileBuffers(raw);
     output.reset();
-    if (ready && MoveFileExW(temp, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (ready && MoveFileExW(temp, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        exists = true;
         return true;
+    }
     DeleteFileW(temp);
     return false;
 }

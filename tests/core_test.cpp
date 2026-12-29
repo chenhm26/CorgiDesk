@@ -62,6 +62,52 @@ void reachesAllCorners() {
     CHECK(v.bounds() == Box(220, 280, 2560, 1440));
 }
 
+void remembersOnlyRecognizableScreensInThisSession() {
+    Viewport v;
+    v.resize(1000, 700);
+    v.present(3840, 1080, {1, 0});
+    v.zoom(1.25, {500, 350});
+    v.pan(173, -119);
+    auto combined = v.bounds();
+    auto combinedClick = v.remote(300, 430);
+    v.present(1920, 1080, {1, 14});
+    CHECK(v.fit());
+    v.original();
+    v.pan(-270, 110);
+    auto first = v.bounds();
+    auto click = v.remote(8, 9);
+    v.present(1920, 1080, {1, 42}); // Same pixel size, different display.
+    CHECK(v.fit());
+    v.zoom(2.5, {600, 450});
+    auto second = v.bounds();
+    v.present(1920, 1080, {1, 14});
+    CHECK(!v.fit() && v.bounds() == first && v.remote(8, 9) == click);
+    v.present(3840, 1080, {1, 0});
+    CHECK(v.bounds() == combined && v.remote(300, 430) == combinedClick);
+    v.adapt();
+    v.present(1920, 1080, {1, 42});
+    CHECK(v.bounds() == second);
+    v.resize(1100, 800);
+    v.present(1920, 1080, {1, 14});
+    CHECK(v.remote(58, 59) == click);
+    v.present(3840, 1080, {1, 0});
+    CHECK(v.fit()); // F8 reset only this screen.
+    v.present(1280, 720, {1, 42});
+    CHECK(v.fit()); // Remote geometry changed.
+    v.original();
+    v.present(1920, 1080, {2, 14});
+    CHECK(v.fit()); // A screen was removed or rearranged.
+    v.zoom(2, {400, 400});
+    v.present(1920, 1080, {});
+    CHECK(v.fit());
+    v.present(1920, 1080, {2, 14});
+    CHECK(v.fit());
+    v.original();
+    v.desktop(0, 0);
+    v.present(1920, 1080, {2, 14});
+    CHECK(v.fit()); // A new connection can reuse both revision and display ID.
+}
+
 void zoomPreservesAnchor() {
     Viewport v;
     CHECK(!v.remote(0, 0));
@@ -160,24 +206,48 @@ void iconFeedback() {
 
 void audioStatusMatchesEachReport() {
     CodecStatus live{.encoding = 123, .hardware = true, .mediaActive = true};
-    CHECK(live.label() == L"Apple H.264   GPU");
+    CHECK(live.audioState() == AudioState::Waiting);
+    CHECK(live.label() == L"Apple H.264   GPU render");
+    CHECK(live.decoder() == L"Software decode");
+    live.hardwareDecode = true;
+    live.hardware = false;
+    CHECK(live.decoder() == L"D3D11 hardware decode");
+    CHECK(live.label(true) == L"Apple H.264   CPU 绘制");
+    live.hardware = true;
     live.audioFrames = 1;
+    // A packet decoded while muted does not prove there is a working speaker.
+    CHECK(live.audioState() == AudioState::Waiting);
+    CHECK(live.label() == L"Apple H.264   GPU render");
+    live.output = AudioState::Playing;
     const auto playing = live;
+    CHECK(playing.audioState() == AudioState::Playing);
+    live.output = AudioState::OutputError;
+    CHECK(live.audioState() == AudioState::OutputError);
+    CHECK(live.label() == L"Apple H.264   GPU render");
+    live.muted = true;
+    CHECK(live.audioState() == AudioState::Muted);
+    live.muted = false;
+    live.output = AudioState::Playing;
+    CHECK(live.audioState() == AudioState::Playing);
     live.soundError = true;
     const auto failed = live;
+    CHECK(failed.audioState() == AudioState::Unavailable);
     live.muted = true;
     live.soundError = false;
-    CHECK(live.label() == L"Apple H.264   GPU");
+    CHECK(live.label() == L"Apple H.264   GPU render");
     live.muted = false;
-    CHECK(live.label() == L"Apple H.264 + AAC   GPU");
-    CHECK(failed.soundError && failed.label() == L"Apple H.264   GPU");
-    CHECK(!playing.soundError && playing.label() == L"Apple H.264 + AAC   GPU");
+    CHECK(live.label() == L"Apple H.264 + AAC   GPU render");
+    CHECK(failed.soundError && failed.label() == L"Apple H.264   GPU render");
+    CHECK(!playing.soundError && playing.label() == L"Apple H.264 + AAC   GPU render");
     live.hardware = false;
     live.encoding = 100;
-    CHECK(live.label() == L"Apple HEVC + AAC   CPU");
+    CHECK(live.decoder() == L"Media Foundation");
+    CHECK(live.label() == L"Apple HEVC + AAC   CPU render");
     live.mediaActive = false;
+    CHECK(live.decoder().empty());
     live.encoding = 1011;
-    CHECK(live.label() == L"Apple DCT   CPU");
+    CHECK(live.label() == L"Apple DCT   CPU render");
+    CHECK(live.label(true) == L"Apple DCT   CPU 绘制");
 }
 
 void scrollPreservesSmallMovements() {
@@ -220,6 +290,7 @@ int main() {
         fitsEveryPixel();
         virtualDisplayMatchesPhysicalWindow();
         reachesAllCorners();
+        remembersOnlyRecognizableScreensInThisSession();
         zoomPreservesAnchor();
         positionsInputInsideVisibleDesktop();
         handlesUnusualAspectRatios();

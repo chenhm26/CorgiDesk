@@ -15,6 +15,7 @@ public:
 
     void open(const Endpoint& endpoint, int cancel);
     void wait(int input, uint32_t timeout);
+    uint64_t roundTripUs() const;
     bool receive(apple::Buffer& input);
     void sendPending(apple::Buffer& output);
 

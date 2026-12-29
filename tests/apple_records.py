@@ -74,13 +74,16 @@ class Records:
         result, self.pending = self.pending[:n], self.pending[n:]
         return result
 
-    def send_record(self, payload, corrupt=False, slow=False):
+    def record(self, payload, corrupt=False):
         body = pack(">H", len(payload)) + payload + bytes((-len(payload) - 22) % 16)
         digest = sha1(pack(">I", self.tx) + body).digest()
         self.tx += 1
         encrypted = aes(self.key, body + (bytes(20) if corrupt else digest), self.iv_out)
         self.iv_out = encrypted[-16:]
-        wire = pack(">H", len(encrypted)) + encrypted
+        return pack(">H", len(encrypted)) + encrypted
+
+    def send_record(self, payload, corrupt=False, slow=False):
+        wire = self.record(payload, corrupt)
         if slow:
             # A single encrypted record spanning multiple network reads.
             for i in range(0, len(wire), 4000):

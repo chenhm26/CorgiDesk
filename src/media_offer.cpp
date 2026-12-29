@@ -148,12 +148,12 @@ Keys::Keys() {
 
 Keys::~Keys() { SecureZeroMemory(this, sizeof(*this)); }
 
-std::string display(DisplayMode mode) {
-    // A single resizable display, including the initial fixed-size preset.
+std::string display(DisplayMode mode, bool dynamic) {
+    // TCP virtual sessions request a fixed display first, then enable resizing.
     // Dynamic descriptor fields per OrchardScreen (see THIRD_PARTY.md).
     std::string descriptor = be16(156 + 28) + "CorgiDesk";
     descriptor.resize(122, 0);
-    descriptor += be32(1) + be32(4);
+    descriptor += be32(dynamic ? 1 : 0) + be32(4);
     for (int points : {mode.logical.x, mode.logical.y})
         descriptor += be32(std::bit_cast<uint32_t>(float(points * 25.4 / 132.0)));
     descriptor += be32(3840) + be32(2160) + be32(0) + be32(0) + be16(1);

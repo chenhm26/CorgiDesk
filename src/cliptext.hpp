@@ -17,11 +17,12 @@ inline constexpr size_t clipLimit = 64 * 1024;
 inline constexpr size_t imageLimit = 12 * 1024 * 1024;
 inline constexpr size_t fileCountLimit = 256;
 inline constexpr uint64_t fileLimit = UINT32_MAX;
-enum class PasteType { Text, Image, Path, Copy };
+enum class ClipboardScope { Off, Text, All };
+enum class PasteType { Text, Image, Path, Copy, TextOnly };
 enum class ClipCode {
     Text, Sent, Empty, Invalid, TooLarge, Unsupported, Failed, Timeout, Busy, Changed,
     Mismatch, Image, ImageSent, Path, File, FileSent, Exists, TooMany, InvalidFile, FinderName,
-    TreeLimit, SourceChanged, DiskSpace, StoppedForInput, DropTarget
+    TreeLimit, SourceChanged, DiskSpace, StoppedForInput, DropTarget, NeedsTransfer
 };
 
 struct ClipResult {

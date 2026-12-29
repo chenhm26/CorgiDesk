@@ -7,6 +7,10 @@
 
 namespace fit {
 
+bool openWindowsFolder(HWND owner, const std::wstring& path) {
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+}
+
 namespace {
 struct ClipboardLock {
     explicit ClipboardLock(HWND owner) : open(OpenClipboard(owner) != FALSE) {}
@@ -99,9 +103,10 @@ std::vector<std::wstring> readWindowsFiles(HWND owner) {
     return droppedPaths(static_cast<HDROP>(GetClipboardData(CF_HDROP)));
 }
 
-ClipResult readWindowsText(HWND owner) {
+ClipResult readWindowsText(HWND owner, bool textOnly) {
     ClipboardLock lock(owner);
     if (!lock.open) return {ClipCode::Busy};
+    if (textOnly && (hasWindowsFiles(owner) || hasWindowsScreenshot(owner))) return {ClipCode::NeedsTransfer};
     if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return {ClipCode::Empty};
     auto memory = GetClipboardData(CF_UNICODETEXT);
     if (!memory) return {ClipCode::Empty};

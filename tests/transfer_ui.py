@@ -38,9 +38,20 @@ def exercise(proc, server, folder):
                 first = read(conn, 1)
             return first + read(conn, size - 1)
 
+        last_picture = time.monotonic()
+
         def picture(*extra):
+            nonlocal last_picture
+            now = time.monotonic()
             conn.send_record(update(*extra, rect(0, 0, 16, 8, 0, bytes(512))))
-            assert packet(10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
+            response = packet(10)
+            if response == pack(">BB4H", 3, 0, 0, 0, 1, 1):
+                # The full refresh also answers an idle probe queued while
+                # a local dialog was open. Still require the next request.
+                assert now - last_picture >= 4.9
+                response = packet(10)
+            assert response == pack(">BB4H", 3, 1, 0, 0, 16, 8), response.hex()
+            last_picture = now
 
         picture(display_layout(14, 16, 8))
         wait_for_desktop(window)
@@ -361,6 +372,10 @@ def exercise(proc, server, folder):
         message(100)
         message(101)
         assert message(102)[0] == tx
+        assert message(102)[0] == tx
+        assert packet(10) == pack(">BB4H", 3, 0, 0, 0, 1, 1)
+        # Omit this one-pixel response. The warm-up must expire, and a
+        # cancellation must still pass through the stalled connection.
         time.sleep(1.1)
         pixel = snapshot(window, "transfer-progress")
         x = width // 2 + round(219 * scale)
@@ -420,6 +435,7 @@ def exercise(proc, server, folder):
         snapshot(dialog, "review-dates")
         send(user.GetDlgItem(dialog, 2), 0xf5, 0, 0)
         wait_for(lambda: not user.IsWindow(dialog))
+        picture()  # No data from either cancelled folder review.
         (tree / "a-first" / "inner" / "empty").rmdir()
         (tree / "a-first" / "inner").rmdir()
         (tree / "a-first").rmdir()
@@ -444,9 +460,16 @@ def exercise(proc, server, folder):
             dated = tree / (f"{index:03d}-" + "x" * 116)
             (dated / "empty").rmdir()
             dated.rmdir()
+        picture()  # End the paged review with a known live screen.
         paste(True, target)
-        acknowledge(receive("one file.bin", target))
+        first = receive("one file.bin", target)
+        # No other traffic while the Mac considers this item. A five-second
+        # idle probe may precede the next file and must get its own reply.
+        assert packet(10) == pack(">BB4H", 3, 0, 0, 0, 1, 1)
+        picture()
+        acknowledge(first)
         tx, destination = message(2)
+        assert tx != first
         assert destination.endswith(target.encode() + b"\0")
         assert message(100) == (tx, pack(">II5QI", 0, 0, 0, 0, 1, 0, 2, 0))
         for kind, name, depth in [(2, "资料", 0), (2, "中文", 1), (1, "零.txt", 2)]:
