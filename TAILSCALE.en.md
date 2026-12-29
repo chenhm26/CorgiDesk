@@ -54,7 +54,9 @@ Before leaving, try reconnecting after a lock. Verify locally that authenticatio
 
 We connected Windows 11 to macOS 27.3.1 across networks using Tailscale. On public beta.33, all three High Performance UDP sessions received an H.264 picture. One showed AAC when we enabled sound. We didn't check speaker output. None yielded a usable animation sample after unlock. Two checks showed a stalled picture even though the route remained `direct`.
 
-In a separate Compatible TCP session, a small animation on a 1600 × 900 virtual display reached **29.9 fps**. Median key feedback was **111.5 ms**. TCP carries no Mac audio. We didn't observe a DERP relay, so frame rate and sound over DERP remain untested. [Measurements by route](COMPATIBILITY.md#virtual-display-measurements)
+In a separate Compatible TCP session, a small animation on a 1600 × 900 virtual display reached **29.9 fps**. Median key feedback was **111.5 ms**. TCP carries no Mac audio. [Measurements by route](COMPATIBILITY.md#virtual-display-measurements)
+
+In a later check, the first `tailscale ping` took 341 ms through DERP. The next took 6 ms over a direct route. These times measure network probes only. We didn't test frame rate or sound over a sustained relay.
 
 **Connected but unreachable after a restart?** In one test, registration timed out on the Mac. Check that a user is signed in and you have local help or another way in. Quit and reopen Tailscale on the Mac, wait for both devices to appear online and test again. This restored a direct connection and desktop access in our test.
 

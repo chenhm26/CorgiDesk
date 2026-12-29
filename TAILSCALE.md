@@ -54,7 +54,9 @@ Test-NetConnection -ComputerName $macAddress -Port 5900 -InformationLevel Quiet
 
 Windows 11 和 macOS 27.3.1 跨网使用 Tailscale。公开版 beta.33 三次高性能 UDP 连接都收到 H.264 画面，一次打开声音后显示 AAC，未核对扬声器。解锁后没能完成动画采样。两次复查时路径仍为 `direct`，画面已经停住。
 
-另接一次兼容 TCP 虚拟屏，1600 × 900 的局部动画测到 **29.9 fps**，按键回显中位数 **111.5 ms**，无 Mac 声音。没有测到 DERP 中继，无法据此估算中继帧率或声音。[查看测量方法和其他线路](COMPATIBILITY.md#虚拟屏实测)
+另接一次兼容 TCP 虚拟屏，1600 × 900 的局部动画测到 **29.9 fps**，按键回显中位数 **111.5 ms**，无 Mac 声音。[查看测量方法和其他线路](COMPATIBILITY.md#虚拟屏实测)
+
+复查时，第一次 `tailscale ping` 经 DERP 中继，用时 341 ms，下一次已转为直连，用时 6 ms。这两个值只反映网络探测。没有在持续中继下测到帧率或声音。
 
 **重启后显示已连接，但实际连不上**　一次实测中，Mac 客户端报告注册超时。确认 Mac 已登录，且有现场协助或其他入口后，退出并重新打开 Mac 上的 Tailscale，等两端在线再测。这次恢复了直连，随后能进入桌面。
 
