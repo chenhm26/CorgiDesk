@@ -45,7 +45,7 @@ UploadItem::BlockHash readBlock(HANDLE file, uint64_t remaining, std::vector<uin
     sha256_ctx context;
     sha256_init(&context);
     sha256_update(&context, bytes.size(), bytes.data());
-    sha256_digest(&context, hash.size(), hash.data());
+    sha256_digest(&context, hash.data());
     return hash;
 }
 

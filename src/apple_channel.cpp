@@ -7,6 +7,7 @@
 #include <nettle/md5.h>
 #include <nettle/memops.h>
 #include <nettle/sha1.h>
+#include <nettle/version.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
@@ -72,7 +73,11 @@ struct Cipher {
         sha1_init(&context);
         sha1_update(&context, 4, number);
         sha1_update(&context, size, data);
+#if NETTLE_VERSION_MAJOR >= 4
+        sha1_digest(&context, hash);
+#else
         sha1_digest(&context, SHA1_DIGEST_SIZE, hash);
+#endif
         ++sequence;
     }
 };
@@ -169,7 +174,12 @@ bool Channel::login(std::string_view name, std::string_view password) {
     md5_ctx digest;
     md5_init(&digest);
     md5_update(&digest, width, bytes.data());
+    static_assert(std::tuple_size_v<decltype(wrap)> == MD5_DIGEST_SIZE);
+#if NETTLE_VERSION_MAJOR >= 4
+    md5_digest(&digest, wrap.data());
+#else
     md5_digest(&digest, wrap.size(), wrap.data());
+#endif
     eraseBytes(&digest, sizeof(digest));
     Secret<128> account;
     randomBytes(account.data(), account.size());

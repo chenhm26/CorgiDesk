@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
@@ -62,6 +63,27 @@ class VerifyReleaseTests(unittest.TestCase):
             with self.subTest(data=invalid[:8]), self.assertRaises(ValueError):
                 verify_release.check_files(self.root, invalid)
 
+    def test_signature_status_requires_the_trusted_primary_key(self):
+        primary = "A" * 40
+        signing_subkey = "B" * 40
+        rows = (f"[GNUPG:] GOODSIG {signing_subkey[-16:]} CorgiDesk Release\n"
+                f"[GNUPG:] VALIDSIG {signing_subkey} 2026-01-01 1767225600 0 4 0 22 8 00 {primary}\n").encode()
+        verify_release.check_signer(rows, primary)
+        for status in (rows + rows, rows.replace(b"GOODSIG", b"EXPKEYSIG"), rows.replace(b"VALIDSIG", b"ERRSIG"),
+                       rows.replace(primary.encode(), signing_subkey.encode()), rows.split(primary.encode())[0]):
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                verify_release.check_signer(status, primary)
+
+    def test_missing_or_extra_signature_result_is_rejected(self):
+        primary = "A" * 40
+        rows = (f"[GNUPG:] GOODSIG {primary[-16:]} CorgiDesk Release\n"
+                f"[GNUPG:] VALIDSIG {primary} 2026-01-01 1767225600 0 4 0 22 8 00 {primary}\n").encode()
+        for other in (b"BADSIG", b"ERRSIG", b"REVKEYSIG", b"EXPSIG", b"EXPKEYSIG"):
+            with self.subTest(status=other), self.assertRaises(ValueError):
+                verify_release.check_signer(rows + b"[GNUPG:] " + other + b" invalid\n", primary)
+
+
+
     def test_pin_requires_a_full_fingerprint(self):
         self.assertEqual(verify_release.fingerprint("ab " * 20), "AB" * 20)
         for value in ("", "A" * 16, "F" * 39, "z" * 40, "--help"):
@@ -89,6 +111,115 @@ class VerifyReleaseTests(unittest.TestCase):
             spec.loader.exec_module(legacy)
             self.assertEqual(legacy.READMES, ("README.md", "README.en.md"))
             self.assertNotIn("USER_GUIDE.md", legacy.COMMON)
+
+
+class LinuxReleaseTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.linux = self.root / "linux"
+        self.linux.mkdir()
+        self.prefix = f"{package.TAG}-linux-x86_64"
+        self.names = [self.prefix + suffix for suffix in (".deb", ".AppImage")]
+        self.source = {"VERSION": package.VERSION.encode(), "src/example.cpp": b"// example\n"}
+        (self.root / (package.TAG + "-repository.zip")).write_bytes(package.repository_bytes(self.source.items()))
+        (self.root / "SHA256SUMS.txt").write_bytes(b"Windows manifest\r\n")
+        for name in self.names:
+            (self.linux / name).write_bytes(name.encode())
+        self.write_archive(self.source)
+
+    def write_archive(self, contents):
+        with tarfile.open(self.linux / (self.prefix + "-source.tar.gz"), "w:gz") as archive:
+            for name, data in contents.items():
+                item = tarfile.TarInfo(self.prefix + "/" + name)
+                item.size = len(data)
+                archive.addfile(item, io.BytesIO(data))
+        sums = "".join(f"{package.digest(p)}  {p.name}\n" for p in self.linux.iterdir() if p.name != "SHA256SUMS")
+        (self.linux / "SHA256SUMS").write_bytes(sums.encode())
+
+    def test_linux_assets_required_from_first_binary_preview(self):
+        for version, required in (("0.13.0", False), ("0.14.0-beta.9", False),
+                                  ("0.14.0-beta.32", True), ("0.14.0", True), ("0.15.0-beta.1", True)):
+            with self.subTest(version=version):
+                self.assertEqual(package.linux_release(version), required)
+
+    def test_linux_stage_keeps_the_windows_updater_manifest_intact(self):
+        package.stage_linux(self.root, self.linux)
+        self.assertEqual((self.root / "SHA256SUMS.txt").read_bytes(), b"Windows manifest\r\n")
+        sums = (self.root / "SHA256SUMS-linux.txt").read_bytes()
+        self.assertEqual(verify_release.check_linux(self.root, sums, package.TAG), self.names)
+
+    def test_linux_requires_the_same_release_sources(self):
+        for other in ({"VERSION": b"previous"}, dict(self.source, extra=b"unexpected")):
+            self.write_archive(other)
+            with self.assertRaisesRegex(ValueError, "snapshot"):
+                package.stage_linux(self.root, self.linux)
+
+    def test_damaged_linux_artifacts_cannot_be_signed(self):
+        (self.linux / self.names[0]).write_bytes(b"damaged")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            package.stage_linux(self.root, self.linux)
+
+    def test_every_package_and_the_windows_manifest_are_bound(self):
+        package.stage_linux(self.root, self.linux)
+        sums = (self.root / "SHA256SUMS-linux.txt").read_bytes()
+        for name in self.names + ["SHA256SUMS.txt"]:
+            file = self.root / name
+            original = file.read_bytes()
+            file.write_bytes(b"changed")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "SHA-256"):
+                verify_release.check_linux(self.root, sums, package.TAG)
+            file.write_bytes(original)
+
+    def test_linux_rejects_wrong_versions_duplicates_and_missing_entries(self):
+        package.stage_linux(self.root, self.linux)
+        sums = (self.root / "SHA256SUMS-linux.txt").read_bytes()
+        for invalid in (sums + sums, sums.partition(b"\n")[2], sums.replace(b".deb", b".rpm"),
+                        sums.replace(package.TAG.encode(), b"CorgiDesk-v0.1.0")):
+            with self.assertRaises(ValueError):
+                verify_release.check_linux(self.root, invalid, package.TAG)
+
+    def test_linux_requires_its_own_signature(self):
+        package.stage_linux(self.root, self.linux)
+        (self.root / "SHA256SUMS.txt.asc").write_bytes(b"only Windows")
+        with self.assertRaisesRegex(FileNotFoundError, "SHA256SUMS-linux"):
+            verify_release.verify_linux(self.root, "A" * 40, package.TAG)
+
+    def test_single_linux_download_does_not_require_other_binaries(self):
+        package.stage_linux(self.root, self.linux)
+        sums = (self.root / "SHA256SUMS-linux.txt").read_bytes()
+        (self.root / self.names[1]).unlink()
+        (self.root / "SHA256SUMS.txt").unlink()
+        self.assertEqual(verify_release.check_linux(self.root, sums, None, self.names[0]), self.names[:1])
+        with self.assertRaises(ValueError):
+            verify_release.check_linux(self.root, sums, None, "../" + self.names[0])
+
+    def test_publication_requires_all_nine_downloads_for_the_new_preview(self):
+        package.stage_linux(self.root, self.linux)
+        windows = ["CorgiDesk.exe", package.TAG + "-windows-x64.zip"]
+        for name in windows + ["CorgiDesk-release-key.asc", "SHA256SUMS.txt.asc", "SHA256SUMS-linux.txt.asc"]:
+            (self.root / name).write_bytes(b"fixture")
+        with patch.object(package, "LINUX_RELEASE", True), patch.object(verify_release, "verify", return_value=windows), \
+                patch.object(verify_release, "signed_message", return_value=(self.root / "SHA256SUMS-linux.txt").read_bytes()):
+            hashes = publish_release.signed_hashes(self.root, "A" * 40)
+            self.assertEqual(len(hashes), 9)
+            self.assertTrue(set(self.names) <= set(hashes))
+            (self.root / self.names[1]).unlink()
+            with self.assertRaises(FileNotFoundError):
+                publish_release.signed_hashes(self.root, "A" * 40)
+
+    def test_public_homepages_must_link_both_linux_packages(self):
+        base = publish_release.URL + "/releases"
+        tag = publish_release.TAG
+        header = f"[Notes]({base}/tag/{tag}) [ZIP]({base}/download/{tag}/{package.TAG}-windows-x64.zip)"
+        with patch.object(package, "LINUX_RELEASE", True):
+            for name in self.names:
+                with self.assertRaisesRegex(ValueError, "README"):
+                    publish_release.check_links("README.md", header)
+                header += f" [Linux]({base}/download/{tag}/{name})"
+            publish_release.check_links("README.md", header)
+
 
 
 class PublicationTests(unittest.TestCase):
@@ -148,7 +279,8 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "README"):
             publish_release.check_links("README.md", "no download yet")
 
-    def test_portable_download_and_notes_are_enough_and_must_be_visible(self):
+    @patch.object(package, "LINUX_RELEASE", False)
+    def test_legacy_portable_download_and_notes_must_be_visible(self):
         base = publish_release.URL + "/releases"
         tag = publish_release.TAG
         download = f"[Download]({base}/download/{tag}/{package.TAG}-windows-x64.zip)"
@@ -286,6 +418,7 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(run.call_args.kwargs["check"])
 
 
+@patch.object(package, "LINUX_RELEASE", False)
 class BinaryPublicationTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -382,6 +515,11 @@ class BinaryPublicationTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_portable_archive_includes_licenses_linked_in_third_party_notices(self):
+        notices = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        for name in re.findall(r"\]\((licenses/[^)]+)\)", notices):
+            self.assertIn(name, package.COMMON)
+
     def test_public_guides_start_with_the_first_public_preview(self):
         for name in package.COMMON + ["CONTRIBUTING.md"]:
             if not name.endswith(".md"):
@@ -593,14 +731,15 @@ class ReleaseTests(unittest.TestCase):
 
     @contextmanager
     def release_build(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch.object(package, "LINUX_RELEASE", False):
             root = Path(folder)
             (root / "CorgiDesk.exe").write_bytes(b"original")
             for component in ("webview2-loader", "zlib"):
                 license_dir = root / "_deps/ucrt64/share/licenses" / component
                 license_dir.mkdir(parents=True)
                 (license_dir / "LICENSE").write_bytes(b"fixture")
-            with patch.multiple(package, check_version=DEFAULT, check_licenses=DEFAULT, dependencies=DEFAULT,
+            with patch.multiple(package, check_version=DEFAULT, check_licenses=DEFAULT, check_documents=DEFAULT,
+                                dependencies=DEFAULT,
                                 stage_public_key=DEFAULT, verify_rebuild=DEFAULT, sign=DEFAULT,
                                 sign_manifest=DEFAULT) as calls:
                 yield root, calls

@@ -35,8 +35,10 @@ def check_links(name, text):
     header = text.partition("<details")[0].partition("\n## ")[0]
     links = [f"{URL}/releases/tag/{TAG}",
              f"{URL}/releases/download/{TAG}/{package.TAG}-windows-x64.zip"]
+    if package.LINUX_RELEASE:
+        links.extend(f"{URL}/releases/download/{TAG}/{asset}" for asset in verify_release.linux_files(package.TAG))
     if any(f"]({link})" not in header for link in links):
-        raise ValueError(f"{name} must link directly to the {TAG} Windows ZIP and release notes")
+        raise ValueError(f"{name} must link directly to all {TAG} packages and release notes")
     if package.BINARY_RELEASE and ("-source.zip" in text or "-repository.zip" in text):
         raise ValueError(f"{name} must not link to source archives")
 
@@ -46,6 +48,9 @@ def signed_hashes(folder, fingerprint):
     if f"{package.TAG}-windows-x64.zip" not in names:
         raise ValueError(f"Signed package does not match {TAG}")
     names += [verify_release.MANIFEST, verify_release.SIGNATURE, verify_release.PUBLIC_KEY]
+    if package.LINUX_RELEASE:
+        names += verify_release.verify_linux(folder, fingerprint, package.TAG)
+        names += [verify_release.LINUX_MANIFEST, verify_release.LINUX_SIGNATURE]
     return {name: "sha256:" + package.digest(folder / name) for name in names}
 
 
@@ -158,8 +163,9 @@ def publish(folder, fingerprint, commit, notes):
     if not tag:
         git("push", "--no-follow-tags", "origin", f"{commit}:refs/tags/{TAG}")
     if not any(item["tagName"] == TAG for item in existing):
+        platforms = "Windows x64 & Linux x86_64" if package.LINUX_RELEASE else "Windows x64"
         gh("release", "create", TAG, "--draft", "--verify-tag", "--target", commit,
-           "--title", f"CorgiDesk {TAG} · Windows x64", "--notes-file", str(notes),
+           "--title", f"CorgiDesk {TAG} · {platforms}", "--notes-file", str(notes),
            *(["--prerelease"] if BETA else []), *(str(folder / name) for name in hashes))
     release = view()
     check_release(release, hashes)
@@ -202,6 +208,7 @@ if __name__ == "__main__":
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--folder", type=Path)
     inputs.add_argument("--build", type=Path, help="Rebuild and GPG-sign a local Release build before staging")
+    parser.add_argument("--linux-dir", type=Path, help="Tested Linux artifacts for --build")
     parser.add_argument("--commit")
     parser.add_argument("--notes", type=Path)
     args = parser.parse_args()
@@ -216,6 +223,6 @@ if __name__ == "__main__":
             if git("rev-parse", "HEAD") != args.commit or git("status", "--porcelain"):
                 parser.error("Sign only a clean checkout of the reviewed public commit")
             output = package.ROOT / "dist" / "approved"
-            package.bundle(args.build.resolve(), output, gpg_fingerprint=args.fingerprint)
+            package.bundle(args.build.resolve(), output, gpg_fingerprint=args.fingerprint, linux_dir=args.linux_dir)
             args.folder = output / package.TAG
         publish(args.folder.resolve(), args.fingerprint, args.commit, args.notes.resolve())

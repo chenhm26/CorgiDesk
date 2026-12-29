@@ -53,10 +53,13 @@ std::string Cipher::tag(std::string_view data, std::string_view suffix) const {
     hmac_sha1_set_key(&h, auth.size(), auth.data());
     for (auto part : {data, suffix})
         if (!part.empty()) hmac_sha1_update(&h, part.size(), reinterpret_cast<const uint8_t*>(part.data()));
-    uint8_t result[10];
-    hmac_sha1_digest(&h, sizeof(result), result);
+    // Nettle 4 writes the full digest. The existing SRTP profile uses its first 80 bits.
+    uint8_t result[SHA1_DIGEST_SIZE];
+    hmac_sha1_digest(&h, result);
     SecureZeroMemory(&h, sizeof(h));
-    return {reinterpret_cast<const char*>(result), sizeof(result)};
+    std::string tag(reinterpret_cast<const char*>(result), 10);
+    SecureZeroMemory(result, sizeof(result));
+    return tag;
 }
 
 std::string SecureRtp::protect(std::string report) {

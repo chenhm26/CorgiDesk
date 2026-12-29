@@ -8,7 +8,7 @@ CorgiDesk uses the following components. Copyright 2026 CorgiDesk contributors, 
 | [OrchardScreen](https://github.com/shenxianovo/OrchardScreen/tree/7e0b6b957245bd90171ec269341a095aaa7f598d) | 0.4.3 | Protocol reference for dynamic virtual displays, window sizing, media renegotiation, drag events and destination replies. CorgiDesk uses its own C++ session and Windows decoders. Copyright 2026 shenxianovo, [MIT](licenses/OrchardScreen-MIT.txt). |
 | [Microsoft WebView2 Loader](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-webview2-loader) | 1.0.3912.50 | Microsoft Corporation, BSD 3-Clause. The executable embeds the loader DLL. See `licenses/webview2-loader/LICENSE` in the Windows package. |
 | [zlib](https://zlib.net/) | 1.4 | Compression streams. See `licenses/zlib/LICENSE` in the Windows package. |
-| [Nettle and Hogweed](https://www.lysator.liu.se/~nisse/nettle/) | 3.10.2 | Authentication primitives, distributed under the GPL v2 or later option. |
+| [Nettle and Hogweed](https://www.lysator.liu.se/~nisse/nettle/) | 4.0 | Authentication primitives, distributed under the GPL v2 or later option. |
 | [GMP](https://gmplib.org/) | 6.3.0 | Multiprecision arithmetic, distributed under the GPL v2 or later option. |
 
 The offline source archive includes the [MSYS2 UCRT64 packages](https://repo.msys2.org/mingw/ucrt64/) for zlib, Nettle, GMP and the WebView2 loader, along with their [source packages](https://repo.msys2.org/mingw/sources/) and build recipes. The executable links zlib, Nettle and GMP statically. Windows Media Foundation provides video decoding. The separately installed Microsoft Edge WebView2 Runtime provides WebCodecs audio decoding. Neither runtime is included in the distribution.

@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 
 MANIFEST = "SHA256SUMS.txt"
 SIGNATURE = MANIFEST + ".asc"
+LINUX_MANIFEST = "SHA256SUMS-linux.txt"
+LINUX_SIGNATURE = LINUX_MANIFEST + ".asc"
 PUBLIC_KEY = "CorgiDesk-release-key.asc"
 
 
@@ -23,7 +25,7 @@ def gpg_program():
                 return str(path)
     elif program := shutil.which("gpg"):
         return program
-    raise FileNotFoundError("Install GnuPG with --assert-signer support to use release signatures")
+    raise FileNotFoundError("Install GnuPG to verify release signatures")
 
 
 def fingerprint(value):
@@ -33,9 +35,7 @@ def fingerprint(value):
     return compact
 
 
-def check_files(folder, manifest, only=None, *, public_only=False):
-    if only is not None and public_only:
-        raise ValueError("Choose a single download or the public files")
+def checksums(manifest):
     lines = manifest.decode("ascii").splitlines()
     hashes = {}
     for line in lines:
@@ -43,6 +43,20 @@ def check_files(folder, manifest, only=None, *, public_only=False):
         if not match or match[2] in hashes:
             raise ValueError("Invalid or duplicate checksum entry")
         hashes[match[2]] = match[1]
+    return hashes
+
+
+def check_hashes(folder, hashes, names):
+    for name in names:
+        path = folder / name
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != hashes[name]:
+            raise ValueError(f"SHA-256 mismatch or symbolic link: {name}")
+
+
+def check_files(folder, manifest, only=None, *, public_only=False):
+    if only is not None and public_only:
+        raise ValueError("Choose a single download or the public files")
+    hashes = checksums(manifest)
     tag = next((name.removesuffix("-source.zip") for name in hashes if name.endswith("-source.zip")), "")
     if not re.fullmatch(r"CorgiDesk-v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?", tag):
         raise ValueError("Missing or invalid release version")
@@ -53,51 +67,93 @@ def check_files(folder, manifest, only=None, *, public_only=False):
     names = [only] if only is not None else list(hashes)
     if public_only:
         names = ["CorgiDesk.exe", f"{tag}-windows-x64.zip"]
-    for name in names:
-        path = folder / name
-        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != hashes[name]:
-            raise ValueError(f"SHA-256 mismatch or symbolic link: {name}")
+    check_hashes(folder, hashes, names)
     return names
 
 
-def verify(folder, trusted_fingerprint, only=None, *, public_only=False):
+def linux_files(tag):
+    return [f"{tag}-linux-x86_64.{extension}" for extension in ("deb", "AppImage")]
+
+
+def check_linux(folder, manifest, tag=None, only=None):
+    hashes = checksums(manifest)
+    if tag is None:
+        suffix = "-linux-x86_64.deb"
+        tag = next((name.removesuffix(suffix) for name in hashes if name.endswith(suffix)), "")
+    if not re.fullmatch(r"CorgiDesk-v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?", tag):
+        raise ValueError("Missing or invalid Linux release version")
+    names = linux_files(tag)
+    if set(hashes) != {*names, MANIFEST} or (only is not None and only not in names):
+        raise ValueError("Expected the matching DEB, AppImage and Windows manifest")
+    check_hashes(folder, hashes, [only] if only is not None else [*names, MANIFEST])
+    return [only] if only is not None else names
+
+
+def check_signer(status, trusted):
+    # GnuPG's documented VALIDSIG record ends with the primary fingerprint
+    # for OpenPGP, even when a signing subkey made the signature.
+    records = [line.split() for line in status.splitlines() if line.startswith(b"[GNUPG:] ")]
+    valid = [row for row in records if row[1:2] == [b"VALIDSIG"]]
+    results = {b"GOODSIG", b"BADSIG", b"ERRSIG", b"EXPSIG", b"EXPKEYSIG", b"REVKEYSIG"}
+    if ([row[1] for row in records if len(row) > 1 and row[1] in results] != [b"GOODSIG"]
+            or len(valid) != 1 or len(valid[0]) != 12 or valid[0][11] != trusted.encode("ascii")):
+        raise ValueError("Expected one valid, unexpired signature from the trusted primary key")
+
+
+def signed_message(folder, trusted_fingerprint, name):
     trusted = fingerprint(trusted_fingerprint)
-    manifest = (folder / MANIFEST).read_bytes()
-    signature = folder / SIGNATURE
+    manifest = (folder / name).read_bytes()
+    signature = folder / (name + ".asc")
     if not signature.is_file():
-        raise FileNotFoundError(f"Missing {SIGNATURE}")
+        raise FileNotFoundError(f"Missing {signature.name}")
     key = (folder / PUBLIC_KEY).read_bytes()
     # Only the independently supplied fingerprint can authorize a signer.
     # Keep untrusted keys, trust settings and network access out of the user's keyring.
     with TemporaryDirectory() as home:
         # Git for Windows bundles a POSIX GPG. Relative names work with both GPG builds.
-        (Path(home) / SIGNATURE).write_bytes(signature.read_bytes())
+        (Path(home) / signature.name).write_bytes(signature.read_bytes())
         command = [gpg_program(), "--no-options", "--homedir", ".", "--batch",
                    "--no-autostart", "--disable-dirmngr", "--no-auto-key-retrieve", "--no-auto-key-import"]
         subprocess.run(command + ["--import-options", "import-minimal", "--import"],
                        cwd=home, input=key, capture_output=True, check=True)
-        result = subprocess.run(command + ["--assert-signer", trusted, "--status-fd", "1",
-                                           "--verify", SIGNATURE, "-"],
+        # Debian 12 ships GnuPG 2.2, which predates --assert-signer.
+        options = subprocess.check_output(command + ["--dump-options"], cwd=home).splitlines()
+        if b"--assert-signer" in options:
+            command += ["--assert-signer", trusted]
+        result = subprocess.run(command + ["--status-fd", "1", "--verify", signature.name, "-"],
                                 cwd=home, input=manifest, capture_output=True, check=True)
-        # Treat expired or revoked signatures as failures even if the math still checks out.
-        statuses = [line.split()[1] for line in result.stdout.splitlines() if line.startswith(b"[GNUPG:] ")]
-        if statuses.count(b"GOODSIG") != 1 or statuses.count(b"VALIDSIG") != 1:
-            raise ValueError("Expected a single valid, unexpired release signature")
+        check_signer(result.stdout, trusted)
+    return manifest
+
+
+def verify(folder, trusted_fingerprint, only=None, *, public_only=False):
+    manifest = signed_message(folder, trusted_fingerprint, MANIFEST)
     return check_files(folder, manifest, only, public_only=public_only)
+
+
+def verify_linux(folder, trusted_fingerprint, tag=None, only=None):
+    manifest = signed_message(folder, trusted_fingerprint, LINUX_MANIFEST)
+    return check_linux(folder, manifest, tag, only)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Directory containing the checksums, signature and public key")
     parser.add_argument("--fingerprint", required=True, help="Independently confirmed primary key fingerprint")
+    parser.add_argument("--linux", action="store_true", help="Verify the separate Linux manifest and downloads")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--only", help="Check a single download by filename instead of all four")
+    selection.add_argument("--only", help="Check a single download by filename")
     selection.add_argument("--public-only", action="store_true", help="Check the standalone EXE and Windows ZIP")
     args = parser.parse_args()
     try:
-        checked = verify(args.folder, args.fingerprint, args.only, public_only=args.public_only)
+        if args.linux:
+            if args.public_only:
+                parser.error("--public-only selects Windows downloads. Use --linux separately.")
+            checked = verify_linux(args.folder, args.fingerprint, only=args.only)
+        else:
+            checked = verify(args.folder, args.fingerprint, args.only, public_only=args.public_only)
     except subprocess.CalledProcessError:
-        parser.error("GPG verification failed. Check the key, fingerprint, signature and GnuPG --assert-signer support.")
+        parser.error("GPG verification failed. Check the key, fingerprint, signature and GnuPG version.")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print("GPG signature and SHA-256 verified for", ", ".join(checked))

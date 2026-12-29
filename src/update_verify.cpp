@@ -68,7 +68,7 @@ Digest hash(std::string_view content, std::string_view suffix = {}) {
     for (auto part : {content, suffix})
         if (!part.empty()) sha256_update(&ctx, part.size(), reinterpret_cast<const uint8_t*>(part.data()));
     Digest digest;
-    sha256_digest(&ctx, digest.size(), digest.data());
+    sha256_digest(&ctx, digest.data());
     return digest;
 }
 

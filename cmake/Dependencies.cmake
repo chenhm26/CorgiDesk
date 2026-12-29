@@ -44,7 +44,7 @@ function(msys_package package hash)
     fetch_archive("${name}" "https://repo.msys2.org/mingw/ucrt64/${name}" "${hash}")
 endfunction()
 
-msys_package(nettle-3.10.2-1 327faada434bf35a8201d750e806d5232fef62a21467c5822d6340ee7bcdfe2d)
+msys_package(nettle-4.0-1 47b49f1723ef2c75ff3042b6e463910c47cdffa3342e175b6409fb9d630e64ed)
 msys_package(gmp-6.3.0-3 c9b9a57e997e450ce420adc8878aac8a5625b918f40eba399a38b0d2cbc5aa91)
 msys_package(zlib-1.4-3 6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356)
 

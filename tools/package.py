@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
@@ -21,10 +22,19 @@ if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?", VERSION):
     raise ValueError("Invalid VERSION")
 TAG = f"CorgiDesk-v{VERSION}"
 BINARY_RELEASE = tuple(map(int, VERSION.split("-")[0].split("."))) >= (0, 14, 0)
+
+
+def linux_release(version):
+    release, _, beta = version.partition("-beta.")
+    core = tuple(map(int, release.split(".")))
+    return core > (0, 14, 0) or (core == (0, 14, 0) and (not beta or int(beta) >= 32))
+
+
+LINUX_RELEASE = linux_release(VERSION)
 SOURCES = {
     "webview2-loader-1.0.3912.50-1": "8e6cb67b0c82e8ede14f722873ca659da8a149499ed9988699a26c106bca79f4",
     "gmp-6.3.0-3": "b6c3b65a1d7139fd143b1bc5dd210e59cf5ec8b846692a044732bddfcfe24770",
-    "nettle-3.10.2-1": "ac55da91cbd839213c09fc6f5ddbce410569d084a9a929c3aef3afdb5db2f5a6",
+    "nettle-4.0-1": "453187e86139bce3c5b94542cc709ead7f523f0fc33ce4cc2b8fe9d5a9719cdd",
     "zlib-1.4-3": "eb1622b2b3d51f1f9e9ad763a681338730a2a2b8c1adafdd4f3a5bd5388dca65",
 }
 
@@ -53,6 +63,40 @@ def check_licenses(executable, ucrt):
         terms = path.read_bytes()
         if not terms.strip() or terms not in image:
             raise ValueError(f"Missing or outdated embedded license: {path.name}")
+
+
+def check_documents(executable):
+    """Compare the actual RCDATA shown in the app with the files being shipped."""
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = ctypes.c_void_p
+    api.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, handle, ctypes.c_uint32]
+    api.LoadLibraryExW.restype = handle
+    api.FindResourceW.argtypes = [handle, handle, handle]
+    api.FindResourceW.restype = handle
+    api.SizeofResource.argtypes = [handle, handle]
+    api.SizeofResource.restype = ctypes.c_uint32
+    api.LoadResource.argtypes = [handle, handle]
+    api.LoadResource.restype = handle
+    api.LockResource.argtypes = [handle]
+    api.LockResource.restype = handle
+    api.FreeLibrary.argtypes = [handle]
+
+    # Map the EXE as data and image resources only. Never run its entry point.
+    module = api.LoadLibraryExW(str(executable.resolve()), None, 0x02 | 0x20)
+    if not module:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        for identifier, name in ((30, "PRIVACY.md"), (31, "PRIVACY.en.md"),
+                                 (37, "CHANGELOG.md"), (38, "SIGNING.md")):
+            expected = (ROOT / name).read_bytes()
+            resource = api.FindResourceW(module, identifier, 10)  # RT_RCDATA
+            data = api.LoadResource(module, resource) if resource else None
+            pointer = api.LockResource(data) if data else None
+            if (not pointer or not expected.strip() or api.SizeofResource(module, resource) != len(expected)
+                    or ctypes.string_at(pointer, len(expected)) != expected):
+                raise ValueError(f"Missing or outdated embedded {name}. Rebuild the Release target.")
+    finally:
+        api.FreeLibrary(module)
 
 
 def digest(path):
@@ -85,7 +129,8 @@ def dependencies(build):
 
 
 READMES = ("README.md", "README.zh-CN.md") if BINARY_RELEASE else ("README.md", "README.en.md")
-GUIDES = ("USER_GUIDE.md", "USER_GUIDE.en.md") if BINARY_RELEASE else ()
+GUIDES = ("USER_GUIDE.md", "USER_GUIDE.en.md", "SHORTCUTS.md", "SHORTCUTS.en.md",
+          "AWAY.md", "AWAY.en.md", "TAILSCALE.md", "TAILSCALE.en.md") if BINARY_RELEASE else ()
 COMMON = ["VERSION", "LICENSE", "SECURITY.md", "SIGNING.md", "CHANGELOG.md", "BRANDING.md",
           "THIRD_PARTY.md", "COMPATIBILITY.md", "docs/first-session.gif", *READMES, *GUIDES,
           "docs/Linux.md", "docs/linux-connect.png", "docs/linux-dark.png",
@@ -97,13 +142,13 @@ COMMON = ["VERSION", "LICENSE", "SECURITY.md", "SIGNING.md", "CHANGELOG.md", "BR
           "docs/devices.png", "docs/devices.en.png",
           "docs/smartscreen.png", "docs/smartscreen.en.png",
           "assets/icon.svg", "docs/connect.png", "docs/connect.en.png",
-          "docs/clipboard.png", "docs/history.png", "docs/toolbar.png", "docs/toolbar.en.png",
+          "docs/clipboard.png", "docs/clipboard.en.png", "docs/history.png", "docs/toolbar.png", "docs/toolbar.en.png",
           "docs/connect.dark.png", "docs/connect.dark.en.png", "docs/toolbar.dark.png", "docs/toolbar.dark.en.png",
           "docs/privacy.png", "docs/privacy.dark.png", "docs/privacy.en.png", "docs/icons.gif",
-          "licenses/winpthreads.txt", "licenses/remotex-MIT.txt", "licenses/OrchardScreen-MIT.txt"]
+          "licenses/appimage-runtime.txt", "licenses/winpthreads.txt", "licenses/remotex-MIT.txt", "licenses/OrchardScreen-MIT.txt"]
 
 SOURCE_ONLY = [".gitattributes", ".gitignore", "CMakeLists.txt", "CONTRIBUTING.md",
-               "assets/corgidesk.desktop", ".github/workflows/linux.yml", "licenses/appimage-runtime.txt",
+               "assets/corgidesk.desktop", ".github/workflows/linux.yml",
                "tools/package_linux.py",
                "cmake/Dependencies.cmake", "cmake/Linux.cmake", "cmake/ProtocolTests.cmake",
                ".github/workflows/windows.yml", ".github/workflows/dependencies.yml",
@@ -124,7 +169,7 @@ def check_text(name, text):
 def source_files():
     # The offline build has no Git metadata. Use the same narrow file list in both cases.
     files = COMMON + SOURCE_ONLY
-    for pattern in ("assets/*.ico", "assets/*.rc.in", "assets/*.manifest.in", "assets/*.wav",
+    for pattern in ("assets/*.ico", "assets/*.rc.in", "assets/*.manifest.in", "assets/*.wav", "assets/home-*.png",
                     "src/*.hpp", "src/*.cpp", "src/linux/*.hpp", "src/linux/*.cpp", "tests/*.py", "tests/*.cpp"):
         files.extend(p.relative_to(ROOT).as_posix() for p in sorted(ROOT.glob(pattern)))
     if (ROOT / ".git").exists():
@@ -170,14 +215,46 @@ def stage_public_key(folder, fingerprint):
     (folder / verify_release.PUBLIC_KEY).write_bytes(public_key)
 
 
-def sign_manifest(folder, fingerprint):
+def sign_manifest(folder, fingerprint, name=verify_release.MANIFEST):
     gpg = [verify_release.gpg_program(), "--no-options", "--batch", "--armor"]
-    manifest = (folder / verify_release.MANIFEST).read_bytes()
+    manifest = (folder / name).read_bytes()
     signature = subprocess.run(gpg + ["--local-user", fingerprint, "--digest-algo", "SHA256",
                                      "--detach-sign", "--output", "-"],
                                input=manifest, stdout=subprocess.PIPE, check=True).stdout
-    (folder / verify_release.SIGNATURE).write_bytes(signature)
-    verify_release.verify(folder, fingerprint)
+    (folder / (name + ".asc")).write_bytes(signature)
+    if name == verify_release.LINUX_MANIFEST:
+        verify_release.verify_linux(folder, fingerprint, TAG)
+    else:
+        verify_release.verify(folder, fingerprint)
+
+
+def stage_linux(folder, linux_dir):
+    """Check the exact Linux build inputs before signing its two public files."""
+    names = verify_release.linux_files(TAG)
+    prefix = f"{TAG}-linux-x86_64"
+    source = f"{prefix}-source.tar.gz"
+    hashes = verify_release.checksums((linux_dir / "SHA256SUMS").read_bytes())
+    if not {*names, source} <= hashes.keys():
+        raise ValueError("Missing Linux build checksums")
+    verify_release.check_hashes(linux_dir, hashes, [source])
+    with ZipFile(folder / f"{TAG}-repository.zip") as snapshot, tarfile.open(linux_dir / source, "r:gz") as archive:
+        expected = {prefix + "/" + name.removeprefix(TAG + "/"): name for name in snapshot.namelist()}
+        for member in archive:
+            target = expected.pop(member.name, None)
+            if (not target or not member.isfile() or member.size != snapshot.getinfo(target).file_size
+                    or archive.extractfile(member).read() != snapshot.read(target)):
+                raise ValueError(f"Linux source differs from the signed snapshot at {member.name}")
+        if expected:
+            raise ValueError("Incomplete Linux source snapshot")
+    for name in names:
+        if (linux_dir / name).is_symlink():
+            raise ValueError(f"Unexpected symbolic link: {name}")
+        shutil.copyfile(linux_dir / name, folder / name)
+    verify_release.check_hashes(folder, hashes, names)
+    # Older Windows updaters require exactly four entries in SHA256SUMS.txt.
+    # Binding that manifest also binds Linux to the same canonical Git snapshot.
+    lines = "".join(f"{digest(folder / name)}  {name}\n" for name in [*names, verify_release.MANIFEST])
+    (folder / verify_release.LINUX_MANIFEST).write_bytes(lines.encode("ascii"))
 
 
 def repository_bytes(entries):
@@ -252,7 +329,7 @@ def write_checksums(standalone, portable, source, repository):
     return hashes
 
 
-def bundle(build, output_root, thumbprint=None, timestamp=None, gpg_fingerprint=None):
+def bundle(build, output_root, thumbprint=None, timestamp=None, gpg_fingerprint=None, linux_dir=None):
     output = output_root / TAG
     if output.exists():
         raise FileExistsError(f"Refusing to overwrite {output}. Use a new version or a separate output root.")
@@ -261,11 +338,16 @@ def bundle(build, output_root, thumbprint=None, timestamp=None, gpg_fingerprint=
         raise ValueError("Provide both --sign-with and --timestamp-server for Authenticode signing")
     if gpg_fingerprint is not None:
         gpg_fingerprint = verify_release.fingerprint(gpg_fingerprint)
+        if LINUX_RELEASE and linux_dir is None:
+            raise ValueError("Provide --linux-dir to sign this release")
+    if linux_dir is not None and not LINUX_RELEASE:
+        raise ValueError("This version predates Linux binary releases")
     executable = build / "CorgiDesk.exe"
     if not executable.is_file():
         raise FileNotFoundError("Build the Release target first")
     check_version(executable, VERSION)
     check_licenses(executable, build / "_deps/ucrt64")
+    check_documents(executable)
     files = source_files()
     archives = list(dependencies(build))
     output_root.mkdir(parents=True, exist_ok=True)
@@ -283,8 +365,12 @@ def bundle(build, output_root, thumbprint=None, timestamp=None, gpg_fingerprint=
             sign(standalone, thumbprint, timestamp)
         portable = write_portable(build, standalone, source, bool(thumbprint))
         hashes = write_checksums(standalone, portable, source, repository)
+        if linux_dir is not None:
+            stage_linux(folder, linux_dir)
         if gpg_fingerprint:
             sign_manifest(folder, gpg_fingerprint)
+            if linux_dir is not None:
+                sign_manifest(folder, gpg_fingerprint, verify_release.LINUX_MANIFEST)
         folder.rename(output)
     print(hashes)
 
@@ -296,6 +382,7 @@ if __name__ == "__main__":
     parser.add_argument("--sign-with", help="Code signing certificate thumbprint in the Windows personal store")
     parser.add_argument("--timestamp-server", help="Timestamp URL supplied by the certificate provider")
     parser.add_argument("--gpg-fingerprint", help="Sign SHA256SUMS.txt with this full GPG primary fingerprint")
+    parser.add_argument("--linux-dir", type=Path, help="Tested output directory from package_linux.py")
     args = parser.parse_args()
     bundle(args.build.resolve(), args.output_root.resolve(), args.sign_with, args.timestamp_server,
-           args.gpg_fingerprint)
+           args.gpg_fingerprint, args.linux_dir)
