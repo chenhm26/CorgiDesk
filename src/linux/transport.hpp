@@ -6,6 +6,11 @@
 
 namespace fit {
 
+struct SocketAddresses {
+    std::string local, peer, device, hardware;
+    std::string passwordRoute() const;
+};
+
 class Transport {
 public:
     Transport() = default;
@@ -14,7 +19,9 @@ public:
     Transport& operator=(const Transport&) = delete;
 
     void open(const Endpoint& endpoint, int cancel);
-    void wait(int input, uint32_t timeout);
+    std::unique_ptr<SocketAddresses> addresses() const;
+    int descriptor() const { return fd; }
+    void wait(int input, uint32_t timeout, int audio = -1, int video = -1);
     uint64_t roundTripUs() const;
     bool receive(apple::Buffer& input);
     void sendPending(apple::Buffer& output);

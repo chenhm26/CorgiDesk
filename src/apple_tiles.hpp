@@ -10,7 +10,7 @@ namespace fit::apple {
 class AdaptiveTiles {
 public:
     static constexpr int encoding = 1011;
-    // Only a picture returns true. A table update may have zero geometry.
+    // Tables and refinements that skip all tiles do not publish a picture.
     bool decode(std::span<const uint8_t> body, std::span<uint32_t> pixels,
                 int width, int height, int x, int y, int w, int h);
     void resize(int width, int height);

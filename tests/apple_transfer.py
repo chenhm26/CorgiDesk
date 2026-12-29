@@ -1,6 +1,7 @@
 """Encrypted clipboard and streamed files against a synthetic Mac."""
 from struct import pack, unpack
 import zlib
+import sys
 from loopback import read, rect, update
 
 
@@ -14,7 +15,8 @@ def dated(header, created=1_600_000_000, modified=1_700_000_000):
 def check_dates(path, created=1_600_000_000, modified=1_700_000_000):
     info = path.stat()
     birth = info.st_birthtime_ns if hasattr(info, "st_birthtime_ns") else info.st_ctime_ns
-    assert birth == created * 10**9 + 250_000_000, (path, birth)
+    if sys.platform == "win32":
+        assert birth == created * 10**9 + 250_000_000, (path, birth)
     assert info.st_mtime_ns == modified * 10**9 + 750_000_000, (path, info.st_mtime_ns)
 
 
@@ -36,7 +38,15 @@ def transfer(peer, folder):
         assert (kind, version) == (0x2200, 1)
         return code, tx, read(peer, n - 8)
 
+    def uploaded(header):
+        # Linux cannot set birth time. Supply the preserved mtime for both dates.
+        if sys.platform == "win32":
+            return header
+        return header[:50] + header[58:66] + header[58:]
+
     def receive(cmd, data=None):
+        if cmd == 101 and data is not None:
+            data = uploaded(data)
         code, tx, body = file_packet()
         assert code == cmd
         if data is not None:
@@ -50,6 +60,14 @@ def transfer(peer, folder):
     raw = zlib.decompressobj().decompress(read(peer, n))
     assert head == 0x1f000000 and len(raw) == size and b"public.png" in raw
     fetch(b"public.png", b"png-payload")
+    # Return an incompressible image across many records before the next pull.
+    head, unused, size, n = unpack(">4I", read(peer, 16))
+    assert head == 0x1f000000 and n > 1024 * 1024
+    raw = zlib.decompressobj().decompress(read(peer, n))
+    length = 1024 * 1024 + 32768
+    prefix = pack(">I", 1) + field(b"public.png") + bytes(8) + pack(">I", length)
+    assert raw.startswith(prefix) and len(raw) == size == len(prefix) + length
+    fetch(b"public.png", raw[len(prefix):])
     fetch(b"public.tiff", b"tiff-payload")
     fetch(b"public.file-url", b"file:///Users/test/A%20B.bin")  # Ctrl+C
     fetch(b"public.file-url", b"file:///Users/test/A%20B.bin")  # manual receive
@@ -67,7 +85,8 @@ def transfer(peer, folder):
     for offset in range(0, total, 65536):
         count = min(total - offset, 65536)
         raw = bytes([offset // 65536 % 251]) * count
-        data = compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        # A standalone first packet, followed by a stream spanning packets.
+        data = zlib.compress(raw) if not offset else compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
         peer.send_record(message(103, tx, pack(">HI", 1, count) + field(data)))
     short = folder / "tail.bin"
     short.write_bytes(bytes(3 * 32768 + 17))
@@ -220,7 +239,7 @@ def transfer(peer, folder):
         assert current == tx
         kind, size, flags, depth, mode, magic, n, link = unpack(">B41xQ40xHHHIHH", header[:104])
         name = header[104:-1].decode()
-        assert header == entry(name, depth, None if kind == 2 else size)
+        assert header == uploaded(entry(name, depth, None if kind == 2 else size))
         assert depth <= len(parents)
         parents = parents[:depth]
         rel = "/".join(parents + [name])

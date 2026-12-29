@@ -1085,7 +1085,8 @@ void Window::nativeResult(ClipResult result, bool toClipboard) {
             return clipNotice(tr(L"已停止，暂不支持链接、重解析点或资源分支", L"Stopped. Links, reparse points or resource forks are unsupported."));
         if (error == ClipCode::InvalidFile || (file && error == ClipCode::Invalid))
             return clipNotice(tr(L"已停止，请检查本地路径、名称和读取权限", L"Stopped. Check names, paths and read access."));
-        if (error == ClipCode::Changed || error == ClipCode::Busy || error == ClipCode::Mismatch)
+        if (error == ClipCode::Changed || error == ClipCode::Busy || error == ClipCode::Mismatch ||
+            error == ClipCode::ScreenChanged)
             return clipStatus(error);
         if (error == ClipCode::Exists)
             return clipNotice(tr(L"文件已存在，请换个名称", L"File already exists. Choose another name."));

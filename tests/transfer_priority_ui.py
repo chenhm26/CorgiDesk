@@ -72,6 +72,8 @@ def exercise(win, peer, payloads, mode):
     started = time.perf_counter()
     sent, received, up, times = [], [], [], []
     count = 0 if mode == "idle" else 10
+    # Use ten distinct keys unaffected by Caps Lock, IME or the host keyboard layout.
+    keys = [(0x70 + i, 0xffbe + i) for i in range(5)] + [(0x24 + i, 0xff50 + i) for i in range(5)]
     positions = []
     width, height = window_size(win)
 
@@ -82,7 +84,7 @@ def exercise(win, peer, payloads, mode):
             if mode == "clicks":
                 mouse(win, width * (3 if i % 2 == 0 else 5) // 8, height // 2)
             else:
-                key(win, ord("A") + i)
+                key(win, keys[i][0])
 
     offset = index = probes = 0
     tx = None
@@ -120,7 +122,7 @@ def exercise(win, peer, payloads, mode):
                 assert mode == "keys"
                 down, symbol = unpack(">BxxI", read(conn, 7))
                 entries = received if down else up
-                assert symbol == ord("a") + len(entries), (symbol, down, len(entries))
+                assert len(entries) < count and symbol == keys[len(entries)][1], (symbol, down, len(entries))
                 entries.append(time.perf_counter())
                 continue
             assert first == 0x22, first

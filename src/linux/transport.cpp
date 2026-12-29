@@ -4,6 +4,11 @@
 #include <netinet/tcp.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <ifaddrs.h>
+#include <net/if_arp.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <sys/ioctl.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 #include <cerrno>
@@ -94,6 +99,54 @@ void Transport::open(const Endpoint& endpoint, int cancel) {
     if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on))) throw Failure::Connect;
 }
 
+static std::string numeric(const sockaddr* address) {
+    char value[NI_MAXHOST]{};
+    if (!address || (address->sa_family != AF_INET && address->sa_family != AF_INET6)) return {};
+    auto size = address->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+    return getnameinfo(address, size, value, sizeof(value), nullptr, 0, NI_NUMERICHOST) ? "" : value;
+}
+
+std::string SocketAddresses::passwordRoute() const {
+    if (local.empty() || peer.empty() || device.empty()) return {};
+    return device + "/" + local + "/" + peer + "/" + hardware;
+}
+
+std::unique_ptr<SocketAddresses> Transport::addresses() const {
+    auto result = std::make_unique<SocketAddresses>();
+    sockaddr_storage local{}, peer{};
+    socklen_t n = sizeof(local);
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&local), &n)) return {};
+    n = sizeof(peer);
+    if (getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &n)) return {};
+    result->local = numeric(reinterpret_cast<sockaddr*>(&local));
+    result->peer = numeric(reinterpret_cast<sockaddr*>(&peer));
+    ifaddrs* interfaces{};
+    if (getifaddrs(&interfaces)) return {};
+    std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> list(interfaces, freeifaddrs);
+    for (auto entry = interfaces; entry; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != local.ss_family ||
+            numeric(entry->ifa_addr) != result->local) continue;
+        // An ambiguous source interface cannot authorize a stored credential.
+        if (!result->device.empty()) return {};
+        result->device = entry->ifa_name;
+        if (peer.ss_family != AF_INET || (entry->ifa_flags & (IFF_LOOPBACK | IFF_NOARP | IFF_POINTOPOINT))) continue;
+        auto ip = [](const void* address) { return static_cast<const sockaddr_in*>(address)->sin_addr.s_addr; };
+        if (!entry->ifa_netmask || ((ip(&local) ^ ip(&peer)) & ip(entry->ifa_netmask))) continue;
+        // Read only the connected neighbor. Never send an ARP request to populate this table.
+        arpreq arp{};
+        std::memcpy(&arp.arp_pa, &peer, sizeof(sockaddr_in));
+        g_strlcpy(arp.arp_dev, entry->ifa_name, sizeof(arp.arp_dev));
+        if (ioctl(fd, SIOCGARP, &arp) || !(arp.arp_flags & ATF_COM) || arp.arp_ha.sa_family != ARPHRD_ETHER)
+            return {};
+        for (int i = 0; i < 6; ++i) {
+            auto value = uint8_t(arp.arp_ha.sa_data[i]);
+            result->hardware += "0123456789ABCDEF"[value >> 4];
+            result->hardware += "0123456789ABCDEF"[value & 15];
+        }
+    }
+    return result;
+}
+
 uint64_t Transport::roundTripUs() const {
     tcp_info info{};
     socklen_t size = sizeof(info);
@@ -124,9 +177,10 @@ void Transport::sendPending(apple::Buffer& output) {
     }
 }
 
-void Transport::wait(int input, uint32_t timeout) {
-    pollfd events[]{{input, POLLIN, 0}, {fd, short(POLLIN | (blocked ? POLLOUT : 0)), 0}};
-    if (poll(events, 2, timeout == UINT32_MAX ? -1 : int(timeout)) < 0 && errno != EINTR)
+void Transport::wait(int input, uint32_t timeout, int audio, int video) {
+    pollfd events[]{{input, POLLIN, 0}, {fd, short(POLLIN | (blocked ? POLLOUT : 0)), 0},
+                    {audio, POLLIN, 0}, {video, POLLIN, 0}};
+    if (poll(events, std::size(events), timeout == UINT32_MAX ? -1 : int(timeout)) < 0 && errno != EINTR)
         throw Failure::Closed;
     // Clear an input wake even when there is no socket activity. The next
     // iteration swaps the whole command queue before polling again.

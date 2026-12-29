@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -13,9 +14,20 @@ inline constexpr std::string_view greeting = "RFB 003.889\n";
 // One queue per direction. Inspect a length first and consume only complete messages.
 class Buffer {
 public:
+    static constexpr size_t bulkThreshold = 1024 * 1024;
     size_t size() const { return bytes.size() - first; }
     uint64_t pos() const { return consumed; }
     bool hasData(size_t n) const { return n <= size(); }
+
+    // Leave room for a trailing record without doubling the allocation.
+    // Only temporary bulk messages opt in, never normal screen updates.
+    void prepareBulk(size_t total) {
+        if (total < bulkThreshold) return;
+        if (total > limit) throw std::length_error("Apple message buffer limit exceeded");
+        if (first) compact();
+        bytes.reserve(std::min(limit, total + 64 * 1024));
+        releaseOnDrain = true;
+    }
 
     const uint8_t* peek(size_t n, size_t offset = 0) const {
         if (offset > size() || n > size() - offset) throw std::out_of_range("Incomplete Apple message");
@@ -36,6 +48,10 @@ public:
         if (first == bytes.size()) {
             bytes.clear();
             first = 0;
+            if (releaseOnDrain) {
+                std::vector<uint8_t>{}.swap(bytes);
+                releaseOnDrain = false;
+            }
         }
     }
     uint8_t readU8() { auto value = *peek(1); skip(1); return value; }
@@ -59,19 +75,23 @@ public:
     }
 
 private:
+    // A 31 MiB compressed rectangle plus headers and a partial next record.
+    static constexpr size_t limit = 32 * 1024 * 1024;
+
+    void compact() {
+        bytes.erase(bytes.begin(), bytes.begin() + first);
+        first = 0;
+    }
+
     void reserveSpace(size_t n) {
-        // A 31 MiB compressed rectangle plus headers and a partial next record.
-        constexpr size_t limit = 32 * 1024 * 1024;
         if (n > limit - size()) throw std::length_error("Apple message buffer limit exceeded");
-        if (first && (first >= bytes.size() / 2 || n > limit - bytes.size())) {
-            bytes.erase(bytes.begin(), bytes.begin() + first);
-            first = 0;
-        }
+        if (first && (first >= bytes.size() / 2 || n > limit - bytes.size())) compact();
     }
 
     std::vector<uint8_t> bytes;
     size_t first{};
     uint64_t consumed{};
+    bool releaseOnDrain{};
 };
 
 } // namespace fit::apple

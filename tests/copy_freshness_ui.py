@@ -6,8 +6,9 @@ import sys
 import tempfile
 import time
 
+from apple_desktop import display_layout
 from apple_peer import COMMANDS, FRAME, archive, field, message, reply, request
-from loopback import listener, secure_desktop
+from loopback import listener, secure_desktop, update
 from paste_ui import control, copy_shortcut
 from ui_smoke import (desktop, fill, find_viewer, key, mouse, paint_controls, quiet_environment,
                       send, toolbar_point, user, wait_for, wait_for_desktop, wait_for_keyboard)
@@ -23,7 +24,11 @@ def exercise(proc, server):
     with closing(server.accept()[0]) as sock:
         sock.settimeout(4)
         peer = secure_desktop(sock, "mac", 3840, 2160, commands=COMMANDS | {34}, clipboard=True)
-        peer.sendall(desktop())
+        def layout(screen):
+            return update(display_layout(screen, 3840, 2160, pixels=(3840, 2160)))
+
+        picture = desktop()
+        peer.sendall(layout(14) + picture)
         wait_for_desktop(win)
         wait_for_keyboard(win)
         down, up = ("key", 1, 0xffeb), ("key", 0, 0xffeb)
@@ -55,6 +60,22 @@ def exercise(proc, server):
 
         toggle()
         barrier()
+        # Two displays with identical pixel sizes. Hold the final result
+        # until the other display is visible, then verify the local clipboard.
+        peer.sendall(reply(copy_shortcut(win, peer), "first screen"))
+        delayed = request(peer)
+        peer.sendall(layout(42) + picture + reply(delayed, "wrong screen"))
+        time.sleep(.45)
+        paint_controls(win)
+        assert not copied(), "A late copy from another display was published"
+        barrier()
+        # A pending comparison must not fetch the other screen's selection.
+        token = copy_shortcut(win, peer)
+        peer.sendall(reply(token, "old selection") + layout(14) + picture)
+        time.sleep(.55)
+        barrier()
+        assert not copied()
+
         # The first copy has no session history. macOS keeps the old pasteboard
         # when the focused editor has no selection.
         old = "Mac 已有文字\n未选择"

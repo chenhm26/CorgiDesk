@@ -38,7 +38,7 @@ Test-NetConnection -ComputerName $macAddress -Port 5900 -InformationLevel Quiet
 | CorgiDesk build | If High Performance has no picture |
 | --- | --- |
 | Older beta.9 | Click **Use standard mode** or choose **Standard** on the connection page. Try **Low bandwidth** if needed. |
-| Current beta.32 | Click **Use Compatible TCP** to keep a virtual display or **Share Mac screen** for the existing desktop. If the Mac does not confirm the virtual display, use **Share Mac screen**. |
+| Current beta.33 | Click **Use Compatible TCP** to keep a virtual display or **Share Mac screen** for the existing desktop. If the Mac does not confirm the virtual display, use **Share Mac screen**. |
 
 **Recheck the target, enter the password and connect again.** The client does not retry sign-in automatically. These alternatives have no Mac audio. A virtual display may temporarily blank the physical screen. Check that nobody is using the Mac in person.
 

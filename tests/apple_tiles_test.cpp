@@ -1,4 +1,5 @@
 #include "apple_tiles.hpp"
+#include "apple_desktop.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -34,6 +35,47 @@ static void rejected(auto decode) {
     throw std::logic_error("accepted malformed tile data");
 }
 
+static void desktopRows() {
+    using fit::apple::Buffer;
+    using fit::apple::Desktop;
+    using Result = Desktop::Result;
+    Desktop desktop;
+    desktop.resize({5, 6}, false);
+    const fit::Box middle{0, 1, 5, 4};
+    std::vector<uint32_t> image(20);
+    for (unsigned i = 0; i < image.size(); ++i) image[i] = i + 1;
+    auto bytes = reinterpret_cast<const Bytef*>(image.data());
+    Buffer wire;
+    wire.writeBytes(bytes, 47); // two rows and part of the third
+    CHECK(desktop.read(wire, 0, middle) == Result::Wait);
+    CHECK(wire.size() == 7 && desktop.pixels[14] == 10 && !desktop.pixels[15]);
+    wire.writeBytes(bytes + 47, 33);
+    wire.writeU8(42);
+    CHECK(desktop.read(wire, 0, middle) == Result::Image);
+    CHECK(wire.readU8() == 42 && !desktop.pixels[4] && !desktop.pixels[25]);
+    CHECK(std::equal(image.begin(), image.end(), desktop.pixels.begin() + 5));
+
+    auto compressed = [&](unsigned size) {
+        uLongf n = compressBound(size);
+        Bytes body(n);
+        CHECK(compress(body.data(), &n, bytes, size) == Z_OK);
+        wire.writeU32(n);
+        wire.writeBytes(body.data(), n);
+    };
+    desktop.resize({5, 6}, false);
+    compressed(80);
+    compressed(48);
+    CHECK(desktop.read(wire, 6, middle) == Result::Image);
+    CHECK(std::equal(image.begin(), image.end(), desktop.pixels.begin() + 5));
+    CHECK(desktop.read(wire, 6, {1, 1, 3, 4}) == Result::Image);
+    CHECK(desktop.pixels[21] == 10 && desktop.pixels[23] == 12 && desktop.pixels[24] == 20);
+    CHECK(!desktop.pixels[4] && !desktop.pixels[25] && !wire.size());
+    compressed(80);
+    try { desktop.read(wire, 6, {0, 0, 5, 3}); }
+    catch (fit::Failure error) { CHECK(error == fit::Failure::Protocol); return; }
+    throw std::logic_error("accepted pixels beyond the rectangle");
+}
+
 static void exercise() {
     AdaptiveTiles tiles;
     Bytes tables(129, 1);
@@ -45,6 +87,11 @@ static void exercise() {
     rejected([&] { draw(full("0000")); });
     rejected([&] { draw({2, 1}); });
     CHECK(!draw(tables, 0, 0, 0, 0));
+    // A refinement can skip every tile. No picture has arrived yet.
+    Bytes unchanged{1, 14, 19};
+    append(unchanged, "00 01101101 01110110 01110011");
+    CHECK(!draw(unchanged));
+    CHECK(pixels[0] == 0x12345678);
     CHECK(draw(full("0001 0010"), 1, 1, 12, 12));
     CHECK(pixels[0] == 0x12345678 && pixels[12 * 19 + 12] == 0xffffffff);
     CHECK(pixels[13 * 19 + 12] == 0x12345678 && pixels[12 * 19 + 13] == 0x12345678);
@@ -62,6 +109,9 @@ static void exercise() {
     CHECK(draw(full("1100", "0000000000000001"), 16, 8, 3, 8));
     CHECK(pixels.back() == 0xff7f7f7f);
     rejected([&] { draw(partial, 8); });
+    tiles.resize(19, 16);
+    rejected([&] { draw(partial); }); // No positional data survives a reset.
+    CHECK(draw(full("1100", "0000000000000001"))); // Connection-wide cache survives.
     rejected([&] { draw(full("0000"), 12); });
     rejected([&] { draw({1, 1, 1}); });
     rejected([&] { draw({0, 2, 15, 0, 0, 9}); });
@@ -89,6 +139,7 @@ static void replay(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     try {
+        desktopRows();
         exercise();
         if (argc > 1) replay(argc, argv);
     } catch (const std::exception& error) {

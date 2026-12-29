@@ -22,8 +22,16 @@ public:
     bool sending() const { return state == State::Sending; }
     bool receiving() const { return state == State::Summary || state == State::Item || state == State::Data; }
     void sendChunk(Buffer&);
-    FileProgress progress() const {
-        return {offset, total, state != State::Idle && state != State::Summary, items, itemCount, currentName};
+    uint64_t totalBytes() const { return total; }
+    void updateProgress(FileProgress& progress) const {
+        // The session resets this snapshot at the start of each request.
+        // Avoid allocating a copy of the same filename for every packet.
+        if (progress.items != items) progress.currentName = currentName;
+        progress.bytes = offset;
+        progress.total = total;
+        progress.ready = state != State::Idle && state != State::Summary;
+        progress.items = items;
+        progress.itemCount = itemCount;
     }
     bool read(Buffer&, Buffer&, std::optional<ClipResult>&);
 
@@ -38,8 +46,8 @@ private:
     std::shared_ptr<const UploadPlan> plan;
     std::vector<uint8_t> verifiedBlock;
     struct Dates {
-        FILETIME created{}, modified{};
-        void apply(HANDLE target) const;
+        DiskTime created{}, modified{};
+        void apply(DiskFile target) const;
     };
     Dates fileDates;
     struct Parent {

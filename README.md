@@ -6,11 +6,11 @@
 
 **Use your Windows keyboard and mouse with a Mac mini, even without a monitor attached to the Mac.** Turn on macOS Screen Sharing and unzip CorgiDesk on Windows. Nothing to install on the Mac and no CorgiDesk account required.
 
-**[Download for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-windows-x64.zip)** · [v0.14.0-beta.32 release notes](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.32) · [Verify download](SIGNING.md)
+**[Download for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-windows-x64.zip)** · [v0.14.0-beta.33 release notes](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) · [Verify download](SIGNING.md)
 
-**Linux x86_64** · [DEB](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-linux-x86_64.AppImage) · [Install and verify](docs/Linux.md#english)
+**Linux x86_64** · [DEB · Debian 12](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.AppImage) · [Install and verify](docs/Linux.md#english)
 
-The Linux preview supports standard desktop sessions on X11 and Wayland, including keyboard, mouse, text and images. File transfer, virtual displays and audio are available on Windows.
+Use the AppImage on Ubuntu 24.04. Linux now supports file and folder transfers, multiple windows, virtual displays, remote audio and optional password storage in the system keyring. [Linux guide](docs/Linux.md#english)
 
 CorgiDesk is free and open source. No purchase or activation is required. Get official downloads from [GitHub Releases](https://github.com/chenhm26/CorgiDesk/releases). Paid third-party services are independent of the project.
 

@@ -2,6 +2,7 @@
 #include "session.hpp"
 
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 
@@ -35,12 +36,106 @@ static ClipResult receive(Session& client) {
     throw std::runtime_error("Clipboard response unavailable: " + client.detail());
 }
 
+static void backlog(Options config, const std::string& mode) {
+    // Enqueue from the first frame notification. The worker cannot drain
+    // this batch until the callback returns, independent of CPU speed.
+    std::promise<Session*> started;
+    auto ready = started.get_future().share();
+    std::promise<bool> overflow;
+    auto discarded = overflow.get_future();
+    std::promise<bool> released;
+    auto releasedBeforeDrain = released.get_future();
+    bool queued = false;
+    Session client(std::move(config), [&] {
+        auto session = ready.get();
+        if (queued || !session->updates) return;
+        queued = true;
+        session->setClipboardEnabled(true);
+        if (mode == "superseded") {
+            // Queue a replacement across a keystroke, then revoke a second
+            // download. Neither discarded request should retain its receipt.
+            auto download = [&] {
+                auto receipt = std::make_shared<FileReceipt>();
+                session->downloadFile("/unstarted", L"unused", {}, receipt);
+                return std::weak_ptr<FileReceipt>(receipt);
+            };
+            auto first = download();
+            session->character('a');
+            session->image("replaced");
+            bool replaced = first.expired();
+            auto second = download();
+            session->cancelClipboardRequest();
+            bool filePending = !second.expired();
+            session->setClipboardEnabled(false);
+            released.set_value(replaced && filePending && second.expired());
+            session->setClipboardEnabled(true);
+            // Cancel before the worker drains the queue. Repeated revocations
+            // must not displace the unrelated 'a' or let any old write through.
+            for (int i = 0; i < 4096; ++i) {
+                session->pushClipboard("revoked");
+                session->setClipboardEnabled(false);
+                session->setClipboardEnabled(true);
+            }
+            // Stale requests used to evict unrelated input at 2,048 entries.
+            for (int i = 0; i < 4096; ++i) session->pushClipboard("stale");
+            session->character('b');
+            session->cancelClipboardRequest(); // Focus lost before the worker can send the last write.
+            return;
+        }
+        if (mode == "typing") {
+            // Keep the cursor key between the two commits, even when the
+            // network thread cannot run until the whole burst is queued.
+            for (int i = 0; i < 4096; ++i) {
+                if (i == 2051) {
+                    session->key(37, 0xff51, true);
+                    session->key(37, 0, false);
+                }
+                session->character(U"中A🙂文"[i % 4]);
+            }
+            session->pullClipboard();
+            return;
+        }
+        session->pullClipboard();
+        session->viewOnly(true);
+        session->suspend(true);
+        for (int i = 0; i < 4096; ++i) session->key(42, 'x', true, true);
+        session->character('x');
+        auto result = session->takeClipboard();
+        overflow.set_value(result && result->code == ClipCode::Busy);
+        session->pushClipboard("blocked");
+    });
+    started.set_value(&client);
+    if (mode == "superseded") {
+        CHECK(releasedBeforeDrain.wait_for(6s) == std::future_status::ready && releasedBeforeDrain.get());
+        // Wait for the peer to see 'b'. A new request must not mask a failed cancellation.
+        auto deadline = std::chrono::steady_clock::now() + 6s;
+        while (client.updates < 2 && !client.done() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(2ms);
+        CHECK(client.updates >= 2 && !client.takeClipboard());
+        client.pullClipboard();
+        CHECK(receive(client).text == "latest only");
+        return;
+    }
+    if (mode == "typing") {
+        CHECK(receive(client).text == "in order");
+        return;
+    }
+    CHECK(discarded.wait_for(6s) == std::future_status::ready && discarded.get());
+    CHECK(receive(client).code == ClipCode::Unsupported);
+    client.suspend(false);
+    client.viewOnly(false);
+    client.character('b');
+    client.pullClipboard();
+    CHECK(receive(client).text == "restored");
+}
+
 static void native(int port, const std::string& mode) {
     Options config;
     config.endpoint = {L"127.0.0.1", static_cast<uint16_t>(port)};
     config.password = "test";
     config.advertiseClipboard = mode != "disabled";
     config.username = "desktop";
+    if (mode == "backlog" || mode == "typing" || mode == "superseded") return backlog(std::move(config), mode);
     Session client(std::move(config), [] {});
     auto waitForFrame = [&](uint64_t count) {
         auto limit = std::chrono::steady_clock::now() + 6s;
@@ -89,6 +184,30 @@ static void native(int port, const std::string& mode) {
     CHECK(receive(client).code == ClipCode::TooLarge);
     client.pullClipboard();
     CHECK(receive(client).code == ClipCode::Empty);
+    if (mode == "encrypted") {
+        // Losing focus cancels an unread result without revoking the grant.
+        auto queued = client.updates.load();
+        client.copyFromMac();
+        waitForFrame(queued + 1);
+        client.cancelClipboardRequest();
+        CHECK(!client.takeClipboard());
+        // A reply posted just before a new action is still unread by the UI.
+        auto before = client.updates.load();
+        client.pullClipboard();
+        waitForFrame(before + 1);
+        client.pullClipboard();
+        CHECK(receive(client).text == "current");
+
+        // A request rejected locally must also invalidate the old wire token.
+        before = client.updates.load();
+        client.pullClipboard();
+        waitForFrame(before + 1);
+        client.pushClipboard(std::string("bad\0text", 8));
+        CHECK(receive(client).code == ClipCode::Invalid);
+        client.refresh();
+        waitForFrame(before + 2);
+        CHECK(!client.takeClipboard());
+    }
     // A fragmented frame may already have published multiple partial updates.
     auto beforeCancel = client.updates.load();
     client.pullClipboard();

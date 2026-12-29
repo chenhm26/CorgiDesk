@@ -1,4 +1,12 @@
+#ifdef _WIN32
 #include "transport.hpp"
+#else
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
+#include "platform.hpp"
 #include "apple_media.hpp"
 #include "media_audio.hpp"
 #include "media_video.hpp"
@@ -10,20 +18,32 @@ namespace fit::apple {
 using namespace media;
 namespace {
 struct Track {
+#ifdef _WIN32
     Event event;
-    SOCKET socketHandle = INVALID_SOCKET;
+    MediaSocket socketHandle = INVALID_SOCKET;
+#else
+    MediaSocket socketHandle = -1;
+#endif
     Keys keys;
     SecureRtp crypto{keys};
     uint64_t last{}, bytes{};
     std::string buffer;
 
     ~Track() {
+#ifdef _WIN32
         if (socketHandle != INVALID_SOCKET) closesocket(socketHandle);
+#else
+        if (socketHandle >= 0) close(socketHandle);
+#endif
     }
 
-    void open(SOCKET tcp, uint16_t port) {
+    void open(MediaSocket tcp, uint16_t port) {
         sockaddr_storage local{}, peer{};
+#ifdef _WIN32
         int n = sizeof(peer), len = sizeof(local);
+#else
+        socklen_t n = sizeof(peer), len = sizeof(local);
+#endif
         if (port < 1024 || getpeername(tcp, reinterpret_cast<sockaddr*>(&peer), &n) ||
             getsockname(tcp, reinterpret_cast<sockaddr*>(&local), &len)) throw Failure::Media;
         // Bind the same port the Mac announced, on the TCP connection's local interface.
@@ -34,21 +54,33 @@ struct Track {
                 reinterpret_cast<sockaddr_in6*>(addr)->sin6_port = htons(port);
             else throw Failure::Media;
         }
+#ifdef _WIN32
         socketHandle = socket(peer.ss_family, SOCK_DGRAM, IPPROTO_UDP);
+        if (socketHandle == INVALID_SOCKET) throw Failure::Media;
+#else
+        socketHandle = socket(peer.ss_family, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, IPPROTO_UDP);
+        if (socketHandle < 0) throw Failure::Media;
+#endif
         int capacity = 4 * 1024 * 1024;
-        if (socketHandle == INVALID_SOCKET ||
-            setsockopt(socketHandle, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>(&capacity), sizeof(capacity)) ||
+        if (setsockopt(socketHandle, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>(&capacity), sizeof(capacity)) ||
             bind(socketHandle, reinterpret_cast<sockaddr*>(&local), len) ||
-            connect(socketHandle, reinterpret_cast<sockaddr*>(&peer), n) ||
-            WSAEventSelect(socketHandle, event.handle, FD_READ)) throw Failure::Media;
-        last = GetTickCount64();
+            connect(socketHandle, reinterpret_cast<sockaddr*>(&peer), n)) throw Failure::Media;
+#ifdef _WIN32
+        if (WSAEventSelect(socketHandle, event.handle, FD_READ)) throw Failure::Media;
+#endif
+        last = ticks();
         buffer.reserve(65536);
     }
 
     void report(const std::string& clear) {
         auto packet = crypto.protect(clear);
+#ifndef _WIN32
+        if (send(socketHandle, packet.data(), packet.size(), MSG_NOSIGNAL) < 0 &&
+            errno != EAGAIN && errno != EINTR && errno != ECONNREFUSED) throw Failure::Media;
+#else
         if (send(socketHandle, packet.data(), int(packet.size()), 0) == SOCKET_ERROR &&
             WSAGetLastError() != WSAEWOULDBLOCK) throw Failure::Media;
+#endif
     }
 
     void receiverReport() { report(be32(0x80c90001) + be32(keys.ssrc)); }
@@ -57,13 +89,15 @@ struct Track {
         // A new offer starts new streams on the existing negotiated ports.
         keys = Keys{};
         crypto = SecureRtp(keys);
-        last = GetTickCount64();
+        last = ticks();
     }
 
     template<class F>
     void drain(F onPacket, VideoOrder* order = nullptr) {
+#ifdef _WIN32
         WSANETWORKEVENTS events{};
         if (WSAEnumNetworkEvents(socketHandle, event.handle, &events)) throw Failure::Media;
+#endif
         // Give the control connection a turn even during a burst of video packets.
         for (int i = 0; i < 128; ++i) {
             if (order) {
@@ -75,19 +109,28 @@ struct Track {
             }
             buffer.resize(65536);
             int n = recv(socketHandle, buffer.data(), int(buffer.size()), 0);
+#ifdef _WIN32
             if (n == SOCKET_ERROR) {
                 int error = WSAGetLastError();
                 if (error == WSAEWOULDBLOCK || error == WSAECONNRESET) return;
                 throw Failure::Media;
             }
+#else
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EINTR || errno == ECONNREFUSED) return;
+                throw Failure::Media;
+            }
+#endif
             bytes += n;
             buffer.resize(n);
             Packet packet;
             if (!crypto.receive(buffer, packet, order)) continue;
-            last = GetTickCount64();
+            last = ticks();
             if (!packet.data.empty()) onPacket(packet);
         }
+#ifdef _WIN32
         SetEvent(event.handle);
+#endif
     }
 };
 
@@ -132,7 +175,7 @@ struct Rate {
 
 struct Media::Impl {
     fit::Session& owner;
-    SOCKET tcp;
+    MediaSocket tcp;
     Point target, size{}, logical{};
     std::unique_ptr<Track> audio, video;
     VideoOrder order;
@@ -140,10 +183,10 @@ struct Media::Impl {
     VideoDecoder pictures;
     std::unique_ptr<RemoteAudio> sound;
     Rate rate;
-    uint64_t started = GetTickCount64(), lastReport{}, lastRate{}, lastPli{}, previousBytes{};
+    uint64_t started = ticks(), lastReport{}, lastRate{}, lastPli{}, previousBytes{};
     bool accepted{}, wantKey{}, first{};
 
-    Impl(fit::Session& session, SOCKET descriptor, Profile profile, bool preferHardwareDecode)
+    Impl(fit::Session& session, MediaSocket descriptor, Profile profile, bool preferHardwareDecode)
         : owner(session), tcp(descriptor), target(virtualPreset(profile)), pictures(preferHardwareDecode) {}
 
     void start(uint16_t a, uint16_t v) {
@@ -169,7 +212,7 @@ struct Media::Impl {
         order = {};
         owner.reorderWaitMs = order.waitMs();
         owner.mediaActive = accepted = first = false;
-        started = GetTickCount64();
+        started = ticks();
         lastReport = lastRate = lastPli = 0;
         wantKey = false;
         owner.waitingSince = 0;
@@ -208,7 +251,7 @@ struct Media::Impl {
     }
 
     bool poll() {
-        tick(GetTickCount64());
+        tick(ticks());
         if (!video || !accepted || !size.x) return false;
         bool wake = false;
         audio->drain([&](const Packet& p) {
@@ -230,10 +273,10 @@ struct Media::Impl {
             ++owner.videoReceived;
             if (order.missing != missing) owner.videoMissing += order.missing - missing;
             if (order.recovered != recovered) ++owner.videoRecovered;
-            rate.update(p, GetTickCount64());
+            rate.update(p, ticks());
             auto unit = units.push(p);
             if (units.lost) wantKey = true;
-            if (wantKey && !owner.waitingSince) owner.waitingSince = GetTickCount64();
+            if (wantKey && !owner.waitingSince) owner.waitingSince = ticks();
             if (unit.empty()) return;
             ++owner.videoUnits;
             // A decoder can conceal missing references and still return a
@@ -244,9 +287,9 @@ struct Media::Impl {
             auto result = pictures.submit(p.type, unit, units.keyframe, size, owner.frames);
             auto elapsed = std::chrono::steady_clock::now() - start;
             wantKey = result == VideoResult::NeedKeyframe;
-            if (wantKey && !owner.waitingSince) owner.waitingSince = GetTickCount64();
+            if (wantKey && !owner.waitingSince) owner.waitingSince = ticks();
             if (wantKey || result == VideoResult::Buffered) return;
-            if (auto since = owner.waitingSince.exchange(0)) owner.recoveryMs = GetTickCount64() - since;
+            if (auto since = owner.waitingSince.exchange(0)) owner.recoveryMs = ticks() - since;
             owner.decodeUs = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
             wake |= result == VideoResult::PublishedAndWake;
             if (p.type == 100)
@@ -261,7 +304,7 @@ struct Media::Impl {
     }
 };
 
-Media::Media(fit::Session& owner, SOCKET tcp, Profile profile, bool preferHardwareDecode)
+Media::Media(fit::Session& owner, MediaSocket tcp, Profile profile, bool preferHardwareDecode)
     : impl(std::make_unique<Impl>(owner, tcp, profile, preferHardwareDecode)) {}
 Media::~Media() = default;
 
@@ -276,7 +319,7 @@ std::string Media::layout(DisplayMode mode) {
     impl->size = size;
     impl->logical = mode.logical;
     impl->owner.mediaActive = impl->first = false;
-    impl->started = GetTickCount64();
+    impl->started = ticks();
     impl->units = {};
     impl->pictures.reset();
     if (!running) return {};
@@ -311,8 +354,13 @@ void Media::refresh() { impl->wantKey = true; }
 uint64_t Media::bytes() const {
     return impl->previousBytes + (impl->video ? impl->video->bytes + impl->audio->bytes : 0);
 }
-HANDLE Media::event(bool video) const {
+MediaEvent Media::event(bool video) const {
+#ifndef _WIN32
+    if (!impl->accepted || !impl->size.x) return -1;
+    return (video ? impl->video : impl->audio)->socketHandle;
+#else
     if (!impl->accepted || !impl->size.x) return nullptr;
     return (video ? impl->video : impl->audio)->event.handle;
+#endif
 }
 } // namespace fit::apple

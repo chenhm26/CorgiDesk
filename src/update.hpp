@@ -1,5 +1,6 @@
 #pragma once
 
+#include "update_version.hpp"
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -17,7 +18,10 @@ struct Payload {
     std::string sums, signature, image;
 };
 
-bool newer(std::wstring_view candidate, std::wstring_view current);
+#ifdef __linux__
+bool currentReleaseKey();
+std::string linuxDigest(std::wstring_view version, const std::string& sums, const std::string& signature, bool appImage);
+#endif
 Release latest(std::string_view json, std::wstring_view current);
 std::string verifyManifest(std::wstring_view version, const std::string& sums, const std::string& signature);
 void verify(const Payload& package, std::wstring_view current);

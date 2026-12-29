@@ -198,6 +198,8 @@ void Window::clipStatus(ClipCode code) {
         return clipNotice(tr(L"本机已复制新内容，已保留新内容", L"Newer Windows clipboard contents kept."));
     case ClipCode::Mismatch:
         return clipNotice(tr(L"内容不一致，未自动粘贴。请核对 Mac 剪贴板", L"Mismatch. Paste skipped. Check the Mac clipboard."));
+    case ClipCode::ScreenChanged:
+        return clipNotice(tr(L"屏幕已切换，操作已停止。请核对剪贴板", L"Display changed. Operation stopped. Check the clipboard."));
     case ClipCode::NeedsTransfer:
         return clipNotice(tr(L"仅文字互传。请先查看「传输 → 共享设置」",
                              L"Text only. Check Transfer → Sharing settings first."));
@@ -253,6 +255,10 @@ void Window::cancelClipboardRequest() {
 bool Window::acceptCopyRead(const ClipResult& result, bool inTime) {
     auto check = std::move(*copyCheck);
     copyCheck.reset();
+    if (result.code == ClipCode::ScreenChanged || copyTarget != session->clipboardTarget()) {
+        clipStatus(ClipCode::ScreenChanged);
+        return false;
+    }
     if (clipboardSequence(hwnd) != clipSequence) {
         clipStatus(ClipCode::Changed);
         return false;
@@ -341,6 +347,7 @@ void Window::requestFinderPath(FinderRequest request, std::vector<std::string> n
 
     // Ask Finder for the pathname (Command+Option+C) without triggering
     // Windows shortcuts or releasing a Command key still held by the user.
+    copyTarget = session->clipboardTarget();
     if (!leftCtrlDown) session->key(-1, commandKey, true);
     session->key(-2, 0xffe9, true);
     session->key(-3, 'c', true);
@@ -397,6 +404,7 @@ void Window::finishTransfer(ClipResult result) {
         if (result.code != ClipCode::Sent || !focused || !inTime) {
             cancelImePaste();
             if (!focused) return clipNotice(tr(L"窗口已切换，未粘贴文字", L"Focus changed. Text not pasted."));
+            if (result.code == ClipCode::ScreenChanged) return clipStatus(result.code);
             return clipStatus(!inTime || result.code == ClipCode::Timeout ? ClipCode::Timeout : ClipCode::Mismatch);
         }
         pasteIntoMac();
@@ -463,6 +471,7 @@ bool Window::clipboardShortcut(shortcut::Action id) {
             const auto now = GetTickCount64();
             clipSequence = clipboardSequence(hwnd);
             allowFinderKey = true;
+            copyTarget = session->clipboardTarget();
             copyCheck.emplace().readAfter = now + 250;
             transferDeadline = now + 10000;
             session->copyFromMac();

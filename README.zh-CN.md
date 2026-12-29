@@ -6,11 +6,11 @@
 
 **用 Windows 的键盘和鼠标操作 Mac mini。** Mac 不接显示器也能用。开启系统自带的「屏幕共享」即可，Mac 端无需安装软件。Windows 端解压即用，无需注册。
 
-**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-windows-x64.zip)** · [v0.14.0-beta.32 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.32) · [验证下载](SIGNING.md)
+**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-windows-x64.zip)** · [v0.14.0-beta.33 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) · [验证下载](SIGNING.md)
 
-**Linux x86_64** · [DEB](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.32/CorgiDesk-v0.14.0-beta.32-linux-x86_64.AppImage) · [安装和验签](docs/Linux.md#安装)
+**Linux x86_64** · [DEB · Debian 12](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.AppImage) · [安装和验签](docs/Linux.md#安装)
 
-Linux 预览版支持 X11 和 Wayland，可在标准模式下操作键鼠、互传文字和图片。传文件、用虚拟屏或播放远端声音，请选 Windows 版。
+Ubuntu 24.04 请下载 AppImage。Linux 新增文件和文件夹双向传输、多窗口、虚拟屏和远端声音。可选择将密码存入系统密钥环。[Linux 使用指南](docs/Linux.md)
 
 CorgiDesk 免费开源，无需购买或激活。请从 [GitHub 官方发布页](https://github.com/chenhm26/CorgiDesk/releases) 下载。第三方收费服务与项目作者无关。
 

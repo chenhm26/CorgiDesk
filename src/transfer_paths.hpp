@@ -16,7 +16,6 @@ inline bool validMacPath(std::string_view path) {
     return checkedText(std::string(path)).code == ClipCode::Text;
 }
 
-#ifdef _WIN32
 // Only a basename may be appended to a user-selected directory.
 inline bool validLocalName(std::wstring_view name) {
     if (name.empty() || name.size() > 255 || name.back() == L'.' || name.back() == L' ' ||
@@ -27,7 +26,11 @@ inline bool validLocalName(std::wstring_view name) {
     while (stem.ends_with(L' ')) stem.remove_suffix(1);
     if (stem.size() < 3 || stem.size() > 7) return true;
     std::wstring upper(stem);
+#ifdef _WIN32
     CharUpperBuffW(upper.data(), DWORD(upper.size()));
+#else
+    for (auto& c : upper) if (c >= L'a' && c <= L'z') c -= 32;
+#endif
     if (upper == L"CON" || upper == L"NUL" || upper == L"PRN" || upper == L"AUX" ||
         upper == L"CONIN$" || upper == L"CONOUT$") return false;
     if (upper.size() == 4 && (upper.starts_with(L"COM") || upper.starts_with(L"LPT")))
@@ -35,6 +38,7 @@ inline bool validLocalName(std::wstring_view name) {
     return true;
 }
 
+#ifdef _WIN32
 // CF_HDROP and WM_DROPFILES use the same shell file list.
 inline std::vector<std::wstring> droppedPaths(HDROP drop) {
     UINT count = drop ? DragQueryFileW(drop, UINT_MAX, nullptr, 0) : 0;

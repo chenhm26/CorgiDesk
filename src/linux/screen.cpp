@@ -1,6 +1,8 @@
 #include "screen.hpp"
 #include <QKeyEvent>
 #include <QPainter>
+#include <QMimeData>
+#include "mac_keys.hpp"
 
 namespace fit {
 namespace {
@@ -41,14 +43,17 @@ Screen::Screen(QWidget* parent) : QWidget(parent) {
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
     setAttribute(Qt::WA_OpaquePaintEvent);
+    setAttribute(Qt::WA_InputMethodEnabled);
 }
 
 void Screen::attach(Session* session, bool mapControl, bool readOnly) {
     release();
     client = session;
+    forceQuitViaMenu = false;
     mapCtrl = mapControl;
     locked = readOnly;
     image = {};
+    imageGeneration = 0;
     viewport = {};
     resizeViewport();
     unsetCursor();
@@ -64,11 +69,11 @@ void Screen::receive() {
         }
     }
     bool resized = false;
-    client->frames.read([&](int w, int h, const uint32_t* data, const Patches& patches) {
+    imageGeneration = client->frames.readDisplay([&](int w, int h, const uint32_t* data, const Patches& patches, DisplayKey display) {
+        viewport.present(w, h, display);
         if (image.size() != QSize(w, h)) {
             image = QImage(w, h, QImage::Format_RGB32);
             if (image.isNull()) throw std::bad_alloc();
-            viewport.desktop(w, h);
             resized = true;
         }
         for (auto r : patches) {
@@ -92,6 +97,7 @@ void Screen::paintEvent(QPaintEvent*) {
     painter.setRenderHint(QPainter::SmoothPixmapTransform, viewport.scale() != 1.0);
     painter.scale(1.0 / density, 1.0 / density);
     painter.drawImage(QRect(b.x, b.y, b.width, b.height), image);
+    client->presented(imageGeneration);
 }
 
 Point Screen::pixel(QPointF p) const {
@@ -117,9 +123,12 @@ void Screen::zoom(double ratio) {
 
 void Screen::release() {
     mask = horizontal = vertical = 0;
+    consumed.clear();
+    consumedButtons = {};
     copying = pasting = leftCtrl = false;
     Q_EMIT cancelPaste();
     panning = false;
+    panTrigger = 0;
     if (client) client->release();
 }
 
@@ -146,15 +155,24 @@ void Screen::mouse(QMouseEvent* event, bool down, int count) {
     if (down) Q_EMIT cancelPaste();
     setFocus();
     const auto p = pixel(event->position());
-    const auto bounds = viewport.bounds();
-    if (event->button() == Qt::MiddleButton && !mask &&
-        (panning || (down && (bounds.width > width() * density || bounds.height > height() * density)))) {
-        panning = down;
-        last = p;
+    if (!down && panning && panTrigger == mouseCode(event->button())) {
+        panning = false;
+        panTrigger = 0;
+    }
+    if (!down && consumedButtons.testFlag(event->button())) {
+        consumedButtons &= ~event->button();
+        return;
+    }
+    if (down && !mask && runKey(pointerKey(event->button(), event->modifiers()), false, p)) {
+        consumedButtons |= event->button();
         return;
     }
     auto remote = viewport.remote(p.x, p.y, mask != 0);
     if (locked || !remote || panning) return;
+    if (spaces && (event->button() == Qt::BackButton || event->button() == Qt::ForwardButton)) {
+        if (down) client->shortcut(event->button() == Qt::BackButton ? previousSpaceChord : nextSpaceChord);
+        return;
+    }
     int bit = event->button() == Qt::LeftButton ? 1 : event->button() == Qt::MiddleButton ? 2 :
               event->button() == Qt::RightButton ? 4 : 0;
     if (!bit || bool(mask & bit) == down) return;
@@ -170,16 +188,14 @@ void Screen::mouseReleaseEvent(QMouseEvent* e) { mouse(e, false, 0); }
 void Screen::wheelEvent(QWheelEvent* event) {
     auto p = pixel(event->position());
     auto delta = event->angleDelta();
-    if (event->modifiers() & Qt::ControlModifier) {
-        viewport.zoom(viewport.scale() * std::pow(1.15, delta.y() / 120.), p);
-        update();
-        Q_EMIT scaleChanged();
-        return;
-    }
+    if (delta.y() && runKey(wheelKey(delta.y(), event->modifiers()), false, p, std::abs(delta.y()) / 120.)) return;
     auto remote = viewport.remote(p.x, p.y);
     if (!client || locked || !remote) return;
+    const bool touch = event->device()->type() == QInputDevice::DeviceType::TouchPad || !event->pixelDelta().isNull();
+    const double factor = ((touch ? reverseTouch : reverseScroll) ? -1 : 1) * (touch ? touchSpeed : scrollSpeed) / 100.;
+    delta *= factor;
     if (client->preciseScroll) {
-        auto pixels = event->pixelDelta();
+        auto pixels = event->pixelDelta() * factor;
         if (pixels.isNull()) {
             horizontal += delta.x();
             vertical += delta.y();
@@ -202,6 +218,42 @@ void Screen::wheelEvent(QWheelEvent* event) {
     scroll(vertical, delta.y(), 8, 16);
 }
 
+void Screen::inputMethodEvent(QInputMethodEvent* event) {
+    if (!client || locked || !localInput || !hasFocus() || !window()->isActiveWindow()) return;
+    const auto input = event->commitString();
+    if (input.isEmpty()) return;
+    Q_EMIT cancelPaste();
+    if (pasteSymbols && std::ranges::any_of(input.toUcs4(), [](auto c) { return c > 0xffff; })) {
+        Q_EMIT committed(input);
+        return;
+    }
+    for (auto c : input.toUcs4()) client->character(c);
+    event->accept();
+}
+
+void Screen::dragEnterEvent(QDragEnterEvent* e) {
+    if (client && !locked && acceptDrops() && (e->possibleActions() & Qt::CopyAction) && e->mimeData()->hasUrls()) {
+        e->setDropAction(Qt::CopyAction);
+        e->accept();
+    }
+}
+
+void Screen::dragMoveEvent(QDragMoveEvent* e) {
+    auto p = pixel(e->position());
+    if (!client || locked || !acceptDrops() || !viewport.remote(p.x, p.y)) return e->ignore();
+    e->setDropAction(Qt::CopyAction);
+    e->accept();
+}
+
+void Screen::dropEvent(QDropEvent* e) {
+    auto p = pixel(e->position());
+    auto at = viewport.remote(p.x, p.y);
+    if (!client || locked || !at || !acceptDrops() || !(e->possibleActions() & Qt::CopyAction)) return;
+    e->setDropAction(Qt::CopyAction);
+    e->accept();
+    Q_EMIT dropped(e->mimeData()->urls(), *at, {image.width(), image.height()});
+}
+
 void Screen::paste() {
     if (!client || !canShare || locked || !hasFocus() || !window()->isActiveWindow()) return;
     if (!leftCtrl) client->key(-1, 0xffeb, true);
@@ -210,32 +262,92 @@ void Screen::paste() {
     if (!leftCtrl) client->key(-1, 0xffeb, false);
 }
 
+bool Screen::event(QEvent* e) {
+    // Session bindings take precedence over the login page’s tab shortcuts.
+    if (client && e->type() == QEvent::ShortcutOverride) {
+        e->accept();
+        return true;
+    }
+    return QWidget::event(e);
+}
+
+bool Screen::runKey(int key, bool repeat, Point at, double steps) {
+    if (!key || !client) return false;
+    int action = keys.indexOf(key);
+    if (action < 0 || (action < Fit && !canShare)) return false;
+    if (action == ExitFull && !window()->isFullScreen()) return false;
+    if (action == Copy || action == Paste) {
+        // The native Ctrl+C/V path tracks left and right Ctrl individually.
+        if (key == (Qt::CTRL | Qt::Key_C).toCombined() || key == (Qt::CTRL | Qt::Key_V).toCombined()) return false;
+        if (repeat || !canShare || !crossKeys || !mapCtrl || locked || mask) return true;
+        release();
+        if (action == Paste) Q_EMIT pasteRequested();
+        else {
+            Q_EMIT copyRequested();
+            client->key(-11, commandKey, true);
+            client->key(-12, 'c', true);
+            client->key(-12, 'c', false);
+            client->key(-11, commandKey, false);
+        }
+        return true;
+    }
+    if (repeat) return true;
+    if (action < SwitchApps) Q_EMIT shortcut(Qt::Key_F6 + action);
+    else if (action < ExitFull) {
+        if (!locked && !mask) {
+            release();
+            if (action == ForceQuit && forceQuitViaMenu) client->openAppleMenu();
+            else client->shortcut(action - SwitchApps);
+        }
+    } else if (action == ExitFull) Q_EMIT shortcut(Qt::Key_Escape);
+    else if (action == ZoomIn || action == ZoomOut) {
+        viewport.zoom(viewport.scale() * std::pow(1.15, action == ZoomIn ? steps : -steps), at);
+        update();
+        Q_EMIT scaleChanged();
+    } else if (action == Pan) {
+        const auto bounds = viewport.bounds();
+        if (mask || (bounds.width <= width() * density && bounds.height <= height() * density)) return false;
+        panTrigger = int(QKeyCombination::fromCombined(key).key());
+        panning = true;
+        last = at;
+    } else Q_EMIT tabAction(action);
+    return true;
+}
+
 void Screen::key(QKeyEvent* event, bool down) {
     if (!client) return;
     const int k = event->key();
-    if ((canShare && (k == Qt::Key_F6 || k == Qt::Key_F7)) ||
-        (k >= Qt::Key_F8 && k <= Qt::Key_F11) || (k == Qt::Key_Escape && window()->isFullScreen())) {
-        if (down && !event->isAutoRepeat()) Q_EMIT shortcut(k);
+    if (!down && panning && k == panTrigger && !event->isAutoRepeat()) {
+        panTrigger = 0;
+        panning = false;
+    }
+    if (!down && consumed.contains(k)) {
+        if (!event->isAutoRepeat()) consumed.remove(k);
+        return;
+    }
+    const int binding = k == Qt::Key_Backtab ? (event->modifiers() | Qt::ShiftModifier).toInt() | int(Qt::Key_Tab) :
+                                              event->keyCombination().toCombined();
+    if (down && runKey(binding, event->isAutoRepeat(), pixel(mapFromGlobal(QCursor::pos())))) {
+        consumed.insert(k);
         return;
     }
     if (locked || (!down && event->isAutoRepeat())) return;
     if (k == Qt::Key_Control && event->nativeVirtualKey() != 0xffe4)
         leftCtrl = down;
-    const bool cross = canShare && mapCtrl && leftCtrl && event->modifiers() == Qt::ControlModifier;
-    if (k == Qt::Key_V && (pasting || (cross && down))) {
+    const bool cross = canShare && crossKeys && mapCtrl && leftCtrl && event->modifiers() == Qt::ControlModifier;
+    if (k == Qt::Key_V && (pasting || (cross && down && keys.value(Paste) == binding))) {
         pasting = down;
         if (down && !event->isAutoRepeat()) Q_EMIT pasteRequested();
         return;
     }
     if (down && !event->isAutoRepeat()) Q_EMIT cancelPaste();
-    if (k == Qt::Key_C && down) copying = cross;
+    if (k == Qt::Key_C && down && !event->isAutoRepeat()) {
+        copying = cross && keys.value(Copy) == binding;
+        if (copying) Q_EMIT copyRequested();
+    }
     auto code = symbol(*event, mapCtrl);
     int id = event->nativeScanCode() ? int(event->nativeScanCode()) : k;
     if (code || !down) client->key(id, code, down, event->isAutoRepeat());
-    if (k == Qt::Key_C && !down && copying) {
-        copying = false;
-        if (canShare) Q_EMIT copyRequested();
-    }
 }
 
 void Screen::keyPressEvent(QKeyEvent* e) { key(e, true); }

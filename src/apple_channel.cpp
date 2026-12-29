@@ -138,6 +138,8 @@ bool Channel::decryptRecord() {
 }
 
 void Channel::encryptPending() {
+    if (plainOut.size() >= Buffer::bulkThreshold)
+        wireOut.prepareBulk(wireOut.size() + plainOut.size());
     while (plainOut.size()) {
         auto& cipher = traffic->outgoing;
         auto block = traffic->block.data();

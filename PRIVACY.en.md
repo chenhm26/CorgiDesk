@@ -1,6 +1,12 @@
-CorgiDesk privacy notice · 28 December 2026
+CorgiDesk privacy notice · 29 December 2026
 
 You can connect without saving anything. Remember password is off by default. If you turn it on and confirm, CorgiDesk saves your password in Windows Credential Manager on this PC only after the encrypted desktop appears. CorgiDesk never uploads passwords, history, screen content, keystrokes or clipboard contents to the developer.
+
+Linux
+
+Linux uses the system Secret Service keyring. Saved devices and recent connections are separate. A password requires consent, confirmation, an encrypted first frame and network path information. Reuse checks the endpoint, account, network interface, local and remote IP addresses and, when available, the local neighbor’s hardware address. These checks cannot authenticate the Mac. Clearing recent connections keeps saved devices and passwords. In My Macs, use Forget password, Remove or Clear all.
+
+Text sharing is off by default. Images and files require additional permission. Clipboard files use a private temporary directory. Files saved directly are staged in the destination. A crash can leave temporary files. Appearance, language and general shortcuts stay in your local user configuration. Per-device shortcuts are kept in the keyring and removed with the device. Nearby discovery uses Avahi on request. Tabs share a list of transfer batches in memory until you clear the records or quit. Saved files remain on disk. Updates contact GitHub. Automatic checks are off by default. If you confirm an AppImage update on exit, the app stages the download and keeps a backup of the previous file. See the bundled Linux.md for details. The following sections describe Windows.
 
 Local history
 

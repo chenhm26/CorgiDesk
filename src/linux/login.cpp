@@ -5,6 +5,7 @@
 #include <QBoxLayout>
 #include <QPainter>
 #include <QStyle>
+#include <QMessageBox>
 
 namespace fit {
 namespace {
@@ -64,6 +65,18 @@ void Window::buildLogin() {
     top->addSpacing(6);
     top->addWidget(label("CorgiDesk", "CorgiDesk", "title"));
     top->addStretch();
+    auto add = new QPushButton;
+    add->setObjectName("newSession");
+    translate(add, "新会话", "New session");
+    connect(add, &QPushButton::clicked, this, &Window::newSession);
+    top->addWidget(add);
+    more = new QPushButton;
+    more->setObjectName("settings");
+    translate(more, "设置 ▾", "Settings ▾");
+    optionsMenu = new QMenu(this);
+    more->setMenu(optionsMenu);
+    connect(optionsMenu, &QMenu::aboutToShow, this, &Window::settingsMenu);
+    top->addWidget(more);
     auto info = new QPushButton;
     translate(info, "关于与隐私", "About && privacy");
     connect(info, &QPushButton::clicked, this, &Window::about);
@@ -88,9 +101,14 @@ void Window::buildLogin() {
     auto recentRow = new QHBoxLayout;
     recentRow->addWidget(label("连接信息", "Connection", "heading"));
     recentRow->addStretch();
+    check = new QPushButton;
+    check->setObjectName("checkConnection");
+    translate(check, "测试连接", "Test");
+    connect(check, &QPushButton::clicked, this, &Window::checkConnection);
+    recentRow->addWidget(check);
     recentButton = new QPushButton;
     recentButton->setObjectName("quiet");
-    translate(recentButton, "最近连接  ›", "Recent  ›");
+    translate(recentButton, "我的 Mac  ›", "My Macs  ›");
     connect(recentButton, &QPushButton::clicked, this, [this] { recent(HistoryAction::Load); });
     recentRow->addWidget(recentButton);
     left->addLayout(recentRow);
@@ -125,25 +143,69 @@ void Window::buildLogin() {
     auto save = new QHBoxLayout;
     saveHost = new QCheckBox;
     saveUser = new QCheckBox;
-    translate(saveHost, "记住连接地址", "Remember address");
-    translate(saveUser, "记住用户名", "Remember username");
+    savePassword = new QCheckBox;
+    savePassword->setObjectName("savePassword");
+    translate(savePassword, "记住密码", "Password");
+    translate(saveHost, "记住地址", "Remember address");
+    translate(saveUser, "记住用户名", "Username");
     saveUser->setEnabled(false);
     saveHost->setObjectName("saveHost");
     save->addWidget(saveHost);
     save->addStretch();
     save->addWidget(saveUser);
+    save->addStretch();
+    save->addWidget(savePassword);
+    connect(savePassword, &QCheckBox::clicked, this, [this](bool on) {
+        if (on) {
+            saveHost->setChecked(true);
+            saveUser->setChecked(true);
+        }
+        password->setPlaceholderText(on && identity.saved() ? text("将使用已保存的密码", "Using saved password") :
+                                    text("Mac 登录密码", "Mac login password"));
+    });
+    connect(saveUser, &QCheckBox::toggled, this, [this](bool on) {
+        if (!on) savePassword->setChecked(false);
+    });
     left->addLayout(save);
     connect(saveHost, &QCheckBox::toggled, this, [this](bool on) {
         saveUser->setEnabled(on);
         if (!on) saveUser->setChecked(false);
     });
-    left->addWidget(label("记录存入系统密钥环，不保存密码。", "Saved in the system keyring without passwords.", "muted"));
+    left->addWidget(label("仅在个人电脑上保存密码。可在“我的 Mac”中删除。", "Use the keyring on a personal computer only.", "muted"));
     auto side = new QWidget;
     side->setObjectName("side");
     auto right = new QVBoxLayout(side);
-    right->setContentsMargins(30, 23, 30, 22);
+    right->setContentsMargins(28, 16, 28, 16);
     right->setSpacing(8);
-    right->addWidget(label("画面模式", "Picture mode", "heading"));
+    auto modeRow = new QHBoxLayout;
+    modeRow->addWidget(label("显示方式", "Display", "heading"));
+    displayMode = new QComboBox;
+    displayMode->setObjectName("displayMode");
+    auto arrowRow = new QHBoxLayout(displayMode);
+    arrowRow->setContentsMargins(0, 0, 8, 0);
+    arrowRow->addStretch();
+    auto arrow = new QLabel(displayMode);
+    arrow->setObjectName("modeArrow");
+    arrow->setAttribute(Qt::WA_TransparentForMouseEvents);
+    arrowRow->addWidget(arrow);
+    displayMode->addItems({"", "", ""});
+    labels.emplace_back([this] {
+        displayMode->setItemText(0, text("共享原屏", "Shared screen"));
+        displayMode->setItemText(1, text("虚拟屏幕 · 兼容 TCP", "Virtual display · TCP"));
+        displayMode->setItemText(2, text("虚拟屏幕 · 高性能 UDP", "Virtual display · UDP"));
+    });
+    modeRow->addStretch();
+    modeRow->addWidget(displayMode);
+    right->addLayout(modeRow);
+    auto quality = new QHBoxLayout;
+    quality->addWidget(label("画面模式", "Picture mode", "heading"));
+    quality->addStretch();
+    automatic = new QCheckBox;
+    automatic->setObjectName("autoProfile");
+    translate(automatic, "自动选择", "Automatic");
+    automatic->setChecked(true);
+    quality->addWidget(automatic);
+    right->addLayout(quality);
     auto choices = new QHBoxLayout;
     auto group = new QButtonGroup(this);
     for (auto& item : profile) {
@@ -171,11 +233,30 @@ void Window::buildLogin() {
     right->addWidget(mapCtrl);
     share = new Switch;
     share->setObjectName("share");
-    translate(share, "共享剪贴板", "Share clipboard");
-    right->addWidget(share);
+    translate(share, "本次共享文字", "Share text this session");
+    auto sharingRow = new QHBoxLayout;
+    sharingRow->addWidget(share, 1);
+    auto grants = new QPushButton("…");
+    grants->setAccessibleName(text("共享设置", "Sharing settings"));
+    grants->setObjectName("grants");
+    connect(grants, &QPushButton::clicked, this, &Window::shareOptions);
+    connect(share, &QCheckBox::toggled, this, [this](bool on) {
+        if (!on) {
+            initialFiles = false;
+            share->setText(text("本次共享文字", "Share text this session"));
+        }
+    });
+    sharingRow->addWidget(grants);
+    right->addLayout(sharingRow);
     readOnly = new Switch;
+    readOnly->setObjectName("readOnly");
     translate(readOnly, "只读模式", "View only");
     right->addWidget(readOnly);
+    connect(readOnly, &QCheckBox::toggled, grants, &QPushButton::setDisabled);
+    connect(readOnly, &QCheckBox::toggled, this, [this](bool on) {
+        if (on) share->setChecked(false);
+        share->setEnabled(!on);
+    });
     columns->addWidget(side, 10);
     page->addWidget(options, 1);
 
@@ -184,6 +265,7 @@ void Window::buildLogin() {
     auto bottom = new QHBoxLayout(footer);
     bottom->setContentsMargins(30, 15, 30, 15);
     status = new QLabel;
+    status->setProperty("connectionStatus", true);
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
     bottom->addWidget(status, 1);
@@ -193,12 +275,32 @@ void Window::buildLogin() {
     page->addWidget(footer);
     connect(reveal, &QPushButton::toggled, this, &Window::passwordToggle);
     connect(connectButton, &QPushButton::clicked, this, &Window::begin);
-    connect(host, &QLineEdit::textChanged, this, [this] { password->clear(); });
-    connect(user, &QLineEdit::textChanged, this, [this] { password->clear(); });
+    connect(host, &QLineEdit::textChanged, this, [this] {
+        if (probe) checkConnection();
+        away = {};
+        resetLogin();
+        keyDevice({});
+        saveHost->setChecked(false);
+        share->setChecked(false);
+        notice({});
+    });
+    connect(user, &QLineEdit::textChanged, this, [this] {
+        resetLogin();
+        share->setChecked(false);
+    });
+    connect(savePassword, &QCheckBox::toggled, this, [this](bool on) {
+        if (!on) password->setPlaceholderText(text("Mac 登录密码", "Mac login password"));
+    });
+    connect(&stages, &QTimer::timeout, this, &Window::connectionStage);
     connect(host, &QLineEdit::returnPressed, this, [this] { user->setFocus(); });
     connect(user, &QLineEdit::returnPressed, this, [this] { password->setFocus(); });
     connect(password, &QLineEdit::returnPressed, this, &Window::begin);
-    connect(group, &QButtonGroup::buttonClicked, this, &Window::profileDescription);
+    connect(group, &QButtonGroup::buttonClicked, this, [this] {
+        automatic->setChecked(false);
+        profileDescription();
+    });
+    connect(automatic, &QCheckBox::toggled, this, &Window::profileDescription);
+    connect(displayMode, &QComboBox::currentIndexChanged, this, &Window::profileDescription);
     connect(language, &QPushButton::clicked, this, [this] {
         english = !english;
         settings.setValue("english", english);
@@ -216,7 +318,11 @@ void Window::buildLogin() {
 }
 
 void Window::profileDescription() {
-    if (profile[1]->isChecked())
+    if (displayMode->currentIndex() == 2)
+        description->setText(text("需 Mac 和网络支持 UDP。连接后可开启声音。", "Requires UDP support. Enable audio after connecting."));
+    else if (automatic->isChecked())
+        description->setText(text("根据响应速度选择均衡或省流量。", "Choose Balanced or Low data based on response time."));
+    else if (profile[1]->isChecked())
         description->setText(text("根据网速调整传输分辨率，适合跨网连接。",
                                   "Adjust resolution to use less bandwidth."));
     else if (profile[2]->isChecked())
@@ -233,6 +339,7 @@ void Window::passwordToggle() {
 
 void Window::appearance() {
     setStyleSheet(fit::style(dark));
+    displayMode->findChild<QLabel*>("modeArrow")->setPixmap(glyph("M5 8l7 7 7-7", dark).pixmap(16, 16));
     profile[0]->setIcon(glyph("M3 19a10 10 0 1 1 18 0H3 M12 14l5-6 M7 12h1 M11 7h1", dark));
     profile[1]->setIcon(glyph("M3 19a16 16 0 0 1 16-16 M8 19a11 11 0 0 1 11-11 M13 19a6 6 0 0 1 6-6 M18 19h1", dark));
     profile[2]->setIcon(glyph("M2 4h20v13H2z M12 17v4 M7 21h10 M2 13h20", dark));
@@ -248,6 +355,9 @@ void Window::appearance() {
 void Window::updateLabels() {
     for (auto& bind : labels) bind();
     passwordToggle();
+    if (initialFiles) share->setText(text("共享文字、图片和文件", "Text, images and files"));
+    if (identity.saved() && savePassword->isChecked())
+        password->setPlaceholderText(text("将使用已保存的密码", "Using saved password"));
     profileDescription();
     appearance();
     setBusy(bool(session));
@@ -265,6 +375,9 @@ void Window::notice(const QString& message) {
 
 void Window::setBusy(bool busy) {
     options->setEnabled(!busy);
+    more->setEnabled(!busy);
+    if (busy) stages.start(150);
+    else stages.stop();
     language->setEnabled(!busy);
     connectButton->setText(busy ? text("取消连接", "Cancel") : text("连接到 Mac  →", "Connect to Mac  →"));
     notice({});

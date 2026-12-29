@@ -1,9 +1,14 @@
 #include "update.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <wincrypt.h>
+#else
+#include <QByteArray>
+#endif
 #include <nettle/eddsa.h>
 #include <nettle/sha2.h>
+#include <nettle/version.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -26,12 +31,18 @@ std::string decode(std::string_view b64) {
     if (b64.empty() || b64.size() > 256 || b64.size() % 4 ||
         b64.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/=") != b64.npos)
         throw Error::Signature;
+#ifdef _WIN32
     std::string bytes(b64.size(), 0);
     DWORD size = DWORD(bytes.size());
     if (!CryptStringToBinaryA(b64.data(), DWORD(b64.size()), CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
                               reinterpret_cast<BYTE*>(bytes.data()), &size, nullptr, nullptr)) throw Error::Signature;
     bytes.resize(size);
     return bytes;
+#else
+    auto result = QByteArray::fromBase64Encoding(QByteArray(b64.data(), b64.size()), QByteArray::AbortOnBase64DecodingErrors);
+    if (!result) throw Error::Signature;
+    return result.decoded.toStdString();
+#endif
 }
 
 std::string packet(std::string armor) {
@@ -68,7 +79,11 @@ Digest hash(std::string_view content, std::string_view suffix = {}) {
     for (auto part : {content, suffix})
         if (!part.empty()) sha256_update(&ctx, part.size(), reinterpret_cast<const uint8_t*>(part.data()));
     Digest digest;
+#if NETTLE_VERSION_MAJOR >= 4
     sha256_digest(&ctx, digest.data());
+#else
+    sha256_digest(&ctx, digest.size(), digest.data());
+#endif
     return digest;
 }
 
@@ -106,6 +121,33 @@ void authenticate(const std::string& sums, const std::string& armor) {
 }
 } // namespace
 
+#ifdef __linux__
+bool currentReleaseKey() {
+    const auto now = std::time(nullptr);
+    return now >= created && now < expires;
+}
+
+std::string linuxDigest(std::wstring_view version, const std::string& sums, const std::string& signature, bool appImage) {
+    if (sums.empty() || sums.size() > 4096) throw Error::Signature;
+    authenticate(sums, signature);
+    if (!parseVersion(version)) throw Error::Version;
+    auto stem = "CorgiDesk-v" + std::string(version.begin(), version.end()) + "-linux-x86_64.";
+    std::string_view rest = sums;
+    std::string expected;
+    for (const auto& name : {stem + "deb", stem + "AppImage", std::string("SHA256SUMS.txt")}) {
+        auto n = rest.find('\n');
+        if (n == rest.npos) throw Error::Version;
+        auto line = rest.substr(0, n);
+        rest.remove_prefix(n + 1);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        if (line.size() < 66 || line.substr(64) != "  " + name ||
+            line.substr(0, 64).find_first_not_of("0123456789abcdef") != line.npos) throw Error::Version;
+        if (name == stem + (appImage ? "AppImage" : "deb")) expected = line.substr(0, 64);
+    }
+    if (!rest.empty()) throw Error::Version;
+    return expected;
+}
+#else
 std::string verifyManifest(std::wstring_view version, const std::string& sums, const std::string& signature) {
     if (sums.empty() || sums.size() > 4096) throw Error::Signature;
     authenticate(sums, signature);
@@ -140,4 +182,5 @@ void verify(const Payload& package, std::wstring_view current) {
     if (now < created || now >= expires) throw Error::Signature;
 }
 
+#endif
 } // namespace fit::update

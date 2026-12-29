@@ -1,4 +1,4 @@
-#include "window.hpp"
+#include "tabs.hpp"
 #include <QApplication>
 #include <cstdio>
 #include <string_view>
@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
     QCoreApplication::setOrganizationName("CorgiDesk");
     QCoreApplication::setApplicationName("CorgiDesk");
     QCoreApplication::setApplicationVersion(CORGIDESK_VERSION);
-    fit::Window window;
+    fit::Sessions window;
     window.show();
     return app.exec();
 }

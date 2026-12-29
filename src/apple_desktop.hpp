@@ -23,6 +23,7 @@ public:
     DisplayKey displayKey() const;
     static void checkSize(Point dimensions);
     void resize(Point dimensions, bool video, bool tcpVirtual = false);
+    void resetPicture();
     CursorImage cursor;
     Point size{}, layoutSize{}, logicalSize{};
     std::vector<uint32_t> pixels;

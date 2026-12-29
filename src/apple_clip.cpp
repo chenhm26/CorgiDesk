@@ -185,9 +185,10 @@ ClipResult selection(const std::vector<PasteItem>& items, bool copy) {
     return result;
 }
 
-ClipResult extract(std::string_view bytes, PasteType requested) {
+ClipResult extract(std::string_view bytes, PasteType requested, std::string_view expected) {
     Archive archive(bytes);
     std::string_view image;
+    bool verified = false;
     const bool copy = requested == PasteType::Copy;
     const bool wantFiles = requested == PasteType::Path || copy;
     bool fileList = false, hasAddress = false, hasLabel = false;
@@ -207,16 +208,33 @@ ClipResult extract(std::string_view bytes, PasteType requested) {
                 archive.field();
             }
             auto data = archive.field();
+            const bool narrow = type == utf8 || type == "public.plain-text" || type == "NSStringPboardType";
+            const bool fileUrl = type == "public.file-url" || (type == "public.url" && data.starts_with("file://"));
+            const bool file = fileUrl || type == "NSFilenamesPboardType" || type == "com.apple.icns";
+            // Verify a single uploaded item in place. A matching label or one
+            // matching representation must not hide a file or conflicting data.
+            if (!expected.empty()) {
+                if (file) return {ClipCode::Mismatch};
+                if (requested == PasteType::Image) {
+                    if (type == "public.png") {
+                        if (data != expected) return {ClipCode::Mismatch};
+                        verified = true;
+                    }
+                } else if (narrow || type == utf16) {
+                    if (narrow && data.size() > clipLimit) return {ClipCode::Mismatch};
+                    auto text = narrow ? checkedText(std::string(data)) : wideText(data, clipLimit);
+                    if (text.code != ClipCode::Text || text.text != expected) return {ClipCode::Mismatch};
+                    verified = true;
+                }
+                continue;
+            }
             // Finder often advertises a plain label alongside a file or an icon.
             // In a text grant never resolve a path, or treat that label as prose.
-            if (requested == PasteType::TextOnly &&
-                (type == "public.file-url" || (type == "public.url" && data.starts_with("file://")) ||
-                 type == "NSFilenamesPboardType" || type == "com.apple.icns"))
-                return {ClipCode::NeedsTransfer};
+            if (requested == PasteType::TextOnly && file) return {ClipCode::NeedsTransfer};
             if (type == "public.png" || (image.empty() && (type == "public.tiff" ||
                 type == "NeXT TIFF v4.0 pasteboard type" || type == "public.jpeg"))) image = data;
             if (wantFiles) {
-                if (type == "public.file-url" || (type == "public.url" && data.starts_with("file://"))) {
+                if (fileUrl) {
                     auto path = fileAddress(data);
                     if (path.empty() || (!item.path.empty() && item.path != path))
                         return {copy ? ClipCode::InvalidFile : ClipCode::Invalid};
@@ -227,8 +245,11 @@ ClipResult extract(std::string_view bytes, PasteType requested) {
                 if (type == "com.apple.icns" && !data.empty()) item.icon = true;
             }
             if (item.wide.empty() && type == utf16) item.wide = data;
-            if (item.narrow.empty() && (type == utf8 || type == "public.plain-text" ||
-                                        type == "NSStringPboardType")) item.narrow = data;
+            if (item.narrow.empty() && narrow) item.narrow = data;
+        }
+        if (!expected.empty()) {
+            if (!verified || !archive.empty()) return {ClipCode::Mismatch};
+            return {requested == PasteType::Image ? ClipCode::ImageSent : ClipCode::Sent};
         }
         if (plain.wide.empty()) plain.wide = item.wide;
         if (plain.narrow.empty()) plain.narrow = item.narrow;
@@ -282,36 +303,41 @@ std::string packText(std::string_view normalized, PasteType type) {
     bool image = type == PasteType::Image;
     if (normalized.empty() || normalized.size() > (image ? imageLimit : clipLimit))
         throw std::invalid_argument("Invalid Apple clipboard length");
-    std::string raw;
-    appendNumber(raw, 1);
-    appendField(raw, image ? "public.png" : utf8);
-    appendNumber(raw, 0);
-    appendNumber(raw, 0);
-    appendField(raw, normalized);
+    std::string prefix;
+    appendNumber(prefix, 1);
+    appendField(prefix, image ? "public.png" : utf8);
+    appendNumber(prefix, 0);
+    appendNumber(prefix, 0);
+    appendNumber(prefix, uint32_t(normalized.size()));
 
-    // Screen Sharing sends a sync-flushed zlib stream without an end block.
-    std::string data(compressBound(raw.size()) + 8, '\0');
+    // Compress the prefix and payload directly behind the packet header.
+    // Screen Sharing expects one sync flush and no end block.
+    const auto size = uint32_t(prefix.size() + normalized.size());
+    constexpr size_t header = 16;
+    std::string packet(header + compressBound(size) + 8, '\0');
     z_stream stream{};
     if (deflateInit(&stream, image ? Z_BEST_SPEED : Z_BEST_COMPRESSION) != Z_OK)
         throw std::runtime_error("Apple clipboard compression initialization failed");
-    stream.next_in = reinterpret_cast<Bytef*>(raw.data());
-    stream.avail_in = uInt(raw.size());
-    stream.next_out = reinterpret_cast<Bytef*>(data.data());
-    stream.avail_out = uInt(data.size());
-    const int status = deflate(&stream, Z_SYNC_FLUSH);
+    stream.next_out = reinterpret_cast<Bytef*>(packet.data() + header);
+    stream.avail_out = uInt(packet.size() - header);
+    auto compress = [&](std::string_view bytes, int flush) {
+        stream.next_in = reinterpret_cast<const Bytef*>(bytes.data());
+        stream.avail_in = uInt(bytes.size());
+        return deflate(&stream, flush) == Z_OK && !stream.avail_in && stream.avail_out;
+    };
+    const bool ok = compress(prefix, Z_NO_FLUSH) && compress(normalized, Z_SYNC_FLUSH);
     deflateEnd(&stream);
-    if (status != Z_OK || stream.avail_in || !stream.avail_out)
-        throw std::runtime_error("Apple clipboard compression failed");
-
-    std::string packet(8, '\0');
+    if (!ok) throw std::runtime_error("Apple clipboard compression failed");
+    packet.resize(header + stream.total_out);
     packet[0] = 0x1f;
-    appendNumber(packet, uint32_t(raw.size()));
-    appendNumber(packet, stream.total_out);
-    packet.append(data, 0, stream.total_out);
+    std::string lengths;
+    appendNumber(lengths, size);
+    appendNumber(lengths, uint32_t(stream.total_out));
+    packet.replace(8, lengths.size(), lengths);
     return packet;
 }
 
-ClipResult unpackText(std::string_view compressed, uint32_t size, PasteType type) {
+ClipResult unpackText(std::string_view compressed, uint32_t size, PasteType type, std::string_view expected) {
     auto limit = type == PasteType::Image ? imageArchiveLimit : archiveLimit;
     if (size > limit || compressed.size() > limit) return {ClipCode::TooLarge};
     if (!size && compressed.empty()) return {ClipCode::Empty};
@@ -330,7 +356,7 @@ ClipResult unpackText(std::string_view compressed, uint32_t size, PasteType type
     if ((!flushed && status != Z_STREAM_END) || stream.avail_in || stream.total_out != size)
         return {ClipCode::Invalid};
     try {
-        return extract(std::string_view(raw.data(), size), type);
+        return extract(std::string_view(raw.data(), size), type, expected);
     } catch (const Malformed&) {
         return {ClipCode::Invalid};
     }

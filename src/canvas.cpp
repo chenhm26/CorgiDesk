@@ -65,9 +65,9 @@ void Canvas::prepare(HWND window, unsigned w, unsigned h) {
     require(target->CreateSolidColorBrush(D2D1::ColorF(0u), brush.GetAddressOf()));
 }
 
-bool Canvas::upload(Frames& frames, Viewport& view) {
+bool Canvas::upload(Frames& frames, Viewport& view, uint32_t& generation) {
     bool updated = false;
-    frames.readDisplay([&](int w, int h, const uint32_t* pixels, const auto& dirty, DisplayKey display) {
+    generation = frames.readDisplay([&](int w, int h, const uint32_t* pixels, const auto& dirty, DisplayKey display) {
         updated = !dirty.empty();
         view.present(w, h, display);
         if (dimensions != Point{w, h}) {

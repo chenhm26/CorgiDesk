@@ -10,38 +10,11 @@
 #endif
 #include <windows.data.json.h>
 #include <wrl/client.h>
-#include <array>
-#include <optional>
 
 namespace fit::update {
 namespace {
 using namespace ABI::Windows::Data::Json;
 using Microsoft::WRL::ComPtr;
-
-using Version = std::array<unsigned, 4>;
-
-std::optional<Version> parseVersion(std::wstring_view text) {
-    Version version{0, 0, 0, 65535};
-    for (unsigned i = 0; i < 4; ++i) {
-        if (i == 3 && text.empty()) break;
-        if (i) {
-            const std::wstring_view prefix = i == 3 ? L"-beta." : L".";
-            if (!text.starts_with(prefix)) return {};
-            text.remove_prefix(prefix.size());
-        }
-        size_t n = 0;
-        unsigned number = 0;
-        while (n < text.size() && text[n] >= L'0' && text[n] <= L'9') {
-            number = number * 10 + text[n++] - L'0';
-            if (number > 65535) return {};
-        }
-        if (!n || (n > 1 && text.front() == L'0') || (i == 3 && (!number || number == 65535))) return {};
-        version[i] = number;
-        text.remove_prefix(n);
-    }
-    if (!text.empty()) return {};
-    return version;
-}
 
 struct Runtime {
     Runtime() { if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) throw Error::Invalid; }
@@ -66,11 +39,6 @@ std::wstring field(IJsonObject* row, const wchar_t* name) {
     return {data, count};
 }
 } // namespace
-
-bool newer(std::wstring_view candidate, std::wstring_view current) {
-    auto from = parseVersion(current), to = parseVersion(candidate);
-    return from && to && *to > *from && ((*from)[3] != 65535 || (*to)[3] == 65535);
-}
 
 Release latest(std::string_view json, std::wstring_view current) {
     if (json.empty() || json.size() > 4 * 1024 * 1024 || !parseVersion(current)) throw Error::Invalid;

@@ -22,7 +22,7 @@ enum class PasteType { Text, Image, Path, Copy, TextOnly };
 enum class ClipCode {
     Text, Sent, Empty, Invalid, TooLarge, Unsupported, Failed, Timeout, Busy, Changed,
     Mismatch, Image, ImageSent, Path, File, FileSent, Exists, TooMany, InvalidFile, FinderName,
-    TreeLimit, SourceChanged, DiskSpace, StoppedForInput, DropTarget, NeedsTransfer
+    TreeLimit, SourceChanged, DiskSpace, StoppedForInput, DropTarget, NeedsTransfer, ScreenChanged
 };
 
 struct ClipResult {

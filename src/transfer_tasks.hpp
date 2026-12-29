@@ -33,7 +33,7 @@ struct TransferItem {
         if (receipt && receipt->stage == FileReceipt::Complete && !receipt->name.empty())
             return receipt->name;
         if (!alternateName.empty()) return alternateName;
-        return local.substr(local.rfind(L'\\') + 1);
+        return local.substr(local.rfind(pathSeparator) + 1);
     }
     void start() {
         status = TaskState::Running;
@@ -53,7 +53,11 @@ struct TransferItem {
             return stop(result.code);
         status = TaskState::Complete;
         if (receipt->stage != FileReceipt::Complete) {
+#ifdef _WIN32
             receipt->name = toWindows(result.text);
+#else
+            receipt->name = localPath(result.text);
+#endif
             receipt->stage = FileReceipt::Complete;
         }
         upload.reset();
@@ -107,8 +111,12 @@ inline bool sameSource(const UploadPlan& before, const UploadPlan& now) {
     return before.hidden == now.hidden && std::ranges::equal(before.items, now.items,
         [](const UploadItem& a, const UploadItem& b) {
             return a.path == b.path && a.identity == b.identity && a.directory == b.directory &&
-                   a.size == b.size && !CompareFileTime(&a.created, &b.created) &&
-                   !CompareFileTime(&a.modified, &b.modified) && a.hashes == b.hashes;
+                   a.size == b.size && a.hashes == b.hashes &&
+#ifdef _WIN32
+                   !CompareFileTime(&a.created, &b.created) && !CompareFileTime(&a.modified, &b.modified);
+#else
+                   a.modified.tv_sec == b.modified.tv_sec && a.modified.tv_nsec == b.modified.tv_nsec;
+#endif
         });
 }
 

@@ -127,7 +127,7 @@ void Session::scroll(Buffer& out, int x, int y, int dx, int dy) const {
 void Session::cancel() {
     pending = pendingDrop = 0;
     eraseBytes(expected.data(), expected.size());
-    expected.clear();
+    std::string{}.swap(expected);
 }
 
 void Session::drop(Buffer& out, uint32_t id) {
@@ -159,6 +159,7 @@ void Session::request(Buffer& out, uint32_t id, std::string upload, PasteType ty
     requested = type;
     if (!upload.empty()) {
         auto packet = packText(upload, type);
+        out.prepareBulk(out.size() + packet.size() + 8);
         out.writeBytes(reinterpret_cast<const uint8_t*>(packet.data()), packet.size());
         expected = std::move(upload);
     }
@@ -235,15 +236,12 @@ Session::Read Session::readMessage(Buffer& in, std::optional<ClipResult>& reply)
         }
         return Read::Consumed;
     }
+    in.prepareBulk(16 + compressed);
     if (!in.hasData(16 + compressed)) return Read::Incomplete;
     in.skip(16);
     auto data = reinterpret_cast<const char*>(in.peek(compressed));
-    reply = unpackText({data, compressed}, size, requested);
+    reply = unpackText({data, compressed}, size, requested, expected);
     in.skip(compressed);
-    if (!expected.empty() && reply->code == ClipCode::Text)
-        reply = ClipResult{reply->text == expected ? ClipCode::Sent : ClipCode::Mismatch};
-    if (!expected.empty() && reply->code == ClipCode::Image)
-        reply = ClipResult{reply->text == expected ? ClipCode::ImageSent : ClipCode::Mismatch};
     cancel();
     return Read::Consumed;
 }

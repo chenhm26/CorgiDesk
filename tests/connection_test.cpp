@@ -1,5 +1,6 @@
 #include "session.hpp"
 #include "apple_wire.hpp"
+#include "picture_coverage.hpp"
 #ifdef _WIN32
 #include "transport.hpp"
 #include "keyboard.hpp"
@@ -7,6 +8,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <random>
 #include <thread>
 
 using namespace fit;
@@ -35,12 +37,40 @@ static void checkSocketLifetime() {
 }
 #endif
 
+static void checkCoverage() {
+    for (int w : {1, 2, 63, 64, 65, 127, 128, 129, 1919, 3840}) {
+        for (int gap : {0, w / 2, w - 1}) {
+            PictureCoverage picture({w, 5});
+            CHECK(!picture.include({0, 3, w, 2}));
+            if (gap) CHECK(!picture.include({0, 1, gap, 3}));
+            if (gap + 1 < w) CHECK(!picture.include({gap + 1, 2, w - gap - 1, 1}));
+            CHECK(!picture.include({0, 0, w, 2}));
+            CHECK(!picture.include({0, 0, w, 2}));
+            CHECK(picture.include({gap, 2, 1, 1}));
+        }
+    }
+    PictureCoverage whole({3840, 2160});
+    CHECK(whole.include({0, 0, 3840, 2160}));
+}
+
 static void checkFrames() {
     Patches patches;
     for (int i = 0; i < 97; ++i) addPatch(patches, {2 * i, 0, 1, 1});
     CHECK(patches.size() == 1 && patches[0] == Box(0, 0, 193, 1));
     addPatch(patches, {0, 1, 193, 1});
     CHECK(patches.size() == 1 && patches[0] == Box(0, 0, 193, 2));
+    patches.clear();
+    for (int y = 0; y < 2160; y += 128)
+        for (int x = 0; x < 3840; x += 128)
+            addPatch(patches, {x, y, 128, std::min(128, 2160 - y)});
+    CHECK(patches.size() == 1 && patches.front() == Box(0, 0, 3840, 2160));
+    patches.clear();
+    addPatch(patches, {12, 0, 10, 2});
+    addPatch(patches, {4, 0, 9, 2});
+    addPatch(patches, {0, 0, 3, 2}); // Leave the unchanged column at x=3 alone.
+    CHECK(patches.size() == 2 && patches.front() == Box(4, 0, 18, 2));
+    addPatch(patches, {0, 0, 22, 2});
+    CHECK(patches.size() == 1 && patches.front() == Box(0, 0, 22, 2));
     Frames frames;
     uint32_t source[12]{1,2,3,4,5,6,7,8,9,10,11,12};
     CHECK(frames.publish(4, 3, source, 4, {{0, 0, 4, 3}}));
@@ -84,6 +114,60 @@ static void checkFrames() {
         CHECK(key == DisplayKey(1, 42) && pixels[1] == 42);
         CHECK(dirty.size() == 1 && dirty.front() == Box(0, 0, 2, 1));
     });
+    CHECK(frames.publish(2, 3, source, 4, {}));
+    frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+        CHECK(w == 2 && h == 3 && pixels[2] == 5 && pixels[5] == 10);
+    });
+}
+
+static void checkSparseFrames() {
+    Patches corners;
+    addPatch(corners, {3840, 0, 0, 8});
+    addPatch(corners, {0, 2160, 8, 0});
+    CHECK(corners.empty());
+
+    // Four distant groups of small updates must not turn into a 4K copy.
+    for (int i = 0; i < 100; ++i) {
+        int x = (i / 4 % 5) * 20, y = (i / 20) * 20;
+        addPatch(corners, {i & 1 ? 3832 - x : x, i & 2 ? 2152 - y : y, 8, 8});
+    }
+    int copied = 0;
+    for (auto r : corners) copied += r.width * r.height;
+    CHECK(copied <= 4 * 100 * 100 && corners.size() <= 96);
+
+    // Model the decoded image, the frame store and an intermittently painted
+    // window separately. Exercise both compactions and non-contiguous rows.
+    constexpr int w = 319, h = 191, stride = w + 5;
+    std::vector<uint32_t> source(stride * h), painted(w * h);
+    Frames frames;
+    CHECK(frames.publish(w, h, source.data(), stride, {}));
+    frames.read([](int, int, const uint32_t*, const Patches&) {});
+    std::mt19937 random(20261229);
+    for (int paint = 0; paint < 24; ++paint) {
+        for (int batch = 0; batch < 3; ++batch) {
+            Patches changes;
+            for (int i = 0; i < 173; ++i) {
+                int x = random() % w, y = random() % h;
+                int rw = std::min(1 + int(random() % 9), w - x);
+                int rh = std::min(1 + int(random() % 9), h - y);
+                for (int row = y; row < y + rh; ++row)
+                    std::fill_n(source.data() + row * stride + x, rw, random());
+                addPatch(changes, {x, y, rw, rh});
+                CHECK(changes.size() <= 96);
+            }
+            CHECK(frames.publish(w, h, source.data(), stride, changes) == (batch == 0));
+        }
+        frames.read([&](int, int, const uint32_t* data, const Patches& changes) {
+            CHECK(changes.size() <= 96);
+            for (auto r : changes) {
+                CHECK(r.x >= 0 && r.y >= 0 && r.x + r.width <= w && r.y + r.height <= h);
+                for (int y = r.y; y < r.y + r.height; ++y)
+                    std::copy_n(data + y * w + r.x, r.width, painted.data() + y * w + r.x);
+            }
+            for (int y = 0; y < h; ++y)
+                CHECK(std::equal(painted.data() + y * w, painted.data() + (y + 1) * w, source.data() + y * stride));
+        });
+    }
 }
 
 static void checkWire() {
@@ -109,6 +193,17 @@ static void checkWire() {
         data.pad(SIZE_MAX);
         CHECK(false);
     } catch (const std::length_error&) {}
+    data.writeU32(0x1234abcd);
+    CHECK(data.readU8() == 0x12);
+    data.prepareBulk(2 * apple::Buffer::bulkThreshold);
+    CHECK(data.pos() == 65545 && data.readU8() == 0x34);
+    try {
+        data.prepareBulk(SIZE_MAX);
+        CHECK(false);
+    } catch (const std::length_error&) {}
+    CHECK(data.readU16() == 0xabcd && !data.size());
+    data.writeU8(2);
+    CHECK(data.readU8() == 2 && data.pos() == 65549);
 }
 
 #ifdef _WIN32
@@ -252,7 +347,9 @@ static void checkSession(int port, std::string mode) {
 int main(int argc, char** argv) {
     try {
         if (argc == 1) {
+            checkCoverage();
             checkFrames();
+            checkSparseFrames();
             checkWire();
 #ifdef _WIN32
             checkKeyboard();

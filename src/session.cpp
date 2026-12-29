@@ -17,6 +17,7 @@
 #endif
 #include "link_watch.hpp"
 #include "mac_keys.hpp"
+#include "picture_coverage.hpp"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -30,20 +31,10 @@ static void wipe(std::string& text) {
     text.clear();
 }
 
-// A push subscription may start with just a changing menu or notification.
-// Count covered pixels once, even if the same area changes many times.
 struct FirstPicture {
-    explicit FirstPicture(Point size) : covered(size_t(size.x) * size.y) {}
+    explicit FirstPicture(Point size) : coverage(size) {}
 
-    bool include(const Box& r, int stride) {
-        for (int y = r.y; y < r.y + r.height; ++y)
-            std::fill_n(covered.begin() + y * stride + r.x, r.width, true);
-        while (next < covered.size() && covered[next]) ++next;
-        return next == covered.size();
-    }
-
-    std::vector<bool> covered;
-    size_t next{};
+    PictureCoverage coverage;
     uint64_t deadline{}, armedAt{};
     bool requested{};
 };
@@ -127,6 +118,13 @@ public:
 
     void flush() {
         checkFirstPicture();
+        if (screenDeadline && ticks() >= screenDeadline) {
+            // An ignored selection must not leave control disabled forever.
+            // Resume on a fresh picture, never on the timeout alone.
+            screenDeadline = 0;
+            if (paused || session.interrupted) fullPictureNeeded = true;
+            else requestPicture(false);
+        }
         if (updatePacer.deadline() &&
             updatePacer.pollRate(ticks(), tcpVirtual && !demand.active() && canAdaptPush() && inputPathClear()) &&
             !paused && !session.interrupted && !resizeDeadline && !demand.active())
@@ -168,6 +166,14 @@ public:
                 std::lock_guard lock(session.queueMutex);
                 session.interrupted = true;
                 ++session.interruptions;
+                ++session.targetRevision;
+                // A reply can already be waiting for a busy UI. Only a
+                // confirmed file transaction may survive the interruption.
+                if (session.clipboardRevision) {
+                    ++session.clipId;
+                    session.clipboardRevision.reset();
+                    session.clipboard = ClipResult{ClipCode::Timeout};
+                }
                 // Keep local restrictions and cancellation, never replay input.
                 std::erase_if(session.commands, [&](const Command& command) {
                     if (command.action == Action::Upload || command.action == Action::Download)
@@ -198,6 +204,7 @@ public:
         };
         if (firstPicture) shorten(firstPicture->deadline);
         shorten(resizeDeadline);
+        shorten(screenDeadline);
         shorten(link.deadline());
         shorten(updatePacer.deadline());
         shorten(demand.deadline());
@@ -272,7 +279,12 @@ public:
 #endif
 
     bool displayPending() const {
-        return resizeDeadline || !mediaReady();
+        return switchingTo || resizeDeadline || !mediaReady() || (firstPicture && session.updates);
+    }
+
+    bool canSelectScreen(uint32_t id) const {
+        const auto& p = desktop.picture;
+        return p.canSelect && (!id || std::ranges::find(p.screens, id, &Picture::Screen::id) != p.screens.end());
     }
 
     void input(Command& cmd) {
@@ -281,11 +293,19 @@ public:
         if (cmd.action != Action::KeyUp && (cmd.action != Action::Move || cmd.code))
             expandMenuAt = 0;
         if (cmd.action == Action::KeyRepeat && !pressed.contains(cmd.code)) return;
+        if (cmd.action == Action::Move || cmd.action == Action::Pointer) {
+            // Remember even blocked presses. A later movement, wheel pulse
+            // or second button must not start a drag on another display.
+            int changed = localButtons ^ cmd.code;
+            localButtons = cmd.code;
+            if (cmd.action == Action::Move) cmd.code &= buttons;
+            else if (changed) cmd.code &= buttons | changed;
+        }
         const bool control = cmd.action == Action::Move || cmd.action == Action::Pointer ||
             cmd.action == Action::KeyDown || cmd.action == Action::KeyRepeat ||
             cmd.action == Action::Character || cmd.action == Action::Shortcut ||
             cmd.action == Action::LockScreen || cmd.action == Action::Scroll;
-        if (control && (readOnly || displayPending())) return;
+        if (control && (readOnly || displayPending() || cmd.screenGeneration != session.publishedGeneration)) return;
 #ifdef CORGIDESK_FILES
         if (control && (files.sending() || files.receiving())) {
             auto now = ticks();
@@ -314,8 +334,13 @@ public:
             break;
         }
         case Action::SelectScreen:
-            if (desktop.picture.canSelect && (cmd.symbol == 0 ||
-                std::ranges::any_of(desktop.picture.screens, [&](auto& s) { return s.id == cmd.symbol; }))) {
+            if (canSelectScreen(cmd.symbol)) {
+                if (switchingTo || cmd.symbol != desktop.picture.selected) {
+                    releaseInput();
+                    ++session.targetRevision;
+                    switchingTo = cmd.symbol;
+                    screenDeadline = ticks() + 4000;
+                }
                 resetLoad();
                 mac.setDisplay(channel.output(), cmd.symbol);
                 requestedScale = 0;
@@ -367,8 +392,6 @@ public:
             if (cmd.action == Action::Pointer && cmd.code) stopDownloadForInput();
             pointer = coordinates(cmd.position, cmd.frame);
             buttons = cmd.code;
-            // Apple swaps middle and secondary buttons.
-            buttons = (buttons & ~6) | ((buttons & 2) << 1) | ((buttons & 4) >> 1);
             sendPointer(cmd.action == Action::Pointer, cmd.symbol);
             break;
         case Action::Scroll:
@@ -402,6 +425,7 @@ public:
         case Action::Character:
             stopDownloadForInput();
             sendCharacter(cmd.symbol);
+            for (auto c : cmd.followingCharacters) sendCharacter(c);
             break;
         case Action::LockScreen:
         case Action::Shortcut: {
@@ -476,6 +500,7 @@ public:
             }
             break;
         case Action::Release:
+            localButtons = 0;
             releaseInput();
             // Only an explicit recovery request sends key-ups for modifiers
             // whose key-down may have happened before an interruption.
@@ -540,16 +565,12 @@ private:
             return true;
         }
         case State::Login:
-#ifdef _WIN32
             if (session.config.readPassword) {
                 auto read = std::move(session.config.readPassword);
                 session.config.readPassword = {};
                 if (!session.connected || session.stopping || !read(*session.connected, session.config.password))
                     throw Failure::SavedPassword;
             }
-#else
-            if (session.config.readPassword) throw Failure::SavedPassword;
-#endif
             if (session.stopping) return false;
             if (!channel.login(session.config.username, session.config.password)) return false;
             wipe(session.config.password);
@@ -631,6 +652,7 @@ private:
     }
 
     void releaseInput() {
+        expandMenuAt = 0;
         for (const auto& key : pressed) sendKey(key.second, false);
         pressed.clear();
         if (buttons) {
@@ -659,14 +681,16 @@ private:
     }
 
     void sendPointer(bool click, unsigned count) {
+        // Keep both local masks in UI order. Apple swaps middle and secondary.
+        int mask = (buttons & ~6) | ((buttons & 2) << 1) | ((buttons & 4) >> 1);
         if (click && session.encrypted && mac.supports(16)) {
-            channel.click(buttons, pointer.x, pointer.y, count);
+            channel.click(mask, pointer.x, pointer.y, count);
             return;
         }
         // Mouse coordinates refer to the original pixels even on a scaled display.
         auto& out = channel.output();
         out.writeU8(5);
-        out.writeU8(buttons);
+        out.writeU8(mask);
         out.writeU16(pointer.x);
         out.writeU16(pointer.y);
     }
@@ -1214,10 +1238,22 @@ private:
     }
 
     void transfer(Command& cmd) {
+        // A newer request supersedes both the unread result and the wire
+        // transaction, even if it fails local validation before mac.request().
+        mac.cancel();
+#ifdef CORGIDESK_FILES
+        files.cancel(channel.output());
+#endif
         activeId = cmd.clipId;
         const auto scope = session.clipboardScope.load();
         if (!session.encrypted || scope == ClipboardScope::Off || !mac.clipboard || readOnly)
             return report({ClipCode::Unsupported});
+        // A pasteboard write changes the Mac even if its Cmd+V is later
+        // suppressed. File transfers use confirmed paths and drops check
+        // their own position and display below.
+        if (cmd.action != Action::Upload && cmd.action != Action::Download && cmd.action != Action::Drop &&
+            (displayPending() || cmd.screenGeneration != session.publishedGeneration))
+            return report({ClipCode::ScreenChanged});
         auto& out = channel.output();
         const auto textType = scope == ClipboardScope::Text ? PasteType::TextOnly : PasteType::Text;
         if (cmd.action == Action::Copy)
@@ -1237,7 +1273,7 @@ private:
         if (!session.appleFiles) return report({ClipCode::Unsupported});
         if (cmd.action == Action::Drop) {
             auto at = cmd.position;
-            if (!session.appleDrop || paused || displayPending() ||
+            if (!session.appleDrop || paused || displayPending() || cmd.screenGeneration != session.publishedGeneration ||
                 cmd.frame != desktop.size || cmd.symbol != desktop.picture.selected ||
                 at.x < 0 || at.y < 0 || at.x >= desktop.size.x || at.y >= desktop.size.y)
                 return report({ClipCode::Changed});
@@ -1270,7 +1306,7 @@ private:
                 files.upload(out, activeId, cmd.localPath, cmd.text, std::move(cmd.plan), std::move(cmd.receipt));
                 uploadPacer.beginFile();
                 filePriority.beginFile(!video() && session.config.automaticProfile &&
-                    desktop.picture.profile == Profile::Balanced && files.progress().total >= 1024 * 1024);
+                    desktop.picture.profile == Profile::Balanced && files.totalBytes() >= 1024 * 1024);
             }
         } catch (ClipCode error) {
             report({error});
@@ -1283,7 +1319,7 @@ private:
 #ifdef CORGIDESK_FILES
     void publishProgress() {
         std::lock_guard lock(session.queueMutex);
-        if (activeId == session.clipId) session.progress = files.progress();
+        if (activeId == session.clipId) files.updateProgress(session.progress);
     }
 #endif
 
@@ -1322,6 +1358,31 @@ private:
         fullPictureNeeded = true;
     }
 
+    void screenChanged(uint32_t previous) {
+        // Invalidate outstanding comparisons as soon as the layout changes,
+        // including while the first pixels of the next display are pending.
+        ++session.targetRevision;
+        // Keep the full refresh across suspension. A 1x1 probe is not enough.
+        fullPictureNeeded = true;
+        pictured = false;
+        restoreCombinedDisplay(previous);
+        releaseInput();
+        if (!desktop.picture.canSelect) return;
+        if (!switchingTo) switchingTo = desktop.picture.selected;
+        if (desktop.layoutSize != desktop.size) return; // resize() clears the old monitor.
+
+        // Even a partial update on the new screen must not inherit old pixels.
+        dirty.clear();
+        desktop.resetPicture();
+        firstPicture.reset();
+        if (refreshing || (!paused && mac.supports(9))) {
+            firstPicture.emplace(desktop.size);
+            // finishUpdate already requests a full frame. Allow the usual
+            // first burst without sending a duplicate request.
+            firstPicture->requested = true;
+        }
+    }
+
     bool dataRect(const Box& rectangle, int type) {
 #ifdef CORGIDESK_MEDIA
         if (media && type == 1010) return mediaReply();
@@ -1339,13 +1400,7 @@ private:
         case Result::Metadata: break;
         case Result::Layout:
             resetLoad();
-            // Equal dimensions can still describe a different monitor. Retain
-            // the full refresh across suspension; a 1x1 probe cannot satisfy it.
-            if (session.updates && previousScreen != desktop.picture.selected) {
-                fullPictureNeeded = true;
-                pictured = false;
-                restoreCombinedDisplay(previousScreen);
-            }
+            if (session.updates && previousScreen != desktop.picture.selected) screenChanged(previousScreen);
             resize(desktop.layoutSize);
             if (tcpVirtual) tcpLayout();
 #ifdef CORGIDESK_MEDIA
@@ -1368,6 +1423,10 @@ private:
             }
 #endif
             publishPicture();
+            // An older layout can still be in flight. Wait for the intended
+            // display or a layout in which the target no longer exists.
+            if (switchingTo && (desktop.picture.selected == *switchingTo || !canSelectScreen(*switchingTo)))
+                screenDeadline = 0;
             if (video() && session.updates) session.notify();
             layoutChanged = true;
             break;
@@ -1388,7 +1447,7 @@ private:
                 // A real change to the same pixel still needs to be painted.
                 if (previous == desktop.pixels.front()) break;
             } else session.encoding = type;
-            if (firstPicture && firstPicture->include(rectangle, desktop.size.x))
+            if (firstPicture && firstPicture->coverage.include(rectangle))
                 firstPicture.reset();
             pictured = updated = true;
             addPatch(dirty, rectangle);
@@ -1411,7 +1470,13 @@ private:
         }
         if (refreshing) checkLink();
         auto [w, h] = desktop.size;
-        bool wake = session.frames.publish(w, h, desktop.pixels.data(), w, dirty, desktop.displayKey());
+        if (switchingTo && !screenDeadline) {
+            // Returning to the same monitor also invalidates the old picture.
+            ++session.publishedGeneration;
+            switchingTo.reset();
+        }
+        bool wake = session.frames.publish(w, h, desktop.pixels.data(), w, dirty, desktop.displayKey(),
+                                           session.publishedGeneration);
         dirty.clear();
         if (refreshing) {
             link.restored(ticks());
@@ -1441,6 +1506,9 @@ private:
     bool openingDisplay{}, awaitingPixels{};
     DisplayMode requestedDisplay{};
     uint64_t resizeDeadline{};
+    // A zero deadline with a pending screen means the next picture can restore control.
+    std::optional<uint32_t> switchingTo;
+    uint64_t screenDeadline{};
     bool readOnly{};
     apple::Channel channel;
     apple::Desktop desktop;
@@ -1471,7 +1539,7 @@ private:
     Patches dirty;
     std::map<int, uint32_t> pressed;
     Point pointer;
-    int buttons{};
+    int localButtons{}, buttons{};
 };
 
 Session::Session(Options options, std::function<void()> callback)
@@ -1489,28 +1557,84 @@ void Session::stop() {
     if (worker.joinable()) worker.join();
 }
 
+// Called with queueMutex held. Only the latest transfer can run. Leave
+// intervening input and explicit cancellation in their original order.
+std::optional<Session::Command> Session::takeQueuedTransfer() {
+    auto it = std::find_if(commands.begin(), commands.end(), [](const Command& cmd) { return cmd.clipId != 0; });
+    if (it == commands.end()) return {};
+    Command old = std::move(*it);
+    commands.erase(it);
+    return old;
+}
+
 void Session::enqueue(Command command) {
-    std::lock_guard lock(queueMutex);
+    // A discarded download can own a temporary directory. Release it after
+    // unlocking, even if this function returns early.
+    std::optional<Command> discarded;
+    std::unique_lock lock(queueMutex);
     if (!updates || stopping || finished) return;
     if (interrupted && !command.allowedDuringPause()) return;
+    const bool wakeWorker = commands.empty();
+    // Revoking a queued write removes it, often leaving the previous
+    // cancellation at the tail. Keep one barrier in that position.
+    if (command.action == Action::ClipOff && !commands.empty() && commands.back().action == Action::ClipOff)
+        return;
+    command.screenGeneration = displayedGeneration;
     switch (command.action) {
     case Action::Image: case Action::Drop: case Action::Path: case Action::Upload: case Action::Download:
     case Action::Copy: case Action::Pull: case Action::Push:
+        discarded = takeQueuedTransfer();
         command.clipId = ++clipId;
+        if (command.action == Action::Upload || command.action == Action::Download)
+            clipboardRevision.reset();
+        else
+            clipboardRevision = clipboardTarget();
+        clipboard.reset();
+        progress = {};
         break;
     default: break;
     }
     if (command.action == Action::Move && !commands.empty() &&
         commands.back().action == Action::Move && commands.back().code == command.code) {
-        commands.back() = command;
+        commands.back() = std::move(command);
         return;
     }
+    // Group only the consecutive characters already waiting for the worker.
+    // The first character wakes it immediately. A key, click or permission
+    // change ends the group, and the existing queue limit still bounds it.
+    constexpr size_t charactersPerCommand = 64;
+    if (command.action == Action::Character && !commands.empty() &&
+        commands.back().action == Action::Character &&
+        commands.back().screenGeneration == command.screenGeneration &&
+        commands.back().followingCharacters.size() + 1 < charactersPerCommand) {
+        commands.back().followingCharacters.push_back(command.symbol);
+        return;
+    }
+    bool droppedTransfer = false;
     if (commands.size() >= 2048) {
+        // Drop stale input, never the latest permissions or suspension.
+        // A temporary switch to view only also cancels an active transfer.
+        std::optional<bool> mode, suspended;
+        bool cancel = false, resetModifiers = false;
+        for (const auto& queued : commands) {
+            if (queued.action == Action::Mode) mode = queued.code != 0;
+            if (queued.action == Action::Suspend) suspended = queued.code != 0;
+            if (queued.action == Action::Release && queued.code) resetModifiers = true;
+            if (queued.action == Action::ClipOff || (queued.action == Action::Mode && queued.code)) cancel = true;
+            if (queued.clipId && queued.clipId == clipId) droppedTransfer = true;
+        }
         commands.clear();
-        commands.push_back({Action::Release});
+        commands.push_back({Action::Release, resetModifiers});
+        if (cancel || droppedTransfer) commands.push_back({Action::ClipOff});
+        if (mode) commands.push_back({Action::Mode, *mode});
+        if (suspended) commands.push_back({Action::Suspend, *suspended});
+        if (droppedTransfer) clipboard = ClipResult{ClipCode::Busy};
     }
     commands.push_back(std::move(command));
-    wake.signal();
+    lock.unlock();
+    // A single wake drains the entire batch, including subsequent keystrokes.
+    if (wakeWorker) wake.signal();
+    if (droppedTransfer) notify();
 }
 
 void Session::pointer(Point p, int mask, bool movement, unsigned clicks, Point frame) {
@@ -1570,14 +1694,32 @@ void Session::limitPicture(int edge) { enqueue({Action::Limit, edge}); }
 void Session::fullQuality(bool enabled) { enqueue({Action::Quality, enabled}); }
 void Session::lowBandwidth(bool enabled) { enqueue({Action::Bandwidth, enabled}); }
 
+// With queueMutex held. Let the caller release any file cache after unlocking.
+std::optional<Session::Command> Session::invalidateTransfer() {
+    ++clipId;
+    progress = {};
+    clipboard.reset();
+    clipboardRevision.reset();
+    return takeQueuedTransfer();
+}
+
+void Session::cancelClipboardRequest() {
+    std::optional<Command> discarded;
+    {
+        std::lock_guard lock(queueMutex);
+        if (!clipboardRevision) return; // No pasteboard request, or a confirmed file.
+        discarded = invalidateTransfer();
+    }
+    enqueue({Action::ClipOff});
+}
+
 void Session::setClipboardScope(ClipboardScope scope) {
     auto previous = clipboardScope.exchange(scope);
     if (previous == scope) return;
+    std::optional<Command> discarded;
     {
         std::lock_guard lock(queueMutex);
-        ++clipId;
-        progress = {};
-        clipboard.reset();
+        discarded = invalidateTransfer();
     }
     if (previous != ClipboardScope::Off) enqueue({Action::ClipOff});
 }
@@ -1621,6 +1763,14 @@ std::optional<ClipResult> Session::takeClipboard() {
     std::lock_guard lock(queueMutex);
     auto result = std::move(clipboard);
     clipboard.reset();
+    if (!result) return {};
+    auto target = clipboardRevision;
+    clipboardRevision.reset();
+    if (target && *target != clipboardTarget()) {
+        if (result->code == ClipCode::DropTarget || result->code == ClipCode::Changed)
+            return ClipResult{ClipCode::Changed};
+        return ClipResult{ClipCode::ScreenChanged};
+    }
     return result;
 }
 
@@ -1668,11 +1818,11 @@ void Session::communicate() {
     Transport network;
 #ifdef _WIN32
     network.open(config.endpoint, wake.handle, [&] { enter(Phase::Connecting); });
-    connected = network.addresses();
 #else
     enter(Phase::Connecting);
     network.open(config.endpoint, wake.handle);
 #endif
+    connected = network.addresses();
     Connection connection(*this, network);
 
     auto deadline = ticks() + 20000;

@@ -14,7 +14,7 @@ function(corgidesk_protocol_tests)
     corgidesk_target(clipboard_test)
     target_link_libraries(clipboard_test PRIVATE session)
     add_test(NAME clipboard_text COMMAND clipboard_test)
-    foreach(mode selection account missing disabled encrypted)
+    foreach(mode selection account missing disabled encrypted backlog typing superseded)
         add_test(NAME clipboard_apple_${mode} COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_peer.py" "$<TARGET_FILE:clipboard_test>" ${mode})
     endforeach()
@@ -26,12 +26,11 @@ function(corgidesk_protocol_tests)
     corgidesk_target(apple_desktop_test)
     target_link_libraries(apple_desktop_test PRIVATE session)
     set(desktop_modes adaptive full corrupt encrypted damaged bad_record controls slow display
-                      display_switch display_resume display_remove display_invalid display_unconfirmed
+                      display_switch display_pending display_menu display_paste display_resume
+                      display_remove display_invalid display_unconfirmed
                       startup startup_complete startup_timeout idle link_timeout)
-    if(WIN32)
-        list(APPEND desktop_modes transfer recover tcp_virtual tcp_pacing tcp_refused tcp_multi
-             tcp_timeout tcp_resize_timeout tcp_partial)
-    endif()
+    list(APPEND desktop_modes transfer recover recover_copy tcp_virtual tcp_pacing tcp_refused tcp_multi
+         tcp_timeout tcp_resize_timeout tcp_partial)
     foreach(mode IN LISTS desktop_modes)
         add_test(NAME apple_desktop_${mode} COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_desktop.py" "$<TARGET_FILE:apple_desktop_test>" ${mode})

@@ -1,6 +1,6 @@
 """Post-build checks of installed artifacts, without network or access to a real Mac."""
 from pathlib import Path
-from subprocess import check_call, check_output
+from subprocess import DEVNULL, check_call, check_output
 import hashlib
 import re
 import sys
@@ -14,7 +14,7 @@ def check(folder):
         expected, name = line.split("  ")
         assert Path(name).name == name
         assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == expected
-    deb, = folder.glob("*.deb")
+    deb, = folder.glob("*-linux-x86_64.deb")
     app, = folder.glob("*.AppImage")
     source, = folder.glob("*-source.tar.gz")
     assert {p.name for p in (deb, app, source)} <= {line.split("  ")[1] for line in manifest}
@@ -29,13 +29,23 @@ def check(folder):
         for name in re.findall(r"\]\((licenses/[^)]+)\)", notices):
             assert (docs / name).is_file(), name
         assert (docs / "copyright").is_file()
+        dependencies = check_output(["dpkg-deb", "-f", deb, "Depends"], text=True)
+        for component in ("libavcodec", "libavutil", "libswscale", "libasound", "libsecret", "libqt6network"):
+            assert component in dependencies, component
         check_call(["desktop-file-validate", target / "usr/share/applications/corgidesk.desktop"])
         assert (target / "usr/share/icons/hicolor/scalable/apps/corgidesk.svg").is_file()
         assert check_output([target / "usr/bin/CorgiDesk", "--version"], text=True).strip() == version
         assert check_output([app, "--appimage-extract-and-run", "--version"], text=True,
                             cwd=work).strip() == version
+        check_call([app, "--appimage-extract"], cwd=work, stdout=DEVNULL)
+        portable = target / "squashfs-root/usr"
+        assert (portable / "plugins/tls/libqopensslbackend.so").is_file()
+        assert (target / "usr/bin/CorgiDesk").read_bytes() == (portable / "bin/CorgiDesk").read_bytes()
+        for prefix in ("libavcodec", "libavutil", "libswscale", "libasound"):
+            assert list((portable / "lib").glob(prefix + ".so.*")), prefix
         names = check_output(["tar", "-tzf", source], text=True).splitlines()
-        for item in ("src/linux/window.cpp", "cmake/Linux.cmake", "tools/package_linux.py", "tests/linux_ui.py"):
+        for item in ("src/linux/window.cpp", "cmake/Linux.cmake", "tools/package_linux.py", "tests/linux_ui.py",
+                     "src/linux/media.cpp", "src/linux/transfer_tree.cpp", "tests/linux_login.py"):
             assert any(p.endswith("/" + item) for p in names), item
         assert not any("/.git/" in p or p.endswith("IMPLEMENTATION_PLAN.md") for p in names)
 

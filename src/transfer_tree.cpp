@@ -50,7 +50,7 @@ UploadItem::BlockHash readBlock(HANDLE file, uint64_t remaining, std::vector<uin
 }
 
 void scan(UploadPlan& plan, const std::wstring& path, unsigned depth, std::stop_token stop,
-          std::atomic<uint64_t>* checkedBytes) {
+          std::atomic<uint64_t>* checkedBytes, std::vector<uint8_t>& bytes) {
     if (stop.stop_requested()) throw ClipCode::Changed;
     if (depth > depthLimit || plan.items.size() == treeLimit || path.size() > pathBudget - plan.pathUnits)
         throw ClipCode::TreeLimit;
@@ -67,7 +67,6 @@ void scan(UploadPlan& plan, const std::wstring& path, unsigned depth, std::stop_
     if (!directory) {
         auto& hashes = plan.items.back().hashes;
         hashes.reserve((size + UploadItem::blockSize - 1) / UploadItem::blockSize);
-        std::vector<uint8_t> bytes;
         for (uint64_t offset = 0; offset < size; offset += UploadItem::blockSize) {
             if (stop.stop_requested()) throw ClipCode::Changed;
             hashes.push_back(readBlock(file.get(), size - offset, bytes));
@@ -88,7 +87,7 @@ void scan(UploadPlan& plan, const std::wstring& path, unsigned depth, std::stop_
         std::wstring_view name = item.cFileName;
         if (name == L"." || name == L"..") continue;
         if (!names.insert(nameKey(name)).second) throw ClipCode::Exists;
-        scan(plan, path + L"\\" + item.cFileName, depth + 1, stop, checkedBytes);
+        scan(plan, path + L"\\" + item.cFileName, depth + 1, stop, checkedBytes, bytes);
     } while (FindNextFileW(search.get(), &item));
     if (GetLastError() != ERROR_NO_MORE_FILES) throw ClipCode::Failed;
 }
@@ -134,7 +133,8 @@ std::shared_ptr<UploadPlan> scanUpload(const std::wstring& source, std::stop_tok
                                       std::atomic<uint64_t>* checkedBytes) {
     if (!localTransferPath(source)) throw ClipCode::Invalid;
     auto plan = std::make_shared<UploadPlan>();
-    scan(*plan, source, 0, stop, checkedBytes);
+    std::vector<uint8_t> bytes;
+    scan(*plan, source, 0, stop, checkedBytes, bytes);
     return plan;
 }
 
@@ -172,11 +172,14 @@ void renameNew(HANDLE file, const std::wstring& destination) {
     }
 }
 
-StagedTree::StagedTree(const std::wstring& destination) {
+std::wstring temporaryName(const std::wstring& destination) {
     GUID id{};
     wchar_t suffix[40]{};
     if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, std::size(suffix))) throw ClipCode::Failed;
-    root = destination.substr(0, destination.rfind(L'\\') + 1) + L".corgidesk-" + suffix + L".part";
+    return destination.substr(0, destination.rfind(L'\\') + 1) + L".corgidesk-" + suffix + L".part";
+}
+
+StagedTree::StagedTree(const std::wstring& destination) : root(temporaryName(destination)) {
     if (!localTransferPath(root) || !CreateDirectoryW(root.c_str(), nullptr)) throw ClipCode::Failed;
     handle = openDisk(root, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
     try {

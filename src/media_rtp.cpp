@@ -4,7 +4,8 @@
 #include <nettle/ctr.h>
 #include <nettle/hmac.h>
 #include <nettle/memops.h>
-#include <windows.h>
+#include "platform.hpp"
+#include <nettle/version.h>
 #include <algorithm>
 
 namespace fit::apple::media {
@@ -35,11 +36,11 @@ Cipher::Cipher(const Master& master, int label) {
     aes256_set_encrypt_key(&aes, key);
     derive(1, auth.data(), auth.size());
     derive(2, salt.data(), 14);
-    SecureZeroMemory(key, sizeof(key));
-    SecureZeroMemory(&root, sizeof(root));
+    eraseBytes(key, sizeof(key));
+    eraseBytes(&root, sizeof(root));
 }
 
-Cipher::~Cipher() { SecureZeroMemory(this, sizeof(*this)); }
+Cipher::~Cipher() { eraseBytes(this, sizeof(*this)); }
 
 void Cipher::crypt(uint32_t source, uint64_t index, char* data, size_t n) const {
     auto iv = salt;
@@ -55,10 +56,14 @@ std::string Cipher::tag(std::string_view data, std::string_view suffix) const {
         if (!part.empty()) hmac_sha1_update(&h, part.size(), reinterpret_cast<const uint8_t*>(part.data()));
     // Nettle 4 writes the full digest. The existing SRTP profile uses its first 80 bits.
     uint8_t result[SHA1_DIGEST_SIZE];
+#if NETTLE_VERSION_MAJOR >= 4
     hmac_sha1_digest(&h, result);
-    SecureZeroMemory(&h, sizeof(h));
+#else
+    hmac_sha1_digest(&h, sizeof(result), result);
+#endif
+    eraseBytes(&h, sizeof(h));
     std::string tag(reinterpret_cast<const char*>(result), 10);
-    SecureZeroMemory(result, sizeof(result));
+    eraseBytes(result, sizeof(result));
     return tag;
 }
 

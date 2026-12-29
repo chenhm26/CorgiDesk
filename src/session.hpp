@@ -99,6 +99,8 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
+    // Only a successful window paint can retarget input after a screen switch.
+    void presented(uint32_t generation) { displayedGeneration = generation; }
     void pointer(Point position, int buttons, bool movement = false, unsigned clicks = 0, Point frame = {});
     void scroll(Point position, int dx, int dy, Point frame = {});
     void viewOnly(bool enabled);
@@ -131,16 +133,17 @@ public:
     void uploadFile(std::wstring source, std::string directory = "~/Downloads",
                     std::shared_ptr<const UploadPlan> plan = {}, std::shared_ptr<FileReceipt> receipt = {});
     FileProgress fileProgress();
+    // A delayed clipboard read must still belong to its original target.
+    uint32_t clipboardTarget() const { return targetRevision; }
+    void cancelClipboardRequest();
     std::optional<ClipResult> takeClipboard();
     void stop();
     std::unique_ptr<CursorImage> takeCursor();
     ConnectionProgress connectionProgress();
     void framePublished();
 
-#ifdef _WIN32
     // Published by the first frame. Neither address changes during a session.
     const SocketAddresses* addresses() const { return updates ? connected.get() : nullptr; }
-#endif
     bool done() const { return finished.load(); }
     Failure failure() const { return done() ? reason : Failure::None; }
     std::string detail() const { return done() ? message : ""; }
@@ -181,7 +184,11 @@ private:
         std::shared_ptr<FileReceipt> receipt{};
         std::stop_source stopOnInput{std::nostopstate};
         Point frame{};
+        std::u32string followingCharacters{};
+        uint32_t screenGeneration{};
     };
+    std::optional<Command> takeQueuedTransfer();
+    std::optional<Command> invalidateTransfer();
     void enqueue(Command command);
     void enter(Phase phase);
     void run();
@@ -192,15 +199,16 @@ private:
     std::mutex queueMutex;
     std::vector<Command> commands;
     Picture currentPicture;
+    std::atomic<uint32_t> publishedGeneration{}, displayedGeneration{};
     std::unique_ptr<CursorImage> cursor;
     std::atomic<ClipboardScope> clipboardScope{ClipboardScope::Off};
     std::atomic<uint32_t> clipId{};
+    std::atomic<uint32_t> targetRevision{};
+    std::optional<uint32_t> clipboardRevision;
     std::optional<ClipResult> clipboard;
     FileProgress progress;
     ConnectionProgress timing;
-#ifdef _WIN32
     std::unique_ptr<SocketAddresses> connected;
-#endif
     Wake wake;
     std::atomic<bool> stopping{}, finished{};
     Failure reason = Failure::None;

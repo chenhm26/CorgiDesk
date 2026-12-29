@@ -20,13 +20,15 @@ void Desktop::checkSize(Point dimensions) {
 
 void Desktop::resize(Point dimensions, bool video, bool tcpVirtual) {
     checkSize(dimensions);
-    auto [w, h] = dimensions;
     size = dimensions;
     virtualDisplay = video || tcpVirtual;
-    if (!video) {
-        pixels.assign(size_t(w) * h, 0);
-        tiles.resize(w, h);
-    }
+    if (!video) resetPicture();
+}
+
+void Desktop::resetPicture() {
+    // A same-size monitor switch also invalidates positional DCT records.
+    pixels.assign(size_t(size.x) * size.y, 0);
+    tiles.resize(size.x, size.y);
 }
 
 Result Desktop::cursorImage(Buffer& in, const Box& r) {
@@ -157,9 +159,12 @@ void Desktop::lossless(std::span<const uint8_t> data, const Box& r) {
     z.next_in = const_cast<Bytef*>(data.data());
     z.avail_in = static_cast<uInt>(data.size());
     int rc = Z_OK;
-    for (int y = r.y; y < r.y + r.height; ++y) {
+    // Full-width rows are contiguous. Give zlib the complete destination
+    // so back-references can read earlier rows directly from the image.
+    const int rows = r.width == size.x ? r.height : 1;
+    for (int y = r.y; y < r.y + r.height; y += rows) {
         z.next_out = reinterpret_cast<Bytef*>(pixels.data() + y * size.x + r.x);
-        z.avail_out = r.width * 4;
+        z.avail_out = r.width * rows * 4;
         rc = inflate(&z, Z_SYNC_FLUSH);
         if (z.avail_out || (rc != Z_OK && rc != Z_STREAM_END)) throw Failure::Protocol;
     }
@@ -220,8 +225,9 @@ Result Desktop::read(Buffer& in, int encoding, const Box& r) {
         const size_t rowBytes = size_t(r.width) * 4;
         while (rawRow < r.height) {
             if (!in.hasData(rowBytes)) return Result::Wait;
-            in.readBytes(pixels.data() + (r.y + rawRow) * size.x + r.x, rowBytes);
-            ++rawRow;
+            const int rows = r.width == size.x ? std::min(r.height - rawRow, int(in.size() / rowBytes)) : 1;
+            in.readBytes(pixels.data() + (r.y + rawRow) * size.x + r.x, rowBytes * rows);
+            rawRow += rows;
         }
         rawRow = 0;
         return Result::Image;

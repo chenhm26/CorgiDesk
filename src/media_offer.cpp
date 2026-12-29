@@ -1,8 +1,13 @@
 // AVConference wire layout and capability values adapted from zDesk (MIT).
 // See licenses/remotex-MIT.txt. No recorded offers or session keys are reused.
 #include "media_offer.hpp"
-#include <windows.h>
+#include "platform.hpp"
+#ifdef _WIN32
 #include <bcrypt.h>
+#else
+#include <sys/random.h>
+#include <cerrno>
+#endif
 #include <bit>
 #include <algorithm>
 #include <stdexcept>
@@ -11,8 +16,18 @@
 namespace fit::apple::media {
 namespace {
 void randomBytes(void* p, size_t n) {
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, static_cast<PUCHAR>(p), ULONG(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG))
         throw std::runtime_error("Cannot create Apple media session keys");
+#else
+    while (n) {
+        auto count = getrandom(p, n, 0);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) throw std::runtime_error("Cannot create Apple media session keys");
+        p = static_cast<uint8_t*>(p) + count;
+        n -= count;
+    }
+#endif
 }
 
 std::string message(uint8_t type, const std::string& body) {
@@ -146,7 +161,7 @@ Keys::Keys() {
     randomBytes(receive.data(), receive.size());
 }
 
-Keys::~Keys() { SecureZeroMemory(this, sizeof(*this)); }
+Keys::~Keys() { eraseBytes(this, sizeof(*this)); }
 
 std::string display(DisplayMode mode, bool dynamic) {
     // TCP virtual sessions request a fixed display first, then enable resizing.
@@ -187,7 +202,7 @@ std::string configuration(int width, int height, const Keys& sound, const Keys& 
     keys(video);
     body += v;
     auto result = message(28, body);
-    SecureZeroMemory(body.data(), body.size());
+    eraseBytes(body.data(), body.size());
     return result;
 }
 } // namespace fit::apple::media

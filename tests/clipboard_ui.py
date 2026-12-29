@@ -78,12 +78,17 @@ def connect(proc, server, commands, disable=False, manual=False):
         close_settings(window, dialog, 1)
         if available:
             key(window, 0x79)  # read-only
+            mode = message(peer, include_mode=True)
+            assert mode == ("mode", 0), ("F10 did not switch to view only", mode[0])
             dialog = open_settings(window)
-            assert not user.IsWindowEnabled(item(211)) and not send(item(211), 0xf0, 0, 0)
+            assert not user.IsWindowEnabled(item(211)), "Sharing still enabled in view only"
+            assert not send(item(211), 0xf0, 0, 0), "Sharing still checked in view only"
             close_settings(window, dialog, 2)
             key(window, 0x75)
             key(window, 0x76)
             key(window, 0x79)
+            mode = message(peer, include_mode=True)
+            assert mode == ("mode", 1), ("Expected control to resume without intervening input", mode[0])
             confirm_off(window, peer)
             restore_sharing(window)
             wait_for_keyboard(window)

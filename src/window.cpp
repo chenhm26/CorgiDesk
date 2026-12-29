@@ -770,7 +770,8 @@ void Window::paint(HDC print) {
     else canvas.prepare(hwnd, width, height);
     // Re-enable control only after a normal paint of the refreshed desktop.
     bool resuming = viewing && awaitingRefresh && !session->interrupted && interruptions == session->interruptions;
-    bool updated = viewing && canvas.upload(session->frames, view);
+    uint32_t generation{};
+    bool updated = viewing && canvas.upload(session->frames, view, generation);
     if (viewing && restoreZoom && canvas.desktopSize().x) {
         view.zoom(restoreZoom, {viewportWidth() / 2, (height - top()) / 2});
         if (!print) restoreZoom = 0;
@@ -843,6 +844,7 @@ void Window::paint(HDC print) {
         redraw();
     } else if (FAILED(result)) throw result;
     else {
+        if (viewing) session->presented(generation);
         if (updated) {
             ++presented;
             ++renderedFrames;
@@ -1083,6 +1085,9 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
             if (clipboardSequence(hwnd) != clipSequence) {
                 cancelTransfer();
                 clipStatus(ClipCode::Changed);
+            } else if (copyTarget != session->clipboardTarget()) {
+                cancelTransfer();
+                clipStatus(ClipCode::ScreenChanged);
             } else if (copyCheck && (!allowFinderKey || !clipboardFocus(hwnd))) {
                 cancelClipboardRequest();
                 clipNotice(tr(L"已停止取回，本机剪贴板未更改", L"Copy stopped. Windows clipboard unchanged."));

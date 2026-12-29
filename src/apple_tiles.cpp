@@ -360,7 +360,7 @@ struct AdaptiveTiles::Picture {
         }
     }
 
-    void draw(int x, int y, int w, int h) {
+    bool draw(int x, int y, int w, int h) {
         bool refining = body[0] == 1;
         require(body.size() >= (refining ? 3u : 6u));
         size_t data = 3;
@@ -374,6 +374,7 @@ struct AdaptiveTiles::Picture {
         if (!refining) commands.bit();
         int command = 0, remaining = 0;
         before = y * state.width + x;
+        bool changed = false;
         for (int row = y; row < y + h; row += 8) {
             for (int col = x; col < x + w; col += 8) {
                 int at = row * state.width + col;
@@ -385,6 +386,7 @@ struct AdaptiveTiles::Picture {
                 bool painted = refining ? partial(bits, index, at) : full(command, bits, index, at);
                 if (!refining) --remaining;
                 if (painted) {
+                    changed = true;
                     for (int j = 0; j < std::min(8, y + h - row); ++j)
                         std::copy_n(output.data() + j * 8, std::min(8, x + w - col),
                                     pixels.data() + at + j * state.width);
@@ -395,6 +397,7 @@ struct AdaptiveTiles::Picture {
         if (!refining) require(commands.get(8) == 0x6d);
         require(bits.get(8) == 0x6d);
         if (refining) require(bits.get(16) == 0x7673);
+        return changed;
     }
 };
 
@@ -403,8 +406,9 @@ void AdaptiveTiles::resize(int w, int h) {
     width = w;
     height = h;
     across = (width + 7) / 8;
-    // Tables and the refined-tile cache belong to the whole connection.
-    records.assign(across * ((height + 7) / 8), {});
+    // Positional records belong to this screen. Raw and Zlib sessions
+    // never need them. Tables and cached tile IDs span the connection.
+    records.clear();
 }
 
 bool AdaptiveTiles::decode(Bytes body, std::span<uint32_t> pixels, int w, int h,
@@ -421,8 +425,8 @@ bool AdaptiveTiles::decode(Bytes body, std::span<uint32_t> pixels, int w, int h,
     if (width != w || height != h) resize(w, h);
     require(rw > 0 && rh > 0 && x >= 0 && y >= 0 && x <= w - rw && y <= h - rh);
     require(pixels.size() == size_t(w) * h);
-    Picture{*this, pixels, body}.draw(x, y, rw, rh);
-    return true;
+    if (records.empty()) records.resize(across * ((height + 7) / 8));
+    return Picture{*this, pixels, body}.draw(x, y, rw, rh);
 }
 
 } // namespace fit::apple

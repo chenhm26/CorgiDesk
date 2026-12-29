@@ -1,12 +1,15 @@
 #pragma once
 #include "session.hpp"
+#ifdef _WIN32
 #include "web_audio.hpp"
 #include <cstdint>
 #include <windows.h>
 #include <mmsystem.h>
+#endif
 
 namespace fit::apple::media {
 
+#ifdef _WIN32
 // Setting up a new WebView2 profile can take longer than decoding a packet.
 constexpr bool audioTimedOut(uint64_t elapsedMs, bool ready, bool inFlight) {
     if (!ready) return elapsedMs >= 30000;
@@ -51,6 +54,8 @@ public:
         return false;
     }
 };
+
+#endif
 
 class RemoteAudio {
 public:

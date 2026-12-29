@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 
 using namespace fit;
@@ -24,14 +25,18 @@ static void exercise(int port, const std::string& mode, const std::function<void
     config.username = "fixture";
     config.password = "test";
     bool resizing = mode == "media_resize" || mode == "media_compact";
-    config.advertiseClipboard = mode == "transfer" || mode == "recover" || resizing;
+    config.advertiseClipboard = mode == "transfer" || mode.starts_with("recover") || mode == "display_pending" ||
+                                mode == "display_paste" || resizing;
     config.highPerformance = mode.starts_with("media");
     config.tcpVirtual = mode.starts_with("tcp_");
     if (config.highPerformance) config.endpoint.host = L"127.0.0.2";
     config.profile = mode == "full" ? Profile::Local : Profile::Bandwidth;
     if (mode == "tcp_pacing") config.profile = Profile::Balanced;
     Session session(std::move(config), [] {});
-    if (mode.starts_with("media")) session.muted = true;
+    if (mode.starts_with("media")) {
+        CHECK(session.muted);
+        if (mode == "media_play" || mode == "media_output_error") session.muted = false;
+    }
     auto limit = std::chrono::steady_clock::now() + 8s;
     auto waitFor = [&](uint64_t count) {
         while (!session.done() && session.updates < count && std::chrono::steady_clock::now() < limit)
@@ -112,6 +117,11 @@ static void exercise(int port, const std::string& mode, const std::function<void
         return;
     }
     waitFor(1);
+    auto paint = [&] {
+        session.presented(session.frames.read([](int w, int h, const uint32_t* data, const auto&) {
+            CHECK(w > 0 && h > 0 && data);
+        }));
+    };
     if (resizing) {
         auto drop = [&](Point frame) {
             session.dropAt({frame.x - 1, frame.y - 1}, frame);
@@ -185,12 +195,120 @@ static void exercise(int port, const std::string& mode, const std::function<void
         waitFor(updates + 2);
         auto single = session.picture();
         CHECK(!single.selected && !single.canSelect && single.screens.size() == 1);
-        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+        session.presented(session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
             CHECK(w == 16 && h == 8);
             CHECK(std::all_of(pixels, pixels + w * h, [](auto pixel) { return pixel == 0xff0000; }));
-        });
+        }));
         session.key(42, 'a', true);
         session.key(42, 'a', false);
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.done() && session.failure() == Failure::Closed);
+        return;
+    }
+    if (mode == "display_menu") {
+        paint();
+        session.openAppleMenu();
+        waitFor(2);
+        CHECK(session.picture().selected == 42);
+        paint();
+        std::this_thread::sleep_for(350ms); // Let the delayed menu key become due.
+        session.character('a');
+        while (!session.done() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        CHECK(session.done() && session.failure() == Failure::Closed);
+        return;
+    }
+    auto receipt = [&] {
+        while (!session.done() && std::chrono::steady_clock::now() < limit) {
+            if (auto result = session.takeClipboard()) return result->code;
+            std::this_thread::sleep_for(1ms);
+        }
+        throw std::runtime_error("Missing pasteboard readback");
+    };
+    if (mode == "display_paste") {
+        paint();
+        session.setClipboardEnabled(true);
+        session.pushClipboard("first");
+        waitFor(2); // Reply queued before the switch. The UI handles it after painting.
+        paint();
+        const auto text = receipt();
+        session.image("second");
+        waitFor(3); // Reply after the switch, before the next paint.
+        const auto image = receipt();
+        // Acknowledged but not painted. Nothing from the old target may
+        // reach the peer, even without a subsequent paste keystroke.
+        session.pushClipboard("old display");
+        CHECK(receipt() == ClipCode::ScreenChanged);
+        session.image("old screenshot");
+        CHECK(receipt() == ClipCode::ScreenChanged);
+        session.pullClipboard();
+        CHECK(receipt() == ClipCode::ScreenChanged);
+        session.copyFromMac();
+        CHECK(receipt() == ClipCode::ScreenChanged);
+        session.macFilePath();
+        CHECK(receipt() == ClipCode::ScreenChanged);
+        paint();
+        session.pushClipboard("third");
+        CHECK(receipt() == ClipCode::Sent);
+        CHECK(text == ClipCode::ScreenChanged);
+        CHECK(image == ClipCode::ScreenChanged);
+        session.stop();
+        return;
+    }
+    if (mode == "display_pending") {
+        CHECK(session.appleDrop && session.picture().selected == 14);
+        paint();
+        session.setClipboardEnabled(true);
+        session.selectScreen(42);
+        session.pushClipboard("during switch");
+        CHECK(receipt() == ClipCode::ScreenChanged);
+        session.character('x');
+        session.pointer({1, 2}, 1);
+        session.pointer({1, 2}, 0);
+        session.scroll({1, 2}, 0, 12);
+        session.dropAt({1, 2}, {16, 8});
+        session.refresh();
+        waitFor(2);
+        auto result = session.takeClipboard();
+        CHECK(result && result->code == ClipCode::Changed);
+        CHECK(session.picture().selected == 14);
+        session.character('y');
+        session.pointer({3, 1}, 1); // Button is still held locally when the new display arrives.
+        session.refresh();
+        waitFor(3);
+        CHECK(session.picture().selected == 42);
+        // A capture of the next display isn't a paint of the user's window.
+        session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+            CHECK(w == 16 && h == 8 && pixels[0] == 42);
+        }, Frames::Snapshot);
+        session.pointer({2, 3}, 1, true);
+        session.pointer({2, 3}, 0);
+        session.pointer({2, 3}, 1);
+        session.scroll({2, 3}, 12, 0);
+        session.character('z');
+        session.dropAt({2, 3}, {16, 8});
+        session.refresh();
+        waitFor(4);
+        result = session.takeClipboard();
+        CHECK(result && result->code == ClipCode::Changed);
+        paint();
+        session.pointer({4, 2}, 1, true);
+        session.pointer({4, 2}, 9); // Fallback wheel pulse while the left button is held.
+        session.pointer({4, 2}, 1);
+        session.pointer({4, 2}, 5); // A new right press must not revive the left one.
+        session.pointer({4, 2}, 1);
+        session.pointer({4, 2}, 0);
+        session.pointer({5, 3}, 1);
+        session.pointer({6, 4}, 1, true);
+        session.pointer({7, 5}, 0);
+        session.character('b');
+        session.selectScreen(14); // Ignored by the peer. Recover with a fresh picture.
+        waitFor(5);
+        CHECK(session.picture().selected == 42);
+        session.character('s'); // Same display ID, but the recovery frame is still pending paint.
+        paint();
+        session.character('a');
         while (!session.done() && std::chrono::steady_clock::now() < limit)
             std::this_thread::sleep_for(1ms);
         CHECK(session.done() && session.failure() == Failure::Closed);
@@ -199,22 +317,24 @@ static void exercise(int port, const std::string& mode, const std::function<void
     if (mode == "display_switch" || mode == "display_resume") {
         auto checkPicture = [&](int width, uint32_t color) {
             bool drawn = false;
-            session.frames.read([&](int w, int h, const uint32_t* pixels, const auto&) {
+            session.presented(session.frames.read([&](int w, int h, const uint32_t* pixels, const auto&) {
                 CHECK(w == width && h == 8);
                 CHECK(std::all_of(pixels, pixels + w * h, [&](auto pixel) { return pixel == color; }));
                 drawn = true;
-            });
+            }));
             CHECK(drawn);
         };
         checkPicture(16, 0x112233);
         uint64_t count = 1;
         if (mode == "display_switch") {
+            session.key(11, 0xffe1, true);
             unsigned index = 0;
             for (uint32_t screen : {42u, 14u, 0u, 42u}) {
                 session.selectScreen(screen);
                 waitFor(++count);
                 CHECK(session.picture().selected == screen);
                 checkPicture(screen ? 16 : 32, 0x445500 + index++);
+                if (index == 1) CHECK(session.updates == count);
             }
             waitFor(++count);
             checkPicture(16, 0x445503);
@@ -224,7 +344,12 @@ static void exercise(int port, const std::string& mode, const std::function<void
             for (int width : {16, 8, 8}) {
                 session.suspend(true);
                 waitFor(++count);
-                if (!index) waitFor(++count);
+                if (!index) {
+                    session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
+                        CHECK(w == 16 && h == 8 && pixels[0] == 0x778800 && pixels[127] == 0);
+                    });
+                    waitFor(++count);
+                }
                 session.suspend(false);
                 waitFor(++count);
                 checkPicture(width, 0x778800 + index++);
@@ -237,7 +362,7 @@ static void exercise(int port, const std::string& mode, const std::function<void
         CHECK(session.done() && session.failure() == Failure::Closed);
         return;
     }
-    if (mode == "idle" || mode == "recover" || mode == "link_timeout") {
+    if (mode == "idle" || mode.starts_with("recover") || mode == "link_timeout") {
         auto start = std::chrono::steady_clock::now();
         if (mode == "idle") {
             session.suspend(true);
@@ -247,6 +372,10 @@ static void exercise(int port, const std::string& mode, const std::function<void
         } else {
             session.key(42, 'a', true);
             session.pointer({4, 3}, 1);
+            if (mode == "recover_copy") {
+                session.setClipboardEnabled(true);
+                session.copyFromMac(); // Keep the response unread until the link recovers.
+            }
             if (mode == "recover") {
                 session.setClipboardEnabled(true);
                 session.uploadFile(std::filesystem::absolute(L"proof.txt").wstring());
@@ -275,8 +404,14 @@ static void exercise(int port, const std::string& mode, const std::function<void
             session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
                 CHECK(w == 16 && h == 8 && pixels[0] == 0x34343434 && pixels[127] == 0x12121212);
             });
-            auto receipt = session.takeClipboard();
-            CHECK(receipt && receipt->code == ClipCode::FileSent && !session.takeClipboard());
+            if (mode == "recover_copy") {
+                auto old = session.takeClipboard();
+                CHECK(!old || old->code == ClipCode::Timeout);
+                session.pullClipboard();
+                CHECK(receipt() == ClipCode::Text);
+            } else {
+                CHECK(receipt() == ClipCode::FileSent && !session.takeClipboard());
+            }
         }
         session.key(42, 'a', true, true); // A held key must be pressed again after recovery.
         session.key(44, 'b', true);
@@ -318,7 +453,8 @@ static void exercise(int port, const std::string& mode, const std::function<void
         session.stop();
         return;
     }
-    if (mode == "media" || mode == "media_avc" || mode == "media_no_runtime" ||
+    if (mode == "media_play" || mode == "media_output_error" ||
+        mode == "media" || mode == "media_avc" || mode == "media_no_runtime" ||
         mode == "media_recover" || mode == "media_audio_limit") {
         CHECK(session.encrypted && session.mediaActive);
         CHECK(session.encoding == 123 || (mode == "media" && session.encoding == 100));
@@ -348,6 +484,8 @@ static void exercise(int port, const std::string& mode, const std::function<void
         CHECK(!session.done());
         CHECK(session.soundError == unavailable);
         CHECK(session.audioFrames == expected);
+        if (mode == "media_play") CHECK(session.audioOutput == AudioState::Playing);
+        if (mode == "media_output_error") CHECK(session.audioOutput == AudioState::OutputError);
         if (audioReady) audioReady();
         std::this_thread::sleep_for(100ms);
         CHECK(session.updates == 2);
@@ -366,6 +504,11 @@ static void exercise(int port, const std::string& mode, const std::function<void
         CHECK(session.appleFiles && session.encrypted);
         session.setClipboardEnabled(true);
         session.image("png-payload");
+        CHECK(reply().code == ClipCode::ImageSent);
+        std::mt19937 bytes(20261229);
+        std::string large(1024 * 1024 + 32768, '\0');
+        for (auto& byte : large) byte = char(bytes());
+        session.image(std::move(large));
         CHECK(reply().code == ClipCode::ImageSent);
         session.image();
         auto image = reply();
@@ -507,6 +650,7 @@ static void exercise(int port, const std::string& mode, const std::function<void
         session.selectScreen(42);
         waitFor(2);
         CHECK(session.picture().selected == 42 && session.picture().canScale);
+        paint();
         session.limitPicture(800);
         session.pointer({100, 100}, 0);
         waitFor(3);
@@ -2797,6 +2941,12 @@ int main(int argc, char** argv) {
             if (mode == "audio_page") audioPage();
             else reconnectAudio(std::stoi(argv[1]));
             CoUninitialize();
+            return 0;
+        }
+#endif
+#ifndef _WIN32
+        if (mode == "media_reconnect") {
+            for (int i = 0; i < 2; ++i) exercise(std::stoi(argv[1]), "media_avc");
             return 0;
         }
 #endif

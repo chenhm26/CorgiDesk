@@ -19,6 +19,8 @@ user = c.WinDLL("user32", use_last_error=True)
 gdi = c.WinDLL("gdi32")
 user.SetProcessDPIAware()
 user.GetDlgItem.restype = w.HWND
+user.GetAncestor.argtypes = (w.HWND, w.UINT)
+user.GetAncestor.restype = w.HWND
 user.GetSubMenu.restype = w.HMENU
 user.GetSubMenu.argtypes = (w.HMENU, c.c_int)
 user.GetWindow.restype = w.HWND
@@ -503,13 +505,16 @@ class GuiThreadInfo(c.Structure):
 
 
 def wait_for_keyboard(window):
-    # A popup can be destroyed before the viewer gets keyboard focus back.
+    # The viewer checks both GetActiveWindow and GetFocus. A modal can
+    # return focus before the top-level window becomes active again.
     thread = user.GetWindowThreadProcessId(window, None)
+    root = user.GetAncestor(window, 2)  # GA_ROOT, also for child edits
+    assert root, "Missing keyboard target"
 
     def ready():
         info = GuiThreadInfo(cbSize=c.sizeof(GuiThreadInfo))
         assert user.GetGUIThreadInfo(thread, c.byref(info))
-        return info.focus == window and not info.menu_owner and user.IsWindowEnabled(window)
+        return info.active == root and info.focus == window and not info.menu_owner and user.IsWindowEnabled(window)
 
     wait_for(ready)
 

@@ -62,9 +62,15 @@ def exercise(proc, server, root):
                 assert user.SetPropW(window, "CorgiDeskTestInactive", 1)
             conn.send_record(pack(">III", 0x1f000000, number, len(raw)) + field(zlib.compress(raw)))
 
-        def copy(raw, lose_focus=False, previous=None):
+        def copy(raw, lose_focus=False, previous=None, *, previous_download=None):
             control(window, "C")
-            assert packet(8) == pack(">BBxxI", 4, 1, 0xffeb)
+            first = packet(8)
+            # A clipboard change can cancel the previous download before its
+            # last block arrives. Accept only that transaction's exact cancel.
+            if previous_download is not None and first[:2] == b"\x22\0":
+                assert first + read(conn, 6) == message(5, previous_download)
+                first = packet(8)
+            assert first == pack(">BBxxI", 4, 1, 0xffeb), first.hex()
             pasteboard(previous or pack(">I", 1) + field(b"public.utf8-plain-text") + bytes(8) + field(b"previous"))
             for down, symbol in [(1, 99), (0, 99), (0, 0xffeb)]:
                 assert packet(8) == pack(">BBxxI", 4, down, symbol)
@@ -175,14 +181,17 @@ def exercise(proc, server, root):
         send(user.GetDlgItem(dialog, 8), 0xf5, 0, 0)
         wait_for(lambda: not user.IsWindow(dialog))
         # A previous selection in Finder is not evidence of the current folder on Ctrl+V.
+        wait_for_keyboard(window)
         control(window, "V")
         for down in (1, 0):
-            assert packet(8) == pack(">BBxxI", 4, down, 0xffeb)
+            event = packet(8)
+            assert event == pack(">BBxxI", 4, down, 0xffeb), (down, event.hex())
         dialog = transfer_dialog(window)
         assert value_of(user.GetDlgItem(dialog, 403)) == "~/Downloads"
         assert value_of(user.GetDlgItem(dialog, 405)) != hint
         assert user.PostMessageW(user.GetDlgItem(dialog, 2), 0x100, 0x0d, 1)
         wait_for(lambda: not user.IsWindow(dialog))
+        wait_for_keyboard(window)
         assert user.RemovePropW(window, "CorgiDeskTestFiles")
         # A path-looking selection is still clipboard text.
         raw = pack(">I", 1) + field(b"public.utf8-plain-text") + bytes(8) + field(b"/Users/test/note")
@@ -352,7 +361,7 @@ def exercise(proc, server, root):
         assert user.RemovePropW(window, "CorgiDeskTestSequence")
 
         # The timer also protects newer Windows contents while the Mac is idle.
-        copy(item(name))
+        copy(item(name), previous_download=tx)
         tx = request(name, 3)
         wait_for(part)
         send(window, 6, 0, 0)  # WM_ACTIVATE, WA_INACTIVE

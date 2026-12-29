@@ -8,8 +8,9 @@ import time
 from loopback import listener
 from shortcuts_ui import active_desktop
 from tabs_ui import letter, tap, visible
-from ui_smoke import (fill, find_viewer, home_click, key, menu_items, owned_dialog, post_button, quiet_environment,
-                      send, size, snapshot, user, value_of, wait_for, wait_for_desktop, wait_for_keyboard)
+from ui_smoke import (WM_KEYDOWN, WM_KEYUP, fill, find_viewer, home_click, key, menu_items, owned_dialog,
+                      post_button, quiet_environment, send, snapshot, user, value_of, wait_for, wait_for_desktop,
+                      wait_for_keyboard)
 from ui_viewer import launch_viewer
 
 
@@ -113,7 +114,10 @@ def deferred(proc, root):
             # The login controls can disappear before the new session receives focus.
             wait_for(lambda: "127.0.0.1" in value_of(win))
             wait_for_keyboard(win)
-            key(win, 0x7b)
+            # Let the viewer finish its first resize and activation before
+            # handling F12. SendMessage can re-enter that transition.
+            for event in (WM_KEYDOWN, WM_KEYUP):
+                assert user.PostMessageW(win, event, 0x7b, 1)
             other = wait_for(lambda: visible(proc.pid, win))
             wait_for(lambda: user.GetDlgItem(other, 101))
             time.sleep(0.2)

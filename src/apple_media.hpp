@@ -1,13 +1,22 @@
 #pragma once
+#ifdef _WIN32
 #include <winsock2.h>
+#endif
 #include "session.hpp"
 
 namespace fit::apple {
+#ifdef _WIN32
+using MediaSocket = SOCKET;
+using MediaEvent = HANDLE;
+#else
+using MediaSocket = int;
+using MediaEvent = int;
+#endif
 
 // One virtual display, one screen-video track and one system-audio track.
 class Media {
 public:
-    Media(fit::Session&, SOCKET tcp, Profile, bool preferHardwareDecode);
+    Media(fit::Session&, MediaSocket tcp, Profile, bool preferHardwareDecode);
     ~Media();
     std::string display() const;
     std::string layout(DisplayMode mode);
@@ -15,7 +24,7 @@ public:
     bool active() const;
     bool poll();
     uint32_t reorderTimeout(uint32_t limit) const;
-    HANDLE event(bool video) const;
+    MediaEvent event(bool video) const;
     void refresh();
     uint64_t bytes() const;
 private:

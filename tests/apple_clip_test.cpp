@@ -3,6 +3,7 @@
 
 #include <zlib.h>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 
 using namespace fit;
@@ -20,13 +21,17 @@ static std::string flavor(std::string name, std::string data) {
     return field(name) + number(0) + number(0) + field(data);
 }
 
-static ClipResult decode(const std::string& raw, int delta = 0, PasteType type = PasteType::Text) {
+static std::string compressedArchive(const std::string& raw) {
     uLongf size = compressBound(raw.size());
     std::string compressed(size, '\0');
     CHECK(compress2(reinterpret_cast<Bytef*>(compressed.data()), &size,
                     reinterpret_cast<const Bytef*>(raw.data()), raw.size(), 6) == Z_OK);
     compressed.resize(size);
-    return apple::unpackText(compressed, raw.size() + delta, type);
+    return compressed;
+}
+
+static ClipResult decode(const std::string& raw, int delta = 0, PasteType type = PasteType::Text) {
+    return apple::unpackText(compressedArchive(raw), raw.size() + delta, type);
 }
 
 static void unicode() {
@@ -182,6 +187,79 @@ static void finderPathList() {
     CHECK(paths(large + " /test/extra").code == ClipCode::TooMany);
 }
 
+static void uploadReadback() {
+    using Read = apple::Session::Read;
+    apple::Session mac;
+    apple::Buffer in, out;
+    std::optional<ClipResult> reply;
+    auto check = [&](PasteType kind, const std::string& payload, const std::string& raw, ClipCode code) {
+        mac.request(out, 17, payload, kind);
+        CHECK(out.peekU32() == 0x1f000000 && out.peekU32(out.size() - 8) == 0x0b000000);
+        CHECK(out.peekU32(out.size() - 4) == 17);
+        out.skip(out.size());
+        auto packet = number(0x1f000000) + number(17) + number(raw.size()) + field(compressedArchive(raw));
+        const auto start = in.pos();
+        in.writeBytes(reinterpret_cast<const uint8_t*>(packet.data()), packet.size() - 1);
+        CHECK(mac.readMessage(in, reply) == Read::Incomplete && !reply && in.pos() == start);
+        in.writeU8(uint8_t(packet.back()));
+        in.writeU8(2); // The next message may share the final record.
+        CHECK(mac.readMessage(in, reply) == Read::Consumed && reply);
+        CHECK(reply->code == code && reply->text.empty());
+        CHECK(in.pos() == start + packet.size() && in.size() == 1 && in.readU8() == 2);
+        reply.reset();
+    };
+    auto png = flavor("public.png", "received");
+    auto text = flavor("public.utf8-plain-text", "right");
+    check(PasteType::Image, "received", number(1) + png, ClipCode::ImageSent);
+    check(PasteType::Image, "different", number(1) + png, ClipCode::Mismatch);
+    check(PasteType::Image, "received", number(1) + text + number(1) + png, ClipCode::Mismatch);
+    check(PasteType::Text, "right", number(1) + text + number(1) + png, ClipCode::Mismatch);
+    check(PasteType::TextOnly, "right", number(1) + text + number(1) + text, ClipCode::Mismatch);
+    check(PasteType::Image, "received", number(2) + flavor("public.tiff", "other") + png, ClipCode::ImageSent);
+    check(PasteType::Text, "right", number(2) + text + flavor("public.rtf", "formatted"), ClipCode::Sent);
+    check(PasteType::Text, "中\n", number(2) + flavor("public.utf8-plain-text", "中\r\n") +
+          flavor("public.utf16-plain-text", std::string("\xfe\xff\x4e\x2d\0\n", 6)), ClipCode::Sent);
+    check(PasteType::Text, "right", number(2) + text + flavor("public.utf16-plain-text", "\x4e\x2d"), ClipCode::Mismatch);
+    check(PasteType::Image, "received", number(2) + flavor("public.png", "other") + png, ClipCode::Mismatch);
+    check(PasteType::Text, "right", number(2) + text + flavor("public.utf8-plain-text", "other"), ClipCode::Mismatch);
+    check(PasteType::Text, "right", number(2) + text + flavor("public.file-url", "file:///tmp/item"), ClipCode::Mismatch);
+}
+
+static void largeImage() {
+    using Read = apple::Session::Read;
+    std::string data(2 * 1024 * 1024, '\0');
+    std::mt19937 bytes(20261229);
+    for (auto& byte : data) byte = char(bytes());
+    apple::Session mac;
+    apple::Buffer in, out;
+    std::optional<ClipResult> reply;
+    for (unsigned id : {10u, 11u, 12u}) {
+        const bool pull = id == 12;
+        out.writeU8(2);
+        mac.request(out, id, pull ? "" : data, PasteType::Image);
+        CHECK(out.readU8() == 2);
+        if (!pull) {
+            CHECK(out.peekU32(12) > 1024 * 1024 && out.peekU32(12) == out.size() - 24);
+            in.writeU32(out.peekU32());
+            in.writeU32(id);
+            in.writeBytes(out.peek(out.size() - 16, 8), out.size() - 16);
+        } else {
+            auto packet = apple::packText(data, PasteType::Image);
+            packet.replace(4, 4, number(id));
+            in.writeBytes(reinterpret_cast<const uint8_t*>(packet.data()), packet.size());
+        }
+        out.skip(out.size());
+        in.writeU32(0x12345678);
+        if (id == 10) mac.cancel();
+        while (in.size() > 4) CHECK(mac.readMessage(in, reply) == Read::Consumed);
+        CHECK(in.readU32() == 0x12345678);
+        if (id == 10) CHECK(!reply);
+        if (id == 11) CHECK(reply && reply->code == ClipCode::ImageSent && reply->text.empty());
+        if (pull) CHECK(reply && reply->code == ClipCode::Image && reply->text == data);
+        reply.reset();
+    }
+}
+
 static void dropTarget() {
     apple::Session mac;
     apple::Buffer in, out;
@@ -252,6 +330,8 @@ int main() {
         copyShortcut();
         finderBatch();
         finderPathList();
+        largeImage();
+        uploadReadback();
         dropTarget();
         bounds();
     } catch (const std::exception& e) {

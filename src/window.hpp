@@ -511,6 +511,7 @@ private:
     uint64_t inputRevision{};
     uint64_t noticeUntil{}, transferDeadline{};
     bool leftCtrlDown{}, pasteOnSuccess{}, textPasteRequested{}, pendingCopy{};
+    uint32_t copyTarget{};
     struct CopyCheck {
         uint64_t readAfter{};
         std::vector<size_t> before;

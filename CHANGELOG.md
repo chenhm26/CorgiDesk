@@ -1,5 +1,40 @@
 # 更新记录 / Changelog
 
+## 0.14.0-beta.33 · 切屏、复制与 Linux 文件传输 / Display switching, clipboard and Linux file transfers
+
+- Linux 可以收发文件和文件夹、查看各批传输、按项取消或重试。切换标签或把标签移到另一窗口时，原连接和授权会保留。
+- Linux 增加虚拟屏、可选远端声音和系统密钥环密码保存。AppImage 可在退出后更新，并保留原文件备份。公开 DEB 适用于 Debian 12，Ubuntu 24.04 请使用 AppImage。
+
+- 首屏按块检查画面是否收齐，减少高分辨率画面的重复复制。切换同分辨率显示器时，松开原屏按键并清除旧画面。
+- 输入积压时保留「仅查看」和暂停设置。连续取回剪贴板内容时，忽略上一次的结果。
+- Windows 多个标签可同时取件到同一目录。遇到同名文件仍会保留原件。修复接收分段压缩文件时可能中途停止的问题。
+- 使用原始或无损压缩画面时，按需分配图块缓存。跳过没有像素变化的细化更新，减少整幅无损画面的解码开销。
+- 修复连续输入长段中文时，输入队列积压可能丢失开头文字的问题。
+- 切换显示器时，等窗口画出新屏幕后才恢复按键、点击、滚动和拖放。展开苹果菜单的延迟按键也会取消。若 Mac 在 4 秒内没有确认切换，客户端会请求刷新。
+- 连续复制或关闭共享时，及时释放尚未发送的旧截图、文字和文件请求，减少内存占用，避免旧请求挤掉排队的按键。
+- 当屏幕多处同时有小范围变化时，优先按位置合并更新，减少大面积复制。
+- 修复切屏时按住鼠标，移动或滚轮操作可能在新屏误触拖动的问题。要在新屏拖动，请松开鼠标后重新按下。
+- 发送文字或截图后，如果在自动粘贴前切换了显示器，客户端会保留 Mac 剪贴板中的内容，并跳过自动粘贴。
+- 发送大截图时减少内存占用，用完后释放大块缓存。回读时如果发现多个项目、文件或互相冲突的内容，会暂停自动粘贴。
+- 切换显示器时，停止取回旧屏幕的内容。新画面显示前，暂不发送文字和截图。连接中断后，丢弃尚未处理的剪贴板结果，保留已确认的文件传输。
+- 修复反复关闭共享时可能丢失排队按键的问题。Linux 上取消复制或粘贴时，也会撤回尚未发出的剪贴板请求。
+
+- Linux can send and receive files and folders, track batches, and cancel or retry individual items. Moving a tab to another window keeps the connection and its permissions.
+- Linux adds virtual displays, optional remote audio and password storage in the system keyring. AppImage updates can run on exit and keep a backup. The DEB is for Debian 12. Use the AppImage on Ubuntu 24.04.
+- Reduced copying and first-frame checks on high-resolution screens. Switching between displays of the same size releases held keys and clears the previous image.
+- View only and pause settings survive input backlogs. New clipboard requests discard results from earlier requests.
+- Windows tabs can save files to the same folder concurrently. Existing files are preserved. Fixed interrupted downloads when a new compressed stream starts mid-transfer.
+- Raw and lossless sessions allocate adaptive tile records only when needed. The decoder skips empty refinements and processes full-width lossless updates in one pass.
+- Fixed missing text at the start of long IME commits when input backs up.
+- After switching displays, typing, clicking, scrolling and file drops resume once the window draws the new picture. Switching also cancels the delayed key that expands the Apple menu. If the Mac does not confirm the selection within four seconds, the viewer requests a refresh.
+- Replacing a pending clipboard request or turning off sharing now releases queued images, text and file requests earlier, keeping room for keyboard input.
+- Switching displays before an automatic paste leaves the sent text or screenshot on the Mac clipboard and skips the paste.
+- Large screenshots use less memory during transfer. The viewer releases large temporary buffers and skips automatic paste if the Mac returns multiple items, files or conflicting content.
+- Small changes in distant parts of the screen are grouped by location to reduce copying.
+- Moving the pointer or scrolling with a button held during a display switch no longer starts a drag on the new display. Release the button and press again to drag.
+- Switching displays stops clipboard retrieval from the previous screen. Text and screenshot transfers wait for a new request on the visible display. A connection interruption discards pending clipboard results and preserves confirmed file transfers.
+- Repeatedly turning off sharing no longer displaces queued keystrokes. On Linux, canceling a copy or paste also removes its unsent clipboard request.
+
 ## 0.14.0-beta.32 · Windows 和 Linux 预发布版 / Windows and Linux prerelease
 
 - Windows 登录页把已保存的设备和连接设置放在左右两栏。可选择将设备密码存入当前用户的 Windows 凭据管理器。默认不保存，移除设备时会一并移除凭据。

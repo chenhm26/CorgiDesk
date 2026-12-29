@@ -37,6 +37,11 @@ QString style(bool dark) {
         #muted, #metrics { color: MUTED; font-size: 13px; }
         #metrics { font-size: 12px; color: GOOD; }
         #error { color: ALERT; }
+        QComboBox { background: BASE; padding: 6px 10px; border: 1px solid BORDER; border-radius: 7px; }
+        QComboBox::drop-down { border: none; width: 23px; }
+        QComboBox:focus { border: 1px solid BLUE; }
+        QComboBox QAbstractItemView { selection-background-color: TINT; selection-color: BLUE; }
+        #side QCheckBox#autoProfile { padding: 2px; border: none; }
         QLineEdit { background: BASE; padding: 8px 12px; border: 1px solid BORDER;
                     border-radius: 8px; min-height: 25px; selection-background-color: #245ee5; }
         QLineEdit:focus { border: 2px solid BLUE; padding: 7px 11px; }
@@ -52,6 +57,7 @@ QString style(bool dark) {
         #disconnect { background-color: ROSE; color: ALERT; border-color: REDBORDER; }
         #disconnect:hover { color: white; background-color: #c83443; }
         #side QPushButton { min-height: 48px; border: 1px solid BORDER; background-color: BASE; padding: 7px 4px; }
+        #side QPushButton#grants { font-size: 17px; min-height: 26px; padding: 1px 8px; }
         #side QPushButton:hover { border-color: BLUE; }
         #side QPushButton:checked { border: 2px solid BLUE; background-color: TINT; color: BLUE;
                                     padding: 6px 3px; font-weight: 600; }
@@ -61,7 +67,7 @@ QString style(bool dark) {
                                border: 1px solid BORDER; background-color: BASE; }
         QCheckBox::indicator:disabled { background-color: PANEL; }
         QCheckBox::indicator:checked { background: #255ee2; border-color: #255ee2; }
-        #bar QPushButton { padding: 5px 8px; }
+        #bar QPushButton { padding: 5px 6px; }
         QPushButton::menu-indicator { width: 0; }
         QMenu { border: 1px solid RULE; padding: 5px; }
         QMenu::item { padding: 6px 24px; border-radius: 5px; }
@@ -84,7 +90,7 @@ QString style(bool dark) {
     set("MUTED", "#586c8c", "#a8b7ce");
     set("ALERT", "#c6243d", "#ff99a6");
     set("ROSE", "#fff2f3", "#402939");
-    set("GOOD", "#087862", "#76e3c7");
+    set("GOOD", "#365b99", "#acbee1");
     return css;
 }
 

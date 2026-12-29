@@ -118,7 +118,7 @@ def control(conn):
 
 
 def check_link(sock, mode):
-    if mode == "recover":
+    if mode in ("recover", "recover_copy"):
         conn = Records(sock)
         assert handshake(sock, "mac", 16, 8, commands={9, 18, 31, 33, 34}, channel=conn)
         assert setup(conn, mode)
@@ -132,6 +132,9 @@ def check_link(sock, mode):
         assert read(conn, 16) == pushing(16, 8, 0xffffffff)
     else:
         assert read(conn, 14) == pack(">BBxxIBBHH", 4, 1, 97, 5, 1, 4, 3)
+    if mode == "recover_copy":
+        from apple_peer import reply, request
+        conn.send_record(reply(request(conn), "before interruption"))
     if mode == "recover":
         # Hold the only upload receipt until after the interruption.
         transaction = None
@@ -162,7 +165,7 @@ def check_link(sock, mode):
     else:
         time.sleep(5)
         # A receipt and a whole old image in one record predate the refresh request.
-        receipt = b"\x22\0" + counted(pack(">HHIH", 1, 200, transaction, 0))
+        receipt = b"\x22\0" + counted(pack(">HHIH", 1, 200, transaction, 0)) if mode == "recover" else b""
         conn.send_record(receipt + corner + update(image))
         assert read(conn, 14) == pack(">BBxxIBBHH", 4, 0, 97, 5, 0, 4, 3)
         assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 8)
@@ -171,6 +174,8 @@ def check_link(sock, mode):
         conn.send_record(update(rect(8, 0, 8, 8, 0, b"\x12" * 256)))
         time.sleep(0.2)
         conn.send_record(update(rect(0, 0, 8, 8, 0, b"\x34" * 256)))
+        if mode == "recover_copy":
+            conn.send_record(reply(request(conn), "after recovery"))
     assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 98) for down in (1, 0))
 
 
@@ -280,7 +285,7 @@ def exercise(conn, mode, folder):
         return virtual_display(conn, mode, (1600, 900), busy)
     if mode.startswith("tcp_"):
         return virtual_display(conn, mode, interval=80000)
-    if mode in ("idle", "recover", "link_timeout"):
+    if mode in ("idle", "recover", "recover_copy", "link_timeout"):
         return check_link(conn, mode)
     if mode in ("display_remove", "display_invalid", "display_unconfirmed"):
         conn = desktop(conn, mode, {9, 13, 33})
@@ -327,6 +332,84 @@ def exercise(conn, mode, folder):
         assert read(conn, 16) == pushing(16, 8)
         assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 97) for down in (1, 0))
         return
+    if mode == "display_menu":
+        peer = desktop(conn, mode, {9, 13, 33})
+
+        def show_menu_screen(screen):
+            peer.sendall(update(display_layout(screen, 16, 8, pixels=(16, 8)),
+                                rect(0, 0, 16, 8, 0, pack("<I", screen) * 128)))
+
+        show_menu_screen(14)
+        assert read(peer, 16) == pushing(16, 8)
+        chord = [(1, 0xffe4), (1, 0xffbf), (0, 0xffbf), (0, 0xffe4)]
+        assert read(peer, 32) == b"".join(pack(">BBxxI", 4, down, key) for down, key in chord)
+        show_menu_screen(42)  # Unsolicited change before the Down key is due.
+        assert read(peer, 10) == pack(">BB4H", 3, 0, 0, 0, 16, 8)
+        assert read(peer, 16) == pushing(16, 8)
+        expected = b"".join(pack(">BBxxI", 4, down, ord("a")) for down in (1, 0))
+        assert read(peer, 16) == expected, "a delayed menu key reached the next display"
+        return
+    if mode in ("display_pending", "display_paste"):
+        peer = Records(conn)
+        commands = {9, 13, 16, 18, 23, 31, 32, 33, 34}
+        assert handshake(conn, "mac", 16, 8, commands=commands, channel=peer)
+        assert setup(peer, mode)
+        full = pack(">BB4H", 3, 0, 0, 0, 16, 8)
+
+        def show(screen):
+            picture = rect(0, 0, 16, 8, 0, pack("<I", screen) * 128)
+            peer.send_record(update(display_layout(screen, 16, 8, pixels=(16, 8)), picture))
+
+        show(14)
+        assert read(peer, 16) == pushing(16, 8)
+        if mode == "display_paste":
+            def readback(content):
+                header = read(peer, 16)
+                assert header[:8] == pack(">II", 0x1f000000, 0)
+                data = read(peer, unpack(">I", header[12:])[0])
+                assert zlib.decompressobj().decompress(data).endswith(content)
+                request = read(peer, 8)
+                assert request[:4] == pack(">I", 0x0b000000)
+                return header[:4] + request[4:] + header[8:] + data
+
+            peer.send_record(readback(b"first"))
+            show(42)
+            assert read(peer, 26) == full + pushing(16, 8)
+            image = readback(b"second")
+            show(14)
+            assert read(peer, 26) == full + pushing(16, 8)
+            peer.send_record(image)
+            peer.send_record(readback(b"third"))
+            assert not peer.recv(1)
+            return
+        assert read(peer, 8) == pack(">BxxxI", 13, 42)
+        assert read(peer, 10) == full, "input reached the Mac before display confirmation"
+        show(14)  # A buffered update from the old screen is not confirmation.
+        assert read(peer, 16) == pushing(16, 8)
+        assert read(peer, 10) == full, "the old layout re-enabled input"
+        show(42)
+        assert read(peer, 10) == full
+        assert read(peer, 16) == pushing(16, 8)
+        assert read(peer, 10) == full, "an action on the unpainted display reached the Mac"
+        peer.send_record(update(rect(0, 0, 16, 8, 0, pack("<I", 42) * 128)))
+        assert read(peer, 6) == pack(">BBHH", 5, 0, 4, 2), "a move replayed a blocked drag on the next display"
+
+        def check_button(mask, x, y):
+            click = read(peer, 18)
+            assert click[:2] == bytes([16, 0])
+            assert aes(peer.key, click[2:], decrypt=True)[11:] == pack(">BHH", mask, x, y)
+
+        for button in (8, 0, 2, 0, 0):
+            check_button(button, 4, 2)
+        check_button(1, 5, 3)
+        assert read(peer, 6) == pack(">BBHH", 5, 1, 6, 4), "fresh drag was lost"
+        check_button(0, 7, 5)
+        assert read(peer, 16) == b"".join(pack(">BBxxI", 4, down, ord("b")) for down in (1, 0))
+        assert read(peer, 8) == pack(">BxxxI", 13, 14)
+        assert read(peer, 10) == full, "a rejected switch did not request a fresh picture"
+        peer.send_record(update(rect(0, 0, 16, 8, 0, bytes(512))))
+        assert read(peer, 16) == b"".join(pack(">BBxxI", 4, down, ord("a")) for down in (1, 0))
+        return
     if mode in ("display_switch", "display_resume"):
         conn = desktop(conn, mode, {9, 13, 33})
 
@@ -339,14 +422,24 @@ def exercise(conn, mode, folder):
         conn.sendall(update(monitors(14, 16, 8), picture(16, 8, 0x112233)))
         assert read(conn, 16) == pushing(16, 8)
         if mode == "display_switch":
+            # Release the old screen's modifier before selecting another one.
+            assert read(conn, 16) == b"".join(pack(">BBxxI", 4, down, 0xffe1) for down in (1, 0))
             for index, (screen, width) in enumerate(((42, 16), (14, 16), (0, 32), (42, 16))):
                 selected = pack(">BBxxI", 13, 1, 0) if not screen else pack(">BxxxI", 13, screen)
                 assert read(conn, 8) == selected
-                conn.sendall(update(monitors(screen or 0xffffffff, width, 8)))
+                descriptor = monitors(screen or 0xffffffff, width, 8)
+                if index == 0:
+                    # A different monitor can have exactly the same dimensions.
+                    conn.sendall(update(descriptor, picture(8, 8, 0x445500)))
+                else:
+                    conn.sendall(update(descriptor))
                 # A confirmed screen change needs a whole image even at the same size.
                 assert read(conn, 10) == pack(">BB4H", 3, 0, 0, 0, width, 8), "screen switch did not request a full picture"
                 assert read(conn, 16) == pushing(width, 8)
-                conn.sendall(update(picture(width, 8, 0x445500 + index)))
+                if index == 0:
+                    conn.sendall(update(rect(8, 0, 8, 8, 0, pack("<I", 0x445500) * 64)))
+                else:
+                    conn.sendall(update(picture(width, 8, 0x445500 + index)))
             # Repeated metadata must not cause another full-picture request.
             conn.sendall(update(monitors(42, 16, 8), picture(1, 1, 0x445503)))
             assert read(conn, 16) == pushing(16, 8)

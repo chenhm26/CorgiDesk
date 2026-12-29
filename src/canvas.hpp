@@ -34,7 +34,7 @@ public:
     Canvas();
     void prepare(HWND window, unsigned width, unsigned height);
     void preparePrint(HDC dc, const RECT& area);
-    bool upload(Frames& frames, Viewport& view);
+    bool upload(Frames& frames, Viewport& view, uint32_t& generation);
     void reset();
     void forgetDesktop();
     void begin(Color bg);
