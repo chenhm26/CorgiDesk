@@ -58,7 +58,13 @@ Windows 11 与 macOS 27.3.1 跨网使用公开版 beta.33。Tailscale 直连时�
 
 **声音**　另开一次高性能 UDP 直连，启用 Mac 声音后显示 AAC。Mac 播放两段测试音，起点相隔 1600 ms。Windows 上的 CorgiDesk 音频会话检测到两段信号，起点相隔 1594 ms。未试听实体扬声器。
 
-复查时，第一次 `tailscale ping` 经 DERP 中继，用时 341 ms，下一次已转为直连，用时 6 ms。这两个值只反映网络探测。没有在持续中继下测到帧率或声音。
+**第一条显示 DERP 怎么办？**　先看后续响应。要在直连后继续观察，可在上面的 PowerShell 窗口运行 [Tailscale 连续探测](https://tailscale.com/docs/reference/tailscale-cli)。
+
+```powershell
+tailscale ping --c=12 --timeout=2s --until-direct=false $macAddress
+```
+
+一次检查中，首条响应经 DERP，用时 341 ms，第二条已转为直连，用时 6 ms。线路空闲后又测了 12 次，首次经 DERP 用时 724 ms，随后 11 次均为直连，耗时 5–6 ms。这些是网络探测时间。两轮都没能测到持续中继下的帧率或声音。
 
 **重启后显示已连接，但实际连不上**　一次实测中，Mac 客户端报告注册超时。确认 Mac 已登录，且有现场协助或其他入口后，退出并重新打开 Mac 上的 Tailscale，等两端在线再测。这次恢复了直连，随后能进入桌面。
 

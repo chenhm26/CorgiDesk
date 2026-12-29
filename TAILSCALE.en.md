@@ -58,7 +58,13 @@ Three earlier UDP sessions received H.264 video but didn't complete the test aft
 
 **Sound**　Enabling Mac audio in a separate direct High Performance UDP session showed AAC. Two test tones on the Mac started 1600 ms apart. The CorgiDesk audio session on Windows registered two signals starting 1594 ms apart. We didn’t check physical speaker output.
 
-In a later check, the first `tailscale ping` took 341 ms through DERP. The next took 6 ms over a direct route. These times measure network probes only. We didn't test frame rate or sound over a sustained relay.
+**What if the first reply shows DERP?** Check the next replies. To [keep testing after a direct connection forms](https://tailscale.com/docs/reference/tailscale-cli), run this in the same PowerShell window.
+
+```powershell
+tailscale ping --c=12 --timeout=2s --until-direct=false $macAddress
+```
+
+In one check, the first reply took 341 ms through DERP. The next took 6 ms over a direct route. After an idle period, we ran 12 probes. The first took 724 ms through DERP. The next 11 took 5–6 ms each over a direct route. These times measure network probes only. Neither run stayed on a relay long enough to test frame rate or sound.
 
 **Connected but unreachable after a restart?** In one test, registration timed out on the Mac. Check that a user is signed in and you have local help or another way in. Quit and reopen Tailscale on the Mac, wait for both devices to appear online and test again. This restored a direct connection and desktop access in our test.
 
