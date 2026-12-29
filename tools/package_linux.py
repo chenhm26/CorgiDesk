@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -45,8 +46,10 @@ Architecture: amd64
 Maintainer: CorgiDesk contributors
 Depends: {deps}, qt6-qpa-plugins, qt6-wayland, qt6-image-formats-plugins
 Recommends: fonts-noto-cjk | fonts-wqy-zenhei
+Suggests: avahi-utils, gnome-keyring
 Description: Native macOS Screen Sharing client for Linux
- CorgiDesk supports encrypted Apple standard sessions on X11 and Wayland.
+ CorgiDesk supports encrypted Apple screen sharing, virtual displays,
+ file transfer and remote audio on X11 and Wayland.
 """)
     check_call(["dpkg-deb", "--root-owner-group", "--build", base, folder / (NAME + ".deb")])
     return base / "usr"
@@ -55,7 +58,7 @@ Description: Native macOS Screen Sharing client for Linux
 def plugins(usr):
     root = Path(output("qtpaths6", "--query", "QT_INSTALL_PLUGINS"))
     patterns = ("platforms/libqxcb.so", "platforms/libqwayland-*.so", "platforms/libqoffscreen.so",
-                "iconengines/libqsvgicon.so", "imageformats/libqsvg.so", "imageformats/libqjpeg.so",
+                "tls/libqopensslbackend.so", "iconengines/libqsvgicon.so", "imageformats/libqsvg.so", "imageformats/libqjpeg.so",
                 "imageformats/libqtiff.so", "platforminputcontexts/*.so", "wayland-decoration-client/*.so",
                 "wayland-shell-integration/libxdg-shell.so", "wayland-graphics-integration-client/libqt-plugin-wayland-egl.so")
     for pattern in patterns:
@@ -148,6 +151,30 @@ exec "$base/usr/bin/CorgiDesk" "$@"
     result.chmod(0o755)
 
 
+def native_deb(build, dist):
+    """Build against the target distribution's own FFmpeg and Qt ABIs."""
+    if output("dpkg", "--print-architecture") != "amd64":
+        raise ValueError("This package is for amd64")
+    system = platform.freedesktop_os_release()
+    suffix = system["ID"] + system["VERSION_ID"]
+    if not re.fullmatch(r"[a-z0-9.]+", suffix):
+        raise ValueError("Unexpected distribution ID or version")
+    target = dist / (NAME + "-" + suffix)
+    if target.exists():
+        raise FileExistsError(target)
+    dist.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=dist) as work:
+        tmp = Path(work).resolve()
+        folder = tmp / target.name
+        folder.mkdir()
+        debian(build.resolve(), tmp, folder)
+        deb = folder / (target.name + ".deb")
+        (folder / (NAME + ".deb")).rename(deb)
+        (folder / "SHA256SUMS").write_text(f"{digest(deb)}  {deb.name}\n")
+        folder.rename(target)
+    print(target)
+
+
 def release(build, runtime, dist):
     if output("dpkg", "--print-architecture") != "amd64":
         raise ValueError("The pinned AppImage runtime requires amd64")
@@ -179,7 +206,13 @@ def release(build, runtime, dist):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
-    parser.add_argument("runtime", type=Path)
+    parser.add_argument("runtime", type=Path, nargs="?")
+    parser.add_argument("--native-deb", action="store_true", help="Only build a distribution-specific DEB")
     parser.add_argument("--dist", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
-    release(args.build, args.runtime, args.dist)
+    if args.native_deb and not args.runtime:
+        native_deb(args.build, args.dist)
+    elif args.runtime and not args.native_deb:
+        release(args.build, args.runtime, args.dist)
+    else:
+        parser.error("Provide either the pinned AppImage runtime or --native-deb")

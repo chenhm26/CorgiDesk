@@ -22,8 +22,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build qt6-base-dev qt6-svg-dev qt6-wayland qt6-image-formats-plugins \
-            libglib2.0-dev libsecret-1-dev libxkbcommon-dev zlib1g-dev nettle-dev libgmp-dev python3-cryptography xvfb xauth
-      - name: Build and test the standard desktop client
+            libglib2.0-dev libsecret-1-dev libxkbcommon-dev libavcodec-dev libavutil-dev libswscale-dev libasound2-dev zlib1g-dev nettle-dev libgmp-dev python3-cryptography xvfb xauth gnome-keyring dbus-x11
+      - name: Build and test the Linux desktop client
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3
           cmake --build build -j 4
