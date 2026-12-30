@@ -4,7 +4,7 @@
 
 ## 简体中文
 
-截至 2026 年 12 月 29 日，以下测试使用同一台 M6 Mac mini。系统更新前后的记录分开列出。欢迎[反馈其他机型或连接问题](https://github.com/chenhm26/CorgiDesk/discussions/2)。请注明应用版本、电脑系统、Mac 机型、连接方式和实际结果。经同意后匿名整理，社区反馈与项目实测分开列出。
+截至 2026 年 12 月 30 日，以下测试使用同一台 M6 Mac mini。系统更新前后的记录分开列出。欢迎[反馈其他机型或连接问题](https://github.com/chenhm26/CorgiDesk/discussions/2)。请注明应用版本、电脑系统、Mac 机型、连接方式和实际结果。经同意后匿名整理，社区反馈与项目实测分开列出。
 
 ### 公开版连接记录
 
@@ -84,8 +84,10 @@ beta.31 的帧率取「连接详情 → Windows 已绘制」增量除以时间�
 
 | CorgiDesk | Windows x64 | macOS | 实测范围和结果 |
 | --- | --- | --- | --- |
+| 0.14.0-beta.33 公开版 `331bcbb4` | 10 | 27.3.1 | 有线局域网，在独立的 Windows 桌面上点「测试连接」，收到目标 Mac 的屏幕共享响应。未提交账号或密码，未验证登录和首屏。 |
 | 0.14.0-beta.31 本地预览 `46e93cf6` | 11 | 27.3 | 三次兼容 TCP 虚拟屏连接分别约 4.69、4.80、4.79 秒收到首屏。后两次断开前仍有锁屏标志。收到首屏不保证可操作。参见[出门前检查](AWAY.md)。 |
 | 0.14.0-beta.10 本地预览 `5ff33b17` | 11 | 27.3 | 跨网只读。高性能 UDP 无回包，显示 `MEDIA_NO_UDP`，此时锁屏标志已消失。手动改用兼容 TCP，约 4.2 秒显示 1600 × 900。原进程立即重连共享原屏时仍为虚拟屏尺寸，断开后复查已恢复单屏 1920 × 1080。现场解锁是否需要认证尚未核实。 |
+| 0.14.0-beta.9 本地预览 `851add97` | 10 | 27.3.1 | 有线局域网，Mac 桌面 1920 × 1080。Windows 远程桌面已断开，CorgiDesk 仍连着 Mac。30 秒内从客户端窗口读到白条位置变化 880 次，约 29.3 次/秒。未测实际显示器刷新或按键回显。 |
 | 0.14.0-beta.9 合并预览 `c5f71c2e` | 10 | 27.3 | 在有线局域网约 3.4 秒发现 Mac。预填的 `.local` 名称和手填地址均收到屏幕共享响应，未输入账号密码。此项只验证连接前检查。 |
 | 0.14.0-beta.9 合并预览 `c5f71c2e` | 10 和 11 | 27.3 | 两台 Windows 均完成加密登录、模拟输入法一次提交中文、主动断开后在同一进程重新登录。Win11 完成小文件往返，Win10 分别核对上传和独立样本下载。普通断开后 Mac 均未立即报告锁定。 |
 | 0.14.0-beta.9 便携预览 `0593a4cc` | 10 | 27.3 | 同一有线局域网，标准均衡、1080p。在同一进程中逐次新建会话，20/20 次在 5 秒内可操作，最慢 1.794 秒。Mac 专用窗口收到 20 次定向按键。 |
@@ -107,7 +109,7 @@ beta.31 的帧率取「连接详情 → Windows 已绘制」增量除以时间�
 
 ## English
 
-As of 29 December 2026, we have tested one M6 Mac mini. We list each macOS version separately. [Report another setup or a failed connection](https://github.com/chenhm26/CorgiDesk/discussions/2). Include the app version, operating systems, Mac model, connection type and outcome. With permission, we'll summarize reports anonymously and separate them from our own tests.
+As of 30 December 2026, we have tested one M6 Mac mini. We list each macOS version separately. [Report another setup or a failed connection](https://github.com/chenhm26/CorgiDesk/discussions/2). Include the app version, operating systems, Mac model, connection type and outcome. With permission, we'll summarize reports anonymously and separate them from our own tests.
 
 ### Public build connection checks
 
@@ -187,8 +189,10 @@ These are product descriptions and published reports. We didn't benchmark the ot
 
 | CorgiDesk | Windows x64 | macOS | Observed result |
 | --- | --- | --- | --- |
+| 0.14.0-beta.33 public `331bcbb4` | 10 | 27.3.1 | Wired LAN. **Test connection** on an isolated Windows desktop received a Screen Sharing response from the intended Mac. No credentials were sent. This check did not cover sign-in or the first picture. |
 | 0.14.0-beta.31 local preview `46e93cf6` | 11 | 27.3 | First pictures in three Compatible TCP virtual display sessions took about 4.69, 4.80 and 4.79 seconds. The lock indicator was on before the last two disconnects. A picture alone does not confirm control. [Before leaving](AWAY.en.md). |
 | 0.14.0-beta.10 local preview `5ff33b17` | 11 | 27.3 | View only over a routed link. The lock indicator cleared even with `MEDIA_NO_UDP` and no picture. Switching manually to Compatible TCP showed 1600 × 900 in 4.2 s. Reconnecting to Share Mac screen in the same process initially showed the virtual size. A later check after disconnect confirmed one 1920 × 1080 display. Local authentication remains unverified. |
+| 0.14.0-beta.9 local preview `851add97` | 10 | 27.3.1 | Wired LAN, 1920 × 1080 Mac desktop. CorgiDesk stayed connected after Windows Remote Desktop disconnected. We sampled 880 changes in the bar’s position in the client window over 30 seconds (29.3 per second). We didn’t measure monitor refresh or key feedback. |
 | 0.14.0-beta.9 merged preview `c5f71c2e` | 10 | 27.3 | Discovery took about 3.4 seconds on a wired LAN. Both the suggested `.local` name and a manual address returned a Screen Sharing greeting with the account and password fields empty. This check covered preflight only. |
 | 0.14.0-beta.9 merged preview `c5f71c2e` | 10 and 11 | 27.3 | Both PCs signed in over encrypted sessions, sent Chinese text once via a simulated IME commit and signed back in after disconnecting in the same process. Windows 11 completed a small file round trip. Windows 10 verified an upload and a separate download. The Mac did not report an immediate lock after either PC disconnected. |
 | 0.14.0-beta.9 portable preview `0593a4cc` | 10 | 27.3 | Standard, Balanced, 1080p on a wired LAN. All 20 fresh sessions in one process were usable within 5 seconds, with a maximum of 1.794 seconds. The Mac test window received all 20 key presses. |

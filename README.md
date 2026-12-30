@@ -33,7 +33,8 @@ We counted visible changes in a bar’s position on Windows. The bar moved at a 
 | Tested setup | [Other checks on the same M6 Mac mini](COMPATIBILITY.md#english) |
 | --- | --- |
 | Windows 11 x64 · macOS 27.3 | On public beta.33, Share Mac screen showed the first picture in **1.217 s** and reconnected in **0.776 s**, excluding unlock time. Chinese input and a small file round trip worked. |
-| Windows 10 x64 · macOS 27.3 | A beta.9 local preview passed sign-in, reconnect and simulated Chinese input. We haven't retested this setup on beta.33. |
+| Windows 10 x64 · macOS 27.3.1 | On public beta.33, **Test connection** received a Mac Screen Sharing response over a wired LAN. Sign-in and the first picture were untested. |
+| Windows 10 x64 · macOS 27.3 | A beta.9 local preview passed sign-in, reconnect and simulated Chinese input. |
 
 **Disconnecting can leave the Mac unlocked.** Request a lock first and verify the result.
 
