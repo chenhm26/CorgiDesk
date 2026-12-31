@@ -163,7 +163,7 @@ Keys::Keys() {
 
 Keys::~Keys() { eraseBytes(this, sizeof(*this)); }
 
-std::string display(DisplayMode mode, bool dynamic) {
+std::string display(DisplayMode mode, unsigned refreshHz, bool dynamic) {
     // TCP virtual sessions request a fixed display first, then enable resizing.
     // Dynamic descriptor fields per OrchardScreen (see THIRD_PARTY.md).
     std::string descriptor = be16(156 + 28) + "CorgiDesk";
@@ -174,7 +174,7 @@ std::string display(DisplayMode mode, bool dynamic) {
     descriptor += be32(3840) + be32(2160) + be32(0) + be32(0) + be16(1);
     descriptor += be32(mode.pixels.x) + be32(mode.pixels.y);
     descriptor += be32(mode.logical.x) + be32(mode.logical.y);
-    descriptor += be64(std::bit_cast<uint64_t>(30.0)) + be32(0);
+    descriptor += be64(std::bit_cast<uint64_t>(double(refreshHz))) + be32(0);
     return message(29, be16(1) + be16(1) + be32(0) + descriptor);
 }
 

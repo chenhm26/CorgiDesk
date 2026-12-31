@@ -27,7 +27,7 @@ function(corgidesk_protocol_tests)
     target_link_libraries(apple_desktop_test PRIVATE session)
     set(desktop_modes adaptive full corrupt encrypted damaged bad_record controls slow display
                       display_switch display_pending display_menu display_paste display_resume
-                      display_remove display_invalid display_unconfirmed
+                      display_remove display_invalid display_unconfirmed display_mirror
                       startup startup_complete startup_timeout idle link_timeout)
     list(APPEND desktop_modes transfer recover recover_copy tcp_virtual tcp_pacing tcp_refused tcp_multi
          tcp_timeout tcp_resize_timeout tcp_partial)

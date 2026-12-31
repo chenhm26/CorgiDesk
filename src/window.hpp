@@ -73,7 +73,8 @@ private:
         Brand, Status, MinimizeIcon, MaximizeIcon, CloseIcon, Tasks, DisconnectOptions,
         Settings, Help, Language, StandardMode, CtrlInfo, CopyKeys, TestConnection, TcpVirtual, VirtualDisplay, RetryTcp,
         CustomizeModes, UseRecommendation, QuickText, UserHelp, LoginOptions, MyMacs, OpenFolder,
-        RememberPassword, ChangePassword, RemovePassword, ControlMac, WatchMac, ClearHomeFilter, HomeSearch = 199,
+        RememberPassword, ChangePassword, RemovePassword, ControlMac, WatchMac, ClearHomeFilter,
+        CheckDetails, CancelTest, HomeSearch = 199,
         Search = 200, DevicesHome, SaveDevice, Favorites, MyDevices, DeviceHistory, Nearby,
         NewConnection, CheckDevices, PreviousPage, NextPage, DeviceBack, ClearHistory,
         DeviceRow, StarRow = DeviceRow + 4, EditRow = StarRow + 4, MoreRow = EditRow + 4,
@@ -89,6 +90,7 @@ private:
     static constexpr int splitTop = 174, splitStep = 47;
     static constexpr UINT sessionEvent = WM_APP + 50, scanEvent = WM_APP + 52, reviewEvent = WM_APP + 53;
     static constexpr UINT clipDelay = 2, clipExpiry = 3, motionTimer = 4, lookupTimer = 5, updateTimer = 6, displayTimer = 7;
+    static constexpr UINT checkTimer = 8;
     static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT dispatch(UINT msg, WPARAM wp, LPARAM lp);
     const wchar_t* tr(const wchar_t* zh, const wchar_t* en) const { return chinese ? zh : en; }
@@ -140,6 +142,7 @@ private:
     void savePreference(const wchar_t* key, int value);
     void tickMotion();
     void animateUntil(uint64_t end);
+    float follow(MotionValue& value, float target, uint64_t duration = 160);
     void playIcon(Id id);
     float iconAmount(Id id, bool active = false, bool down = false);
     void drawBrand(Rect bounds);
@@ -154,6 +157,10 @@ private:
     bool systemDark{};
     bool motion{};
     Slide readOnlySwitch;
+    struct Marker { MotionValue left, right; };
+    Marker displayMark, transportMark, qualityMark, permissionMark;
+    MotionValue selectedRow, tabPosition, transferFill, sideReveal;
+    uint64_t deviceEntryEnd{};
     IconMotion icons[IconCount]{};
     uint64_t frameTime{};
     uint64_t movingUntil{}, hoverEnd{}, noticeEnd{};
@@ -190,7 +197,8 @@ private:
     void drawConnectionModes();
     void drawConnectionSummary(Profile choice);
     void drawUseRecommendation(float y);
-    void drawChoice(Id id, Rect r, const wchar_t* name);
+    struct Choice { Id id; Rect bounds; const wchar_t* name; };
+    void drawChoices(Marker& marker, std::initializer_list<Choice> choices);
     void drawPreferences();
     void drawHistory();
     static std::wstring getText(HWND edit);
@@ -303,9 +311,10 @@ private:
     int sideScroll{}, sideLimit{}, sideWheel{};
     std::vector<SideItem> sideItems;
     int panelWidth() const;
-    int visibleWidth() const { return width - panelWidth(); }
-    int viewportWidth() const { return width >= px(mediumBar) ? visibleWidth() : width; }
-    bool inSidebar(Point p) const { return sideOpen && p.x >= visibleWidth() && p.y >= toolsBottom(); }
+    int paintedPanel{};
+    int visibleWidth() const { return width - (sideOpen ? panelWidth() : paintedPanel); }
+    int viewportWidth() const { return sideOpen && width >= px(mediumBar) ? width - panelWidth() : width; }
+    bool inSidebar(Point p) const { return (sideOpen || paintedPanel) && p.x >= visibleWidth() && p.y >= toolsBottom(); }
     void setSidebar(bool open);
     void layoutSidebar();
     void drawSidebar();
@@ -333,7 +342,22 @@ private:
     const wchar_t* transferRestriction(bool media = false) const;
     void beginSession();
     bool reviewTarget(bool connecting);
+    struct ConnectionCheck {
+        std::wstring address;
+        uint64_t network{}, elapsed{};
+        ScreenCheck status = ScreenCheck::Pending;
+        std::atomic<ScreenCheck> reply{ScreenCheck::Pending};
+        std::jthread worker; // Stop and join before destroying the result storage.
+    };
+    std::optional<ConnectionCheck> probe;
+    bool checkingService() const { return probe && probe->status == ScreenCheck::Pending; }
     void testConnection();
+    void cancelCheck();
+    void pollCheck();
+    void checkDetails();
+    void drawCheckButton(Rect bounds);
+    void drawCheckResult();
+    const wchar_t* checkTitle(ScreenCheck result) const;
     void showCheck(HWND dialog, const std::wstring& target, ScreenCheck result) const;
     void departureCheck();
     void troubleshoot();
@@ -481,7 +505,8 @@ private:
     std::stop_source stopDownloadOnInput{std::nostopstate};
     void nativeResult(ClipResult result, bool toClipboard = false);
     bool richTransfer{};
-    enum class NoticeKind { General, Display, Drop, FilesReady, DownloadSaved };
+    enum class NoticeKind { General, Display, Drop, FilesReady, DownloadSaved, Success };
+    void drawSuccessMark(Rect bounds);
     bool fileCompletionNotice() const {
         return noticeKind == NoticeKind::FilesReady || noticeKind == NoticeKind::DownloadSaved;
     }
@@ -497,6 +522,8 @@ private:
     float scale = 1;
     int width{}, height{};
     Canvas canvas;
+    std::unique_ptr<Canvas> preview;
+    uint64_t lastPreview{};
     Viewport view;
     std::unique_ptr<Session> session;
     unsigned interruptions{};

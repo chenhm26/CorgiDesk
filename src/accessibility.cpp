@@ -24,7 +24,9 @@ void Window::nameFields(bool clear) {
             props->SetHwndPropStr(edit, OBJID_CLIENT, CHILDID_SELF, PROPID_ACC_NAME, text);
         if (FAILED(hr)) OutputDebugStringW(L"CorgiDesk: cannot annotate edit field.\n");
     };
-    name(address, tr(L"Mac 地址和端口", L"Mac address and port"));
+    std::wstring addressLabel = tr(L"Mac 地址和端口", L"Mac address and port");
+    if (probe) addressLabel += std::wstring(L" · ") + checkTitle(probe->status);
+    name(address, addressLabel.c_str());
     name(username, tr(L"Mac 用户名", L"Mac username"));
     name(password, tr(L"Mac 登录密码", L"Mac login password"));
     name(search, tr(L"搜索别名、分组或地址", L"Search name, group or address"));

@@ -5,6 +5,7 @@
 #include <QKeyEvent>
 #include <QLocale>
 #include <QMessageBox>
+#include <QScreen>
 #include <QTabWidget>
 
 namespace fit {
@@ -110,6 +111,9 @@ void Window::begin() {
     if (config.automaticProfile) config.profile = Profile::Balanced;
     config.tcpVirtual = displayMode->currentIndex() == 1;
     config.highPerformance = displayMode->currentIndex() == 2;
+    if (config.tcpVirtual || config.highPerformance) {
+        if (auto monitor = QWidget::screen()) config.monitorHz = monitor->refreshRate();
+    }
     config.preferHardwareDecode = settings.value("hardware", true).toBool();
     config.viewOnly = readOnly->isChecked();
     config.advertiseClipboard = true; // Permission is granted separately, only after the first frame.

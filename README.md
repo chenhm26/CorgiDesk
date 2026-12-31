@@ -4,17 +4,22 @@
 
 [简体中文](README.zh-CN.md) · [Setup with screenshots](MAC_SETUP.en.md) · [User guide](USER_GUIDE.en.md) · [QQ group (Chinese)](https://qm.qq.com/q/b7mGGfanEk) `1138890813`
 
-**Use your Windows keyboard and mouse with a Mac mini, even without a monitor attached to the Mac.** Turn on macOS Screen Sharing and unzip CorgiDesk on Windows. Nothing to install on the Mac and no CorgiDesk account required.
+**Control a Mac mini from Windows or Linux, even when the Mac has no monitor.** Turn on Screen Sharing on the Mac to use your keyboard and mouse and transfer files. No Mac installation or CorgiDesk account is required.
 
-**[Download for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-windows-x64.zip)** · [v0.14.0-beta.33 release notes](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) · [Verify download](SIGNING.md)
+**[Download for Windows x64 (portable ZIP)](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.34/CorgiDesk-v0.14.0-beta.34-windows-x64.zip)** · [v0.14.0-beta.34 release notes](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.34) · [Verify download](SIGNING.md)
 
-**Linux x86_64** · [DEB · Debian 12](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.AppImage) · [Install and verify](docs/Linux.md#english)
+**Linux x86_64** · [DEB · Debian 12](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.34/CorgiDesk-v0.14.0-beta.34-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.34/CorgiDesk-v0.14.0-beta.34-linux-x86_64.AppImage) · [Install and verify](docs/Linux.md#english)
 
-Use the AppImage on Ubuntu 24.04. Linux now supports file and folder transfers, multiple windows, virtual displays, remote audio and optional password storage in the system keyring. [Linux guide](docs/Linux.md#english)
+**Linux beta.34** fixes AppImage startup on Ubuntu 22.04 and a file manager dialog that could get stuck when reading a Finder selection on a second display at 150% scale. [Test coverage](COMPATIBILITY.md#linux-tests)
 
 CorgiDesk is free and open source. No purchase or activation is required. Get official downloads from [GitHub Releases](https://github.com/chenhm26/CorgiDesk/releases). Paid third-party services are independent of the project.
 
 The EXE has no Windows code signature. You may see a [SmartScreen warning](SIGNING.md#smartscreen-on-windows).
+
+[Across networks on beta.33](COMPATIBILITY.md#virtual-display-measurements)　Windows 11 connected directly over Tailscale to an unlocked M6 Mac mini. On a 1600 × 900 High Performance UDP virtual display, a small 30 Hz animation averaged **29.0 fps**. Median feedback for 30 key presses was **143.3 ms**. Frame rates on physical Macs with beta.34 remain unverified.
+
+<details>
+<summary>Windows 10 and Windows 11 tests, network conditions and compatibility</summary>
 
 **[Across networks on public beta.33](COMPATIBILITY.md#virtual-display-measurements)**　Windows 11 x64 connected directly over Tailscale to an M6 Mac mini running macOS 27.3.1. Both used Ethernet on separate networks.
 
@@ -36,13 +41,19 @@ We counted visible changes in a bar’s position on Windows. The bar moved at a 
 | Windows 10 x64 · macOS 27.3.1 | On public beta.33, **Test connection** received a Mac Screen Sharing response over a wired LAN. Sign-in and the first picture were untested. |
 | Windows 10 x64 · macOS 27.3 | A beta.9 local preview passed sign-in, reconnect and simulated Chinese input. |
 
+</details>
+
 **Disconnecting can leave the Mac unlocked.** Request a lock first and verify the result.
 
 [Report your setup and result](https://github.com/chenhm26/CorgiDesk/discussions/2). We're looking for Intel Macs, MacBooks and other macOS versions. Failed connections help too.
 
-**30-second demo** · Edit a cycling plan on the Mac and bring it back to Windows. The demo uses sample data and illustrates the final paste in File Explorer.
+**30-second demo · Control a Mac from Windows and bring a photo back to Linux**
 
-<img src="docs/first-session.gif" width="820" alt="Connect to a saved Mac, share text only, paste the plan, change the time to 10:00 and save. Allow files for this session, then copy Ride.txt back to Windows.">
+<img src="docs/first-session.gif" width="820" alt="A Windows user connects to a simulated Mac, types a meeting place in Chinese and saves it with Ctrl + S. On Linux, the user retrieves a mountain photo and pastes it into an Inkscape poster.">
+
+Type in Chinese with your Windows keyboard and press **Left Ctrl + S** to save. On Linux, choose **Transfer → Get Mac image**, then press **Ctrl + V** in your local editor.
+
+The beta.34 clients connect to a simulated Mac. In the Linux clip, text, image and file sharing are on. The photo is already on the Mac clipboard.
 
 **First time here?** Try connecting, identifying the desktop and disconnecting on your own in five minutes. You can also use the [first connection form](https://github.com/chenhm26/CorgiDesk/issues/new?template=first_connection.md). One report is enough. Omit addresses, credentials, logs and screenshots.
 
@@ -63,7 +74,7 @@ Use a trusted LAN or VPN. Check the Mac’s address before signing in. CorgiDesk
 
 ## Using the Windows toolbar
 
-To follow the Windows demo, start with sharing off.
+On Windows, start with text sharing and allow files only when you need them.
 
 1. Click **Share text** in the toolbar. Copy the text on Windows and press **Left Ctrl + V** in a Mac document. Edit it and press **Left Ctrl + S** to save.
 2. Click the arrow next to **Text on**, select **Also allow images and files this session**, then click **Apply**.

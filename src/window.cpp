@@ -33,6 +33,17 @@ static RECT workArea(HWND hwnd) {
     return info.rcWork;
 }
 
+static double monitorRefreshHz(HWND hwnd) {
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info) ||
+        !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) ||
+        !(mode.dmFields & DM_DISPLAYFREQUENCY)) return 0;
+    return mode.dmDisplayFrequency;
+}
+
 std::wstring Window::getText(HWND edit) {
     int length = GetWindowTextLengthW(edit);
     std::wstring value(length + 1, L'\0');
@@ -225,6 +236,7 @@ void Window::loadHistory() {
 }
 
 void Window::setHistory(bool open) {
+    if (open) cancelCheck();
     if (open && macList) expandLogin();
     historyOpen = open;
     playIcon(Recent);
@@ -378,6 +390,8 @@ bool Window::reviewTarget(bool connecting) {
 
 void Window::beginSession() {
     if (historyOpen || devicePage || filteredOut || session) return;
+    if (checkingService()) return cancelCheck();
+    cancelCheck();
     userHelp = false;
     error.clear();
     if (auto match = reusableSession(formDevice(), shareClipboard, tcpVirtual)) {
@@ -459,7 +473,8 @@ void Window::beginSession() {
                             .profile = profile, .advertiseClipboard = true, .viewOnly = readOnly,
                             .highPerformance = highPerformance, .tcpVirtual = tcpVirtual,
                             .preferHardwareDecode = preferHardwareDecode,
-                            .automaticProfile = autoProfile, .readPassword = std::move(read)},
+                            .automaticProfile = autoProfile, .readPassword = std::move(read),
+                            .monitorHz = highPerformance || tcpVirtual ? monitorRefreshHz(hwnd) : 0},
                     [window = hwnd] { PostMessageW(window, sessionEvent, 0, 0); });
                 session->background = !current();
             } catch (const std::exception&) {
@@ -726,6 +741,8 @@ void Window::disconnect(Failure reason) {
         viewing = false;
     }
     windowsIme = pasteSpecial = sideOpen = false;
+    paintedPanel = 0;
+    sideReveal = {};
     sideFocus = Empty;
     sideItems.clear();
     readOnlySwitch = {};
@@ -735,6 +752,7 @@ void Window::disconnect(Failure reason) {
     if (!wasViewing || reason != Failure::None) useSaved = false;
     changeCursor(nullptr);
     canvas.forgetDesktop();
+    preview.reset();
     view.desktop(0, 0);
     if (wasViewing) {
         if (current()) playChime(false);
@@ -754,7 +772,13 @@ void Window::disconnect(Failure reason) {
     playIcon(Brand);
     playIcon(Status);
     tickMotion();
-    if (wasViewing && !lastReport) listMacs(false);
+    if (wasViewing && !lastReport) {
+        listMacs(false);
+        if (motion && macList) {
+            deviceEntryEnd = GetTickCount64() + 180;
+            animateUntil(deviceEntryEnd);
+        }
+    }
     if (reason == Failure::Dns || reason == Failure::Connect) expandLogin();
     layoutFields();
     if (current() && GetForegroundWindow() == hwnd) {
@@ -771,7 +795,7 @@ void Window::paint(HDC print) {
     // Re-enable control only after a normal paint of the refreshed desktop.
     bool resuming = viewing && awaitingRefresh && !session->interrupted && interruptions == session->interruptions;
     uint32_t generation{};
-    bool updated = viewing && canvas.upload(session->frames, view, generation);
+    bool updated = viewing && canvas.upload(session->frames, view, generation, print ? nullptr : preview.get());
     if (viewing && restoreZoom && canvas.desktopSize().x) {
         view.zoom(restoreZoom, {viewportWidth() / 2, (height - top()) / 2});
         if (!print) restoreZoom = 0;
@@ -801,7 +825,8 @@ void Window::paint(HDC print) {
         canvas.outline(badge, ui.warning, 7);
         canvas.center(text, badge, 13, ui.warning, true);
     }
-    if (viewing && sideOpen) drawSidebar();
+    if (viewing && (sideOpen || sideReveal.end > frameTime)) drawSidebar();
+    else paintedPanel = 0;
     if (viewing && focus != Empty && sideFocus == Empty) drawToolbarFocus();
     else if (viewing && showTip) drawTip(hover);
     if (viewing && inputPaused()) {
@@ -826,13 +851,17 @@ void Window::paint(HDC print) {
         drawSavedDownload();
     else if (viewing && !notice.empty()) {
         float w = std::min(noticeWidth, visibleWidth() / scale - 20.f);
-        float rise = 10 * (1 - easeOut(GetTickCount64(), noticeEnd, 160));
+        float rise = 10 * (1 - easeOut(frameTime, noticeEnd, 160));
         const bool wrap = noticeWidth > w;
         float h = wrap ? 78.f : 40.f;
         auto r = box((visibleWidth() / scale - w) / 2, height / scale - 26 - h + rise, w, h);
         canvas.fill(r, ui.surface, 9);
         canvas.outline(r, ui.border, 9);
-        if (wrap) canvas.paragraph(notice, box(r.left + 14, r.top, w - 28, h), 14, ui.ink, true, DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (noticeKind == NoticeKind::Success) {
+            drawSuccessMark(box(r.left + 16, r.top, 20, h));
+            r.left += 24;
+        }
+        if (wrap) canvas.paragraph(notice, box(r.left + 14, r.top, r.right - r.left - 28, h), 14, ui.ink, true, DWRITE_TEXT_ALIGNMENT_CENTER);
         else canvas.center(notice, r, 14, ui.ink, true);
     }
     HRESULT result = canvas.finish();
@@ -927,6 +956,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp && publishedFiles) releaseWindowsFiles(hwnd);
         break;
     case WM_DESTROY:
+        probe.reset();
         announceFocus({});
         nameFields(true);
         lookup.reset();
@@ -998,6 +1028,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         if ((LOWORD(wp) == Address || LOWORD(wp) == Username) && HIWORD(wp) == EN_CHANGE && !session) {
             resetLogin();
             if (LOWORD(wp) == Address) {
+                cancelCheck();
                 advice = {};
                 if (!departure.target.empty() && !History::same(departure.target, fullAddress(getText(address))))
                     departure = {};
@@ -1036,17 +1067,21 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         BeginPaint(hwnd, &ps);
         const bool print = redirected && redirected(hwnd);
         if (print) {
-            // Retain the window target and its bitmap while drawing into the
-            // caller's DC. Recreating the GPU target per capture can grow memory.
-            auto screen = canvas;
+            // PrintWindow binds a different DC on each call. Keep its software
+            // resources separate from the window's accelerated surface.
+            if (!preview) preview = std::make_unique<Canvas>();
+            lastPreview = GetTickCount64();
+            std::swap(canvas, *preview);
             auto viewport = view;
             try {
                 paint(ps.hdc);
             } catch (HRESULT) {
+                canvas.reset();
                 redraw();
                 OutputDebugStringW(L"CorgiDesk could not print its client area.\n");
             }
-            canvas = std::move(screen);
+            std::swap(canvas, *preview);
+            if (!viewing) preview.reset();
             view = viewport;
         }
         EndPaint(hwnd, &ps);
@@ -1063,6 +1098,10 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
     case scanEvent: uploadScanned(wp); return 0;
     case sessionEvent: checkSession(); return 0;
     case WM_TIMER:
+        if (wp == checkTimer) {
+            pollCheck();
+            return 0;
+        }
         if (wp == displayTimer) {
             applyDisplay();
             return 0;
@@ -1109,6 +1148,7 @@ LRESULT Window::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (viewing && wp == 1) {
             auto now = GetTickCount64();
+            if (preview && now - lastPreview >= 1000) preview.reset();
             if (session->audioFrames) workspace.audioStandby.touch(now);
             if (pendingFiles && clipboardSequence(hwnd) != clipSequence) {
                 cancelTransfer();

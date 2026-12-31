@@ -130,7 +130,8 @@ struct VideoDecoder::Impl {
     }
 };
 
-VideoDecoder::VideoDecoder(bool allow) : impl(std::make_unique<Impl>()) { impl->allowHardware = allow; }
+// FFmpeg takes the frame timing from the bitstream.
+VideoDecoder::VideoDecoder(bool allow, unsigned) : impl(std::make_unique<Impl>()) { impl->allowHardware = allow; }
 VideoDecoder::~VideoDecoder() = default;
 bool VideoDecoder::supportsHevc() const { return avcodec_find_decoder(AV_CODEC_ID_HEVC); }
 bool VideoDecoder::hardwareActive() const { return impl->hardware; }

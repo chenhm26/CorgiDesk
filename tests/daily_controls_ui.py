@@ -81,7 +81,11 @@ def input_choice(folder, one, two):
         assert value_of(user.GetDlgItem(win, 101)) == endpoint(two)
         paint_controls(win)
         fill(user.GetDlgItem(win, 103), "temporary")
-        click(win, 100, 227)
+        click(win, 736, 140)
+        with closing(two.accept()[0]) as checking:
+            checking.settimeout(2)
+            click(win, 100, 227)
+            assert not checking.recv(1), "Switching devices must close the previous check without sending anything"
         assert value_of(user.GetDlgItem(win, 101)) == endpoint(one)
         assert not value_of(user.GetDlgItem(win, 102))
         wait_for_keyboard(user.GetDlgItem(win, 102))

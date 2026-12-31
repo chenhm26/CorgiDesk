@@ -55,7 +55,7 @@ def layout(w, h, factor):
     return update(rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data))
 
 
-def display_layout(screen, w, h, factor=1, pixels=(1920, 1080), monitors=2):
+def display_layout(screen, w, h, factor=1, pixels=(1920, 1080), monitors=2, mirror_factor=None):
     # Adjacent displays and a mirror of the main one.
     width, height = pixels
     screens = [(14, 1, 0), (42, 0, width), (97, 0, 2 * width)][:monitors]
@@ -63,7 +63,8 @@ def display_layout(screen, w, h, factor=1, pixels=(1920, 1080), monitors=2):
     data = pack(">5HIIH", 5, w, h, w, h, screen, 4, len(screens))
     for number, flags, left in screens:
         bounds = (0, left, height, left + width)
-        data += pack(">ddI8HI16x", 1, factor, number, *bounds, *bounds, flags)
+        scale = mirror_factor if flags == 2 and mirror_factor is not None else factor
+        data += pack(">ddI8HI16x", 1, scale, number, *bounds, *bounds, flags)
     return rect(0, 0, 0, 0, 1105, pack(">H", len(data)) + data)
 
 
@@ -190,7 +191,9 @@ def virtual_display(sock, mode, preset=(1280, 720), ready=None, interval=0):
     if mode == "tcp_refused":
         assert not channel.recv(1)
         return
-    actual = display_request(channel, dynamic=False)
+    # UI tests use the host monitor. The protocol fixture sets a known refresh rate.
+    hz = None if ready else (120 if mode == "tcp_virtual" else 60)
+    actual = display_request(channel, dynamic=False, expected_hz=hz)
     assert actual == preset * 2, ("Initial virtual display", actual, preset * 2)
     setup(channel, mode)
     if mode == "tcp_multi":
@@ -209,7 +212,7 @@ def virtual_display(sock, mode, preset=(1280, 720), ready=None, interval=0):
     # The old physical screen must never be shown. Send the first layout
     # and a stale full picture before the dynamic mode has been confirmed.
     channel.sendall(single(*preset, *preset) + pixels(*preset, 0x123456))
-    assert display_request(channel) == preset * 2
+    assert display_request(channel, expected_hz=hz) == preset * 2
 
     def confirm(w, h, lw, lh, delay=interval):
         channel.sendall(compact_layout(w, h, lw, lh, True))
@@ -237,7 +240,7 @@ def virtual_display(sock, mode, preset=(1280, 720), ready=None, interval=0):
     if ready:
         ready(channel, confirm, pixels)
         return
-    assert display_request(channel) == (800, 600, 400, 300)
+    assert display_request(channel, expected_hz=hz) == (800, 600, 400, 300)
     channel.sendall(pixels(16, 8, 0x123456))
     if mode == "tcp_resize_timeout":
         sock.settimeout(9)
@@ -496,6 +499,23 @@ def exercise(conn, mode, folder):
         channel.send_record(update(display_layout(14, 16, 8), rect(0, 0, 16, 8, 6, counted(data))))
         assert read(channel, 10) == pack(">BB4H", 3, 1, 0, 0, 16, 8)
         return transfer(channel, Path(folder))
+    if mode == "display_mirror":
+        peer = desktop(conn, mode, {8, 9, 13, 33})
+
+        def mirrored(w, h, factor):
+            # Only the primary reports the new transmission scale.
+            screens = display_layout(0xffffffff, w, h, factor, pixels=(2560, 1440), monitors=1, mirror_factor=1)
+            peer.sendall(update(screens, rect(0, 0, 8, 8, 0, bytes(256))))
+            assert read(peer, 10) == pack(">BB4H", 3, 0, 0, 0, w, h)
+            assert read(peer, 16) == pushing(w, h)
+
+        mirrored(2560, 1440, 1)
+        assert read(peer, 10) == pack(">Bxd", 8, .5)
+        mirrored(1280, 720, .5)
+        assert read(peer, 6) == pack(">BBHH", 5, 0, 200, 200)
+        assert read(peer, 10) == pack(">Bxd", 8, 1)
+        mirrored(2560, 1440, 1)
+        return
     if mode == "display":
         conn = desktop(conn, mode, {8, 9, 13, 33})
 

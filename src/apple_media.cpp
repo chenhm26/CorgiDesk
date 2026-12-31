@@ -187,7 +187,8 @@ struct Media::Impl {
     bool accepted{}, wantKey{}, first{};
 
     Impl(fit::Session& session, MediaSocket descriptor, Profile profile, bool preferHardwareDecode)
-        : owner(session), tcp(descriptor), target(virtualPreset(profile)), pictures(preferHardwareDecode) {}
+        : owner(session), tcp(descriptor), target(virtualPreset(profile)),
+          pictures(preferHardwareDecode, session.virtualRefreshHz()) {}
 
     void start(uint16_t a, uint16_t v) {
         if (a == v) throw Failure::Media;
@@ -308,7 +309,9 @@ Media::Media(fit::Session& owner, MediaSocket tcp, Profile profile, bool preferH
     : impl(std::make_unique<Impl>(owner, tcp, profile, preferHardwareDecode)) {}
 Media::~Media() = default;
 
-std::string Media::display() const { return media::display({impl->target, impl->target}); }
+std::string Media::display() const {
+    return media::display({impl->target, impl->target}, impl->owner.virtualRefreshHz(), true);
+}
 
 std::string Media::layout(DisplayMode mode) {
     Point size = mode.pixels;

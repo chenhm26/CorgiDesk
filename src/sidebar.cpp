@@ -74,16 +74,19 @@ void Window::checkDisplay() {
 }
 
 int Window::panelWidth() const {
-    if (!sideOpen || !viewing) return 0;
     return std::min(width, std::clamp(int(std::lround(width * 0.28)), px(300), px(380)));
 }
 
 void Window::setSidebar(bool open) {
     if (!viewing || open == sideOpen) return;
     resetInput();
+    const auto now = GetTickCount64();
+    if (!sideReveal.initialized) sideReveal.move(float(sideOpen), now, 0);
+    sideReveal.move(float(open), now, motion ? 210 : 0);
+    animateUntil(sideReveal.end);
     sideOpen = open;
     sideFocus = open ? SideClose : Empty;
-    sideScroll = sideWheel = 0;
+    if (open) sideScroll = sideWheel = 0;
     if (open && fullscreen) revealBar = true;
     buttons.clear();
     sideItems.clear();
@@ -199,8 +202,12 @@ void Window::scrollSidebar(int offset) {
 }
 
 void Window::drawSidebar() {
+    // Reflow the desktop once in setSidebar(). Only move the painted controls
+    // here. A closing panel blocks the pixels it still covers, including drops.
+    const auto reveal = sideReveal.initialized ? sideReveal.at(frameTime) : float(sideOpen);
+    paintedPanel = int(std::lround(panelWidth() * reveal));
     layoutSidebar();
-    const float left = visibleWidth() / scale, topY = toolsBottom() / scale;
+    const float left = (width - paintedPanel) / scale, topY = toolsBottom() / scale;
     const float w = panelWidth() / scale, bottom = height / scale;
     const float edge = left + w - 20, x = left + 20;
     const float body = topY + sideHeader, room = bottom - body;
@@ -216,6 +223,7 @@ void Window::drawSidebar() {
     c.label(name, box(x, topY + 36, n, 23), 13, ui.muted);
     c.label(scope, box(x + n, topY + 36, suffix, 23), 13, ui.muted);
     auto mark = [&](Id id, Rect rect) {
+        if (!sideOpen) return;
         if (pressed == id || hover == id) c.fill(rect, pressed == id ? ui.pressed : ui.hover, 7);
         if ((sideFocus == id && GetFocus() == hwnd) || (ui.highContrast && hover == id)) c.outline(rect, ui.accent, 7, 2);
         rect.top = std::max(rect.top, id == SideClose ? topY : body);

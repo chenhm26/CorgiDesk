@@ -4,17 +4,22 @@
 
 [English](README.md) · [图文连接教程](MAC_SETUP.md) · [使用手册](USER_GUIDE.md) · [加入 QQ 交流群](https://qm.qq.com/q/b7mGGfanEk)（群号 `1138890813`）
 
-**用 Windows 的键盘和鼠标操作 Mac mini。** Mac 不接显示器也能用。开启系统自带的「屏幕共享」即可，Mac 端无需安装软件。Windows 端解压即用，无需注册。
+**用 Windows 或 Linux 操作 Mac mini，Mac 不接显示器也能用。** 打开 Mac 自带的「屏幕共享」，就能用手边的键盘和鼠标操作 Mac、收发文件。Mac 端无需安装软件，也无需注册 CorgiDesk 账号。
 
-**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-windows-x64.zip)** · [v0.14.0-beta.33 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) · [验证下载](SIGNING.md)
+**[下载 Windows x64 免安装版（ZIP）](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.34/CorgiDesk-v0.14.0-beta.34-windows-x64.zip)** · [v0.14.0-beta.34 发布说明](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.34) · [验证下载](SIGNING.md)
 
-**Linux x86_64** · [DEB · Debian 12](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.33/CorgiDesk-v0.14.0-beta.33-linux-x86_64.AppImage) · [安装和验签](docs/Linux.md#安装)
+**Linux x86_64** · [DEB · Debian 12](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.34/CorgiDesk-v0.14.0-beta.34-linux-x86_64.deb) · [AppImage](https://github.com/chenhm26/CorgiDesk/releases/download/v0.14.0-beta.34/CorgiDesk-v0.14.0-beta.34-linux-x86_64.AppImage) · [安装和验签](docs/Linux.md#安装)
 
-Ubuntu 24.04 请下载 AppImage。Linux 新增文件和文件夹双向传输、多窗口、虚拟屏和远端声音。可选择将密码存入系统密钥环。[Linux 使用指南](docs/Linux.md)
+**Linux beta.34** 修复了 Ubuntu 22.04 的 AppImage 启动问题，以及在 150% 缩放的副屏上读取访达选区时文件管理器可能卡住的问题。[查看测试范围](COMPATIBILITY.md#linux-实测)
 
 CorgiDesk 免费开源，无需购买或激活。请从 [GitHub 官方发布页](https://github.com/chenhm26/CorgiDesk/releases) 下载。第三方收费服务与项目作者无关。
 
 EXE 暂无 Windows 数字签名，首次运行可能出现 [SmartScreen 提示](SIGNING.md#smartscreen-提示)。
+
+[beta.33 跨网实测](COMPATIBILITY.md#虚拟屏实测)　Windows 11 通过 Tailscale 直连已解锁的 M6 Mac mini。1600 × 900 高性能 UDP 虚拟屏的局部动画为 **29.0 fps**，30 次按键回显中位数为 **143.3 ms**。测试动画为 30 Hz，尚未测得 beta.34 的真机帧率。
+
+<details>
+<summary>Windows 10 和 Windows 11 实测记录、网络条件与兼容性</summary>
 
 **[跨网实测 · 公开版 beta.33](COMPATIBILITY.md#虚拟屏实测)**　Windows 11 x64 通过 Tailscale 直连 M6 Mac mini（macOS 27.3.1）。两端接网线，分处两个网络。
 
@@ -36,13 +41,19 @@ EXE 暂无 Windows 数字签名，首次运行可能出现 [SmartScreen 提示](
 | Windows 10 x64 · macOS 27.3.1 | 公开版 beta.33 在有线局域网通过「测试连接」，收到 Mac 屏幕共享响应。未测登录和首屏。 |
 | Windows 10 x64 · macOS 27.3 | beta.9 本地预览通过登录、重连和模拟中文输入。 |
 
+</details>
+
 **普通断开后，Mac 可能仍处于解锁状态。** 请先请求锁屏并检查结果。
 
 [反馈你的设备和连接结果](https://github.com/chenhm26/CorgiDesk/discussions/2)。尤其欢迎 Intel Mac、MacBook 和其他 macOS 版本。连不上也欢迎反馈。
 
-**30 秒操作示意** · 在 Mac 上修改骑行计划，再把文件带回 Windows。动图使用示例数据，最后在资源管理器粘贴的画面为示意。
+**30 秒演示 · 在 Windows 上操作 Mac，把照片带回本机**
 
-<img src="docs/first-session.gif" width="820" alt="连接已保存的 Mac，先只开启文字互传，粘贴骑行计划，把时间改成十点并保存。允许本次共享文件后，把 Ride.txt 复制回 Windows。">
+<img src="docs/first-session.gif" width="820" alt="Windows 用户连接模拟 Mac，输入“湖边集合”并按 Ctrl + S 保存。随后，Linux 用户取回雪山照片，按 Ctrl + V 粘贴到 Inkscape 海报里。">
+
+用熟悉的 Windows 输入法写中文，按 **左 Ctrl + S** 就能保存。换到 Linux，在「传输」中选「取回 Mac 图片」，回到本机按 **Ctrl + V** 粘贴。
+
+演示使用 beta.34 客户端和模拟 Mac。Linux 片段已允许传输文字、图片和文件，照片已复制到模拟 Mac 的剪贴板。
 
 **第一次使用？** 试试能否在 5 分钟内独立连上、认出桌面并断开。也可用[首次连接表单](https://github.com/chenhm26/CorgiDesk/issues/new?template=first_connection.md)记录结果。只需选一个地方反馈，请勿贴地址、账号、日志或截图。
 
@@ -63,7 +74,7 @@ EXE 暂无 Windows 数字签名，首次运行可能出现 [SmartScreen 提示](
 
 ## Windows 端常用操作
 
-跟着动图在 Windows 上试用时，连接前保持共享关闭。
+在 Windows 上，可以先只开文字互传，需要取回文件时再允许文件。
 
 1. 在顶栏点「开启文字互传」。在 Windows 复制文字，到 Mac 文稿按 **左 Ctrl + V** 粘贴。编辑后按 **左 Ctrl + S** 保存。
 2. 点「文字互传已开」旁的箭头，勾选「本次也允许图片和文件」，再点「应用」。

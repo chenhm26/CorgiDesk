@@ -2,19 +2,19 @@
 
 适用于 x86_64 电脑上的 X11 和 Wayland。Mac 只需开启系统「屏幕共享」。请在可信内网或已验证对端的 VPN 中使用。
 
-[beta.33 预发布版](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) 增加了文件和文件夹双向传输、标签页与多窗口、虚拟屏、远端声音和可选的密码保存。共享和密码保存默认关闭。
+[beta.34](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.34) 修复了 AppImage 在 Ubuntu 22.04 上无法启动的问题。会话留在 150% 缩放的副屏上时，读取访达选区不再卡住文件管理器。共享和密码保存默认关闭。
 
 ![浅色连接页，可选显示方式和本次权限](linux-connect.png)
 
 ## 安装
 
-不确定选哪一份时，请使用 AppImage。运行前按[验签说明](https://github.com/chenhm26/CorgiDesk/blob/v0.14.0-beta.33/SIGNING.md#验证-linux-下载)核对 Linux 校验清单的签名和安装包。
+不确定选哪一份时，请使用 AppImage。运行前按[验签说明](https://github.com/chenhm26/CorgiDesk/blob/v0.14.0-beta.34/SIGNING.md#验证-linux-下载)核对 Linux 校验清单的签名和安装包。
 
 | 系统 | 安装或启动 |
 | --- | --- |
-| Debian 12 或 Ubuntu 24.04 | 运行 `chmod +x CorgiDesk-v0.14.0-beta.33-linux-x86_64.AppImage`，再运行 `./CorgiDesk-v0.14.0-beta.33-linux-x86_64.AppImage`。没有 FUSE 时加上 `--appimage-extract-and-run` |
-| Debian 12 | 在 DEB 所在目录运行 `sudo apt install ./CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb` |
-| Ubuntu 24.04 | 请使用上面的 AppImage。Debian 12 的 DEB 依赖不同版本的 FFmpeg |
+| Debian 12、Ubuntu 22.04 或 24.04 | 运行 `chmod +x CorgiDesk-v0.14.0-beta.34-linux-x86_64.AppImage`，再运行 `./CorgiDesk-v0.14.0-beta.34-linux-x86_64.AppImage`。没有 FUSE 时加上 `--appimage-extract-and-run` |
+| Debian 12 | 在 DEB 所在目录运行 `sudo apt install ./CorgiDesk-v0.14.0-beta.34-linux-x86_64.deb` |
+| Ubuntu 22.04 或 24.04 | 请使用上面的 AppImage。Debian 12 的 DEB 依赖不同版本的 FFmpeg |
 
 安装 DEB 后，从应用菜单打开 CorgiDesk，或在终端运行 `CorgiDesk`。界面缺少中文字形时请安装中文字体。
 
@@ -32,6 +32,8 @@
 | 使用 Mac 现有桌面和显示器 | 选「共享原屏」。在 Mac 菜单中选择显示器、画质或传输分辨率 |
 | 需要虚拟屏，网络只支持 TCP | 选「虚拟屏幕 · 兼容 TCP」。需 Mac 支持，不提供远端声音 |
 | 需要流畅画面和远端声音 | 选「虚拟屏幕 · 高性能 UDP」。连接后在 Mac 菜单中勾选「播放 Mac 声音」。默认静音，切换到后台时暂停播放 |
+
+beta.34 的两种虚拟屏均按连接时窗口所在显示器的刷新率向 Mac 申请，最低 60 Hz。beta.33 申请 30 Hz。Mac 支持的显示模式和实际传输帧率可能与申请值不同。
 
 虚拟屏支持的尺寸及 Retina 选项以 Mac 返回的能力为准。高性能模式支持 H.264 和 HEVC。H.264 可优先使用 VA-API，硬解不可用时尝试软件解码。播放声音需要 ALSA 默认设备。「Mac → 连接详情」可查看当前编码、解码方式、延迟、丢包和音频状态。复制诊断摘要时会省略地址和账号。
 
@@ -100,7 +102,7 @@ QT_QPA_PLATFORM=xcb xvfb-run -a /usr/bin/python3 tests/linux_ui.py build/linux_u
 
 ### 制作可移植预览包
 
-已发布的 beta.33 AppImage 在 Ubuntu 22.04 上缺少所需的 GLIBC_2.36 符号。以下步骤面向修复后的源码，不改变现有下载。需要 Linux amd64、普通用户可用的 Docker、Python 3.10+ 和已审核的完整源码。新增文件须纳入 Git 跟踪。下载 [type2-runtime](https://github.com/AppImage/type2-runtime/releases) 的 runtime-x86_64 后运行以下命令。
+beta.33 的 AppImage 依赖 GLIBC_2.36。在 Ubuntu 22.04 上请改用 beta.34 或按以下步骤构建。需要 Linux amd64、普通用户可用的 Docker、Python 3.10+ 和已审核的完整源码。新增文件须纳入 Git 跟踪。下载 [type2-runtime](https://github.com/AppImage/type2-runtime/releases) 的 runtime-x86_64 后运行以下命令。
 
 ```sh
 python3 tools/package_linux.py --portable /path/to/runtime-x86_64
@@ -110,7 +112,7 @@ python3 tools/package_linux.py --portable /path/to/runtime-x86_64
 
 AppImage 目标为 x86_64、glibc 2.35，支持范围以实测为准。先检查所有 ELF 和解包结果，再在三个无外网的容器中用 X11 启动实际 AppImage。查看 build-evidence 内的截图，核对连接页文字和控件。所有步骤通过后才将未签名的文件放入 dist 下的版本目录，不覆盖已有目录。交给签名流程前核对源码、构建日志和校验和。CI 不持有发布私钥。
 
-首次打开时中文系统使用中文，其余语言默认使用英文。手动选择的语言优先。安装指南中的 beta.33 文件名仍适用于原版本。
+首次打开时中文系统使用中文，其余语言默认使用英文。手动选择的语言优先。安装命令以 beta.34 为例。
 
 如需为当前发行版单独制作 DEB，安装 `dpkg-dev desktop-file-utils` 后，运行 `python3 tools/package_linux.py build --native-deb`。这会按系统版本命名安装包。密钥环自动化测试只使用临时主目录和独立 D-Bus，会生成模拟账号，不读取个人密钥环。
 
@@ -118,12 +120,12 @@ AppImage 目标为 x86_64、glibc 2.35，支持范围以实测为准。先检查
 
 The published beta.33 AppImage cannot start with glibc 2.35. The revised packaging targets Ubuntu 22.04 x86_64 and builds the DEB separately on Debian 12. Run `python3 tools/package_linux.py --portable /path/to/runtime-x86_64` as a non-root user with Docker on Linux amd64. Inspect the offline screenshots in `build-evidence` before signing. On first use, the revised client selects Chinese for Chinese locales and English otherwise. A saved choice takes precedence.
 
-Linux beta.33 adds file and folder transfers, virtual displays, audio, optional keyring password storage, tabs and multiple windows. Sharing and password storage are off by default. [Verify the signed Linux manifest](https://github.com/chenhm26/CorgiDesk/blob/v0.14.0-beta.33/SIGNING.md#verify-a-linux-download) before running a download.
+Linux beta.34 fixes AppImage startup on Ubuntu 22.04 and a file manager dialog that could get stuck while reading the Finder selection on a second display at 150% scale. Sharing and password storage are off by default. [Verify the signed Linux manifest](https://github.com/chenhm26/CorgiDesk/blob/v0.14.0-beta.34/SIGNING.md#verify-a-linux-download) before running a download.
 
-Use the x86_64 AppImage on Debian 12 or Ubuntu 24.04. Make it executable with `chmod +x` and run it. Append `--appimage-extract-and-run` if FUSE is unavailable. The published DEB is for Debian 12 only. Install it with `sudo apt install ./CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb`. Ubuntu 24.04 uses a different FFmpeg version.
+Use the x86_64 AppImage on Debian 12, Ubuntu 22.04 or Ubuntu 24.04. Make it executable with `chmod +x` and run it. Append `--appimage-extract-and-run` if FUSE is unavailable. The published DEB is for Debian 12 only. Install it with `sudo apt install ./CorgiDesk-v0.14.0-beta.34-linux-x86_64.deb`. The Debian package requires a different FFmpeg version from the one on Ubuntu.
 
 1. Select **EN**. On your Mac, enable Screen Sharing and allow your account. Use a trusted LAN or VPN. Check the address and test the connection before signing in. Login precedes desktop encryption and the Mac’s identity is unverified.
-2. Start with Shared screen. Use Virtual display over TCP when UDP is unavailable. For remote audio, use the UDP virtual display and choose **Mac → Play Mac audio**. Audio starts muted and pauses in the background. Check Connection details for codec and playback status.
+2. Start with Shared screen. Use Virtual display over TCP when UDP is unavailable. Both virtual modes in beta.34 request the local monitor’s refresh rate at connection time, with a minimum of 60 Hz. Beta.33 requests 30 Hz. Actual frame rates can vary. For remote audio, use the UDP virtual display and choose **Mac → Play Mac audio**. Audio starts muted and pauses in the background. Check Connection details for codec and playback status.
 3. Enable text sharing per session. Images and files require a second permission in **Transfer**. Use left Ctrl+C/V to copy and paste, or F6/F7 to get and send text. You can disable cross-device shortcuts separately. File manager lets you mix files and folders or read a Finder selection. Drag files onto the desktop or paste and review the destination. Copy in Finder and wait for the files to be ready before pasting locally. Keep the client open until you finish. You can also save copied items directly. Test small files first and retain the originals.
 4. Open **Transfer → Transfer tasks** or **Settings → Transfer tasks** to switch batches. Cancel selected items while the others continue. Reconnect to the same Mac, port, account and alias with control and file sharing enabled to retry. Check Finder before resending an item without a receipt. Clearing records keeps saved files.
 5. Use F8 to fit, F9 for actual pixels, F10 for view only and F11 for full screen. View only revokes sharing. F12 opens a tab, Ctrl+Tab switches and Ctrl+F4 closes it. In a window with several tabs, choose **Mac → Move to new window** or use **Settings** on the login page. In a single-tab window, choose **Merge into window** and the destination. Verify the lock on the Mac before leaving.

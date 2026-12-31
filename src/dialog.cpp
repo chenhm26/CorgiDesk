@@ -516,6 +516,8 @@ INT_PTR CALLBACK dialogProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
             SetTimer(dialog, iconTimer, 16, nullptr);
         }
         auto focus = GetDlgItem(dialog, frame->layout.focus);
+        if (spec.kind == Dialog::Target && !(GetWindowLongW(focus, GWL_STYLE) & WS_VISIBLE))
+            focus = GetDlgItem(dialog, IDOK);
         SetFocus(IsWindowEnabled(focus) ? focus : GetDlgItem(dialog, IDCANCEL));
         return FALSE;
     }

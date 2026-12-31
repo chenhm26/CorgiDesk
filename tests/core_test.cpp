@@ -13,6 +13,15 @@ using namespace fit;
 
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
 
+void virtualDisplayUsesAtLeast60Hz() {
+    CHECK(virtualDisplayHz(0) == 60);
+    CHECK(virtualDisplayHz(30) == 60);
+    CHECK(virtualDisplayHz(59.94) == 60);
+    CHECK(virtualDisplayHz(75) == 75);
+    CHECK(virtualDisplayHz(119.88) == 120);
+    CHECK(virtualDisplayHz(144) == 144);
+}
+
 void virtualDisplayMatchesPhysicalWindow() {
     CHECK(matchDisplay({1600, 900}, 96, false) == DisplayMode({1600, 900}, {1600, 900}));
     CHECK(matchDisplay({1600, 900}, 120, false) == DisplayMode({1600, 900}, {1600, 900}));
@@ -183,6 +192,36 @@ void switchMotion() {
     CHECK(easeOut(2000, 2000, 150) == 1);
 }
 
+void selectionMotion() {
+    MotionValue position;
+    position.move(168, 1000, 170);
+    CHECK(position.at(1000) == 168); // First layout is already in place.
+    position.move(342, 1010, 170);
+    auto between = position.at(1060);
+    CHECK(between > 168 && between < 342);
+    position.move(226, 1060, 170);
+    CHECK(position.at(1060) == between);
+    position.move(226, 1180, 170); // Repaints cannot restart a transition.
+    CHECK(position.at(1230) == 226);
+    position.move(168, 1300, 170);
+    position.move(168, 1310, 0); // Turning animation off finishes immediately.
+    CHECK(position.at(1310) == 168 && position.end == 0);
+}
+
+void transferMotion() {
+    MotionValue bar;
+    bar.move(0, 1000, 0);
+    bar.move(0.36f, 1100, 160);
+    auto shown = bar.at(1180);
+    CHECK(shown > 0 && shown < .36f);
+    bar.move(.82f, 1180, 160);
+    CHECK(bar.at(1180) == shown);
+    CHECK(bar.at(1250) > shown && bar.at(1250) < .82f);
+    CHECK(bar.at(1340) == .82f);
+    bar.move(0, 1400, 0); // A new transfer never inherits the previous fill.
+    CHECK(bar.at(1400) == 0);
+}
+
 void iconFeedback() {
     IconMotion icon;
     CHECK(icon.at(1000) == 0);
@@ -288,6 +327,7 @@ void cursorFollowsDpi() {
 int main() {
     try {
         fitsEveryPixel();
+        virtualDisplayUsesAtLeast60Hz();
         virtualDisplayMatchesPhysicalWindow();
         reachesAllCorners();
         remembersOnlyRecognizableScreensInThisSession();
@@ -296,6 +336,8 @@ int main() {
         handlesUnusualAspectRatios();
         parsesEndpoints();
         switchMotion();
+        selectionMotion();
+        transferMotion();
         iconFeedback();
         audioStatusMatchesEachReport();
         scrollPreservesSmallMovements();

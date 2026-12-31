@@ -9,7 +9,9 @@
 #include <wrl/client.h>
 
 #include <map>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace fit {
 
@@ -34,7 +36,7 @@ public:
     Canvas();
     void prepare(HWND window, unsigned width, unsigned height);
     void preparePrint(HDC dc, const RECT& area);
-    bool upload(Frames& frames, Viewport& view, uint32_t& generation);
+    bool upload(Frames& frames, Viewport& view, uint32_t& generation, Canvas* preview = nullptr);
     void reset();
     void forgetDesktop();
     void begin(Color bg);
@@ -81,9 +83,19 @@ public:
 private:
     ID2D1SolidColorBrush* ink(Color color);
     IDWriteTextFormat* textFormat(std::wstring_view text, int size, bool bold);
+    struct TextLayout {
+        std::wstring text;
+        IDWriteTextFormat* format;
+        float width, height;
+        DWRITE_TEXT_ALIGNMENT alignment;
+        ComPtr<IDWriteTextLayout> layout;
+    };
+    ComPtr<IDWriteTextLayout> layout(std::wstring_view text, IDWriteTextFormat* format,
+                                    float width, float height, DWRITE_TEXT_ALIGNMENT alignment);
     ComPtr<ID2D1Factory> factory;
     ComPtr<IDWriteFactory> fonts;
     ComPtr<ID2D1HwndRenderTarget> screen;
+    ComPtr<ID2D1DCRenderTarget> print;
     ComPtr<ID2D1RenderTarget> target;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<ID2D1Bitmap> bitmap;
@@ -91,6 +103,9 @@ private:
     ComPtr<ID2D1Bitmap> homeImages[3];
     std::map<int, ComPtr<IDWriteTextFormat>> formats;
     std::map<int, ComPtr<IDWriteTextFormat>> symbols;
+    std::vector<TextLayout> labels;
+    // Screen paints can consume updates between two redirected paints.
+    Patches missed;
     Point dimensions;
     bool accelerated{};
 };

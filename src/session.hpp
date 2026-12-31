@@ -63,6 +63,7 @@ struct Options {
     bool preferHardwareDecode = true;
     bool automaticProfile{};
     PasswordReader readPassword{};
+    double monitorHz{};
 };
 
 struct CursorImage {
@@ -113,6 +114,7 @@ public:
     std::atomic<unsigned> locksSent{};
     void release(bool resetModifiers = false);
     void refresh();
+    unsigned virtualRefreshHz() const { return virtualDisplayHz(config.monitorHz); }
     Picture picture();
     void selectScreen(uint32_t id);
     void resizeDisplay(DisplayMode mode);

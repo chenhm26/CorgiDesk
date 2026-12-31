@@ -21,6 +21,18 @@ static constexpr auto atMs(uint64_t ms) {
     return VideoOrder::Time{} + std::chrono::milliseconds(ms);
 }
 
+static void videoTimestamps() {
+    for (unsigned hz : {60u, 75u, 120u, 144u}) {
+        CHECK(videoSampleTime(0, hz) == 0);
+        for (unsigned i = 0; i < hz; ++i) {
+            auto duration = videoSampleTime(i + 1, hz) - videoSampleTime(i, hz);
+            CHECK(duration == 10'000'000 / hz || duration == 10'000'000 / hz + 1);
+        }
+        CHECK(videoSampleTime(hz, hz) == 10'000'000);
+        CHECK(videoSampleTime(3600 * hz, hz) == 36'000'000'000);
+    }
+}
+
 static void shortVideoGap() {
     VideoOrder order;
     order.delivered({1, 0, 65534});
@@ -239,6 +251,7 @@ int main(int argc, char** argv) {
             hevc444(decoder, argv);
             return 0;
         }
+        videoTimestamps();
         fullHd(false, false);
         fullHd(true, argc == 2 && std::string_view(argv[1]) == "--require-hardware");
         videoOrder();

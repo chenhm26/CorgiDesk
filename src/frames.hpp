@@ -97,8 +97,10 @@ public:
             height = h;
             if (stride != w) copy(pending.front(), source, stride);
         } else {
-            for (auto& r : changes) {
-                copy(r, source, stride);
+            for (auto r : changes) {
+                if (generation != screenGeneration || trimMargins(r, source, stride))
+                    copy(r, source, stride);
+                // Identical pixels can still complete a refresh or reconnection.
                 addPatch(pending, r);
             }
         }
@@ -127,6 +129,39 @@ public:
     }
 
 private:
+    // A video frame or a large desktop rectangle can contain wide, static
+    // margins. Compare only the columns outside the known changed interval.
+    // Dense frames normally leave this loop after the first row.
+    bool trimMargins(Box& r, const uint32_t* source, int stride) const {
+        constexpr int block = 64;
+        if (r.width < 4 * block || int64_t(r.width) * r.height < 512 * 512) return true;
+        int left = r.width, right = 0;
+        for (int y = r.y; y < r.y + r.height; ++y) {
+            const auto* old = pixels.data() + y * width + r.x;
+            const auto* next = source + y * stride + r.x;
+            auto same = [&](int x, int count) {
+                return std::memcmp(old + x, next + x, size_t(count) * sizeof(uint32_t)) == 0;
+            };
+            if (left && !same(0, left)) {
+                int x = 0;
+                while (x + block < left && same(x, block)) x += block;
+                left = x;
+            } else if (!right) {
+                continue;
+            }
+            if (!right || (right < r.width && !same(right, r.width - right))) {
+                int end = r.width;
+                while (end - block > right && same(end - block, block)) end -= block;
+                right = end;
+            }
+            if (!left && right == r.width) return true;
+        }
+        if (!right) return false;
+        r.x += left;
+        r.width = right - left;
+        return true;
+    }
+
     void copy(const Box& r, const uint32_t* source, int stride) {
         if (r.width == width && stride == width) {
             auto offset = r.y * width;

@@ -65,6 +65,15 @@ void Window::homeButton(Id id, Rect r, float radius, std::wstring_view name) {
 void Window::drawHome() {
     auto& c = canvas;
     const bool busy = session != nullptr;
+    if (probe && probe->network != workspace.network.current()) {
+        cancelCheck();
+        error = tr(L"网络已变化，请重新测试。", L"Network changed. Test again.");
+    }
+    if (!macList || userHelp || filteredOut) selectedRow = {};
+    if (!macList || filteredOut) permissionMark = {};
+    if (devicePage || historyOpen || macList) displayMark = {};
+    if (!customizeModes || devicePage || historyOpen || macList) qualityMark = transportMark = {};
+    else if (!virtualSession()) transportMark = {};
     if (macList) {
         c.fill(box(0, 72, loginShift, 402 - homeOverflow), ui.panel);
         c.line(loginShift, 72, loginShift, 474 - homeOverflow, ui.separator);
@@ -171,18 +180,27 @@ void Window::drawHome() {
         message = error.c_str();
         status = ui.danger;
     }
-    if (busy && motion) {
+    const bool testing = checkingService();
+    const bool showCheck = probe && error.empty() && !historyOpen && !busy;
+    if ((busy || testing) && motion) {
         float cycle = float(GetTickCount64() % 1000) * 0.0062831853f;
         for (int i = 0; i < 3; ++i) {
             float lift = std::max(0.f, std::sin(cycle - i * 0.85f));
             c.dot(left + 2 + 8 * i, 515 - 4 * lift, 2.4f, blend(ui.track, ui.accent, lift));
         }
-    } else c.symbol(status == ui.danger ? L'\uE783' : symbol, box(left, 474, 20, 80), 17, status, iconAmount(Status));
+    } else if (!showCheck)
+        c.symbol(status == ui.danger ? L'\uE783' : symbol, box(left, 474, 20, 80), 17, status, iconAmount(Status));
     const bool failed = !busy && !historyOpen && lastReport && !error.empty() && invalidField == Empty;
     if (busy) {
         c.label(message, box(62, 487, 514, 26), 14, status, true);
         for (int i = 0; i < 5; ++i)
             c.fill(box(62 + i * 64, 524, 58, 4), i <= int(phase) ? ui.accent : ui.track, 2);
+    } else if (showCheck) {
+        drawCheckResult();
+        if (virtualSession() && probe->status != ScreenCheck::Incompatible)
+            c.label(message, box(62, 506, 522, 21), 12, ui.warning);
+        const bool extraLine = virtualSession() || probe->status == ScreenCheck::Incompatible;
+        c.label(security, box(62, extraLine ? 527 : 515, 522, 22), 12, ui.muted);
     } else if (failed) {
         c.label(message, box(62, 484, 524, 25), 13, status);
         auto link = [&](Id id, float x, float w, const wchar_t* title) {
@@ -220,18 +238,20 @@ void Window::drawHome() {
     } else c.label(message, box(62, 474, 526, 80), 13, status);
 
     auto primary = box(600, 491, 208, 46);
-    Id action = historyOpen ? CloseRecent : Connect;
+    // A press on Cancel must never turn into Connect if the check finishes before release.
+    const Id action = testing ? CancelTest : historyOpen ? CloseRecent : Connect;
     const bool reconnect = resume || (lastReport && lastReport->failure == Failure::RemoteEnded);
-    std::wstring title = busy ? tr(L"取消连接", L"Cancel connection") : historyOpen ? tr(L"返回设置", L"Back to settings") :
+    std::wstring title = testing ? tr(L"取消测试", L"Cancel test") :
+                       busy ? tr(L"取消连接", L"Cancel connection") : historyOpen ? tr(L"返回设置", L"Back to settings") :
                        existing ? tr(L"返回会话", L"Return to session") : reconnect ? tr(L"重新连接", L"Reconnect") :
                        virtualSession() ? tr(L"连接虚拟屏幕", L"Connect virtual display") : tr(L"连接到 Mac", L"Connect to Mac");
-    if (macList && !busy && !existing && !reconnect && !virtualSession()) {
+    if (macList && !busy && !testing && !existing && !reconnect && !virtualSession()) {
         if (auto item = devices.find(getText(address)); item && !item->alias.empty()) {
             auto named = tr(L"连接到 ", L"Connect to ") + item->alias;
             if (c.textWidth(named, 15, true) <= 159) title = named;
         }
     }
-    if (busy || historyOpen) {
+    if (busy || testing || historyOpen) {
         c.fill(primary, pressed == action ? ui.pressed : hover == action ? ui.wash : ui.surface, 9);
         c.outline(primary, ui.border, 9);
         c.center(title, primary, 15, ui.ink, true);
@@ -246,6 +266,47 @@ void Window::drawHome() {
     c.ui(scale, px(strip()));
     if (showTip) drawTip(hover);
     else if (GetFocus() == hwnd && focus != Empty) drawTip(focus);
+}
+
+void Window::drawCheckButton(Rect bounds) {
+    const bool pending = checkingService();
+    const bool ready = probe && probe->status == ScreenCheck::Ready;
+    auto label = pending ? tr(L"检查中…", L"Checking…") :
+                 probe ? tr(L"重新测试", L"Test again") : tr(L"测试连接", L"Test connection");
+    if (hover == TestConnection || pressed == TestConnection) canvas.fill(bounds, ui.wash, 6);
+    auto text = bounds;
+    if (probe) {
+        text.left += 18;
+        auto icon = box((text.left + text.right - canvas.textWidth(label, 13, true)) / 2 - 19,
+                        bounds.top, 16, bounds.bottom - bounds.top);
+        canvas.symbol(pending ? L'\uE711' : ready ? L'\uE73E' : L'\uE895', icon, 13,
+                      ready ? ui.secure : ui.accent, iconAmount(TestConnection));
+    }
+    canvas.center(label, text, 13, ui.accent, true);
+    homeButton(TestConnection, bounds, 6, pending ? tr(L"取消测试", L"Cancel test") : label);
+}
+
+void Window::drawCheckResult() {
+    const auto state = probe->status;
+    const bool ready = state == ScreenCheck::Ready;
+    const bool pending = state == ScreenCheck::Pending;
+    const auto color = pending ? ui.accent : ready ? ui.secure : ui.danger;
+    if (!pending || !motion)
+        canvas.symbol(pending ? L'\uE895' : ready ? L'\uE73E' : L'\uE783', box(left, 474, 20, 80), 17, color);
+    std::wstring summary = checkTitle(state);
+    if (ready) summary += L"  ·  " + std::to_wstring(probe->elapsed) + L" ms";
+    const bool warning = state == ScreenCheck::Incompatible;
+    const float y = virtualSession() || warning ? 480 : 490;
+    canvas.label(summary, box(62, y, 404, 26), 14, color, true);
+    if (warning) canvas.label(tr(L"请核对地址和端口，切勿在此地址输入密码。",
+                                 L"Check the address and port. Do not enter a password here."),
+                              box(62, 506, 522, 21), 13, ui.danger);
+    if (pending) return;
+    auto details = box(474, 484, 108, 32);
+    auto label = tr(L"测试详情", L"Test details");
+    if (hover == CheckDetails || pressed == CheckDetails) canvas.fill(details, ui.wash, 6);
+    canvas.center(label, details, 13, ui.accent, true);
+    homeButton(CheckDetails, details, 6, label);
 }
 
 void Window::drawSetup() {
@@ -310,13 +371,21 @@ void Window::drawMacList() {
             c.center(tr(L"没有匹配的设备", L"No matching devices"), box(12, 226, 280, 36), 16, ui.ink, true);
             c.center(tr(L"试试别名、分组或地址", L"Try a name, group or address"), box(12, 262, 280, 28), 13, ui.muted);
         }
-        for (size_t i = rowOffset; i < std::min(rows.size(), rowOffset + 4); ++i) {
+        const auto end = std::min(rows.size(), rowOffset + 4);
+        size_t selectedIndex = rowOffset;
+        while (selectedIndex < end && !History::same(target, rows[selectedIndex].address)) ++selectedIndex;
+        if (selectedIndex < end) {
+            const float y = follow(selectedRow, 168.f + 58 * int(selectedIndex - rowOffset));
+            const float entry = easeOut(frameTime, deviceEntryEnd, 180);
+            c.fill(box(12, y, loginShift - 24, 55), blend(ui.wash, ui.selected, entry), 9);
+        } else selectedRow = {};
+        for (size_t i = rowOffset; i < end; ++i) {
             const auto& item = rows[i];
             auto id = Id(DeviceRow + i - rowOffset);
-            bool active = History::same(target, item.address);
+            bool active = i == selectedIndex;
             auto y = 168.f + 58 * int(i - rowOffset);
             auto bounds = box(12, y, loginShift - 24, 55);
-            if (active || hover == id) c.fill(bounds, active ? ui.selected : ui.hover, 9);
+            if (!active && hover == id && frameTime >= selectedRow.end) c.fill(bounds, ui.hover, 9);
             auto endpoint = fullAddress(item.address);
             auto& title = item.alias.empty() ? endpoint : item.alias;
             c.drawHomeImage(deviceImage(title), box(22, y + 10, 48, 33));
@@ -349,8 +418,10 @@ void Window::drawMacList() {
     const auto saved = devices.find(target);
     auto title = saved && !saved->alias.empty() ? saved->alias : target;
     if (title.empty()) title = tr(L"新建连接", L"New connection");
-    c.drawHomeImage(deviceImage(title), box(341, 89, 94, 65));
-    c.label(title, box(452, 89, 217, 34), 20, ui.ink, true);
+    // Never cross-fade the old address, password or permission with the new one.
+    const float entry = easeOut(frameTime, std::max(selectedRow.end, deviceEntryEnd), 180);
+    c.drawHomeImage(deviceImage(title), box(341 + 6 * (1 - entry), 89, 94, 65));
+    c.label(title, box(452, 89, 217, 34), 20, blend(ui.muted, ui.ink, entry), true);
     std::wstring detail = saved ? tr(L"已保存的设备", L"Saved device") :
         history.find(target) ? tr(L"最近连接", L"Recent connection") : tr(L"手动输入", L"Manual entry");
     if (deviceSession(target)) detail = tr(L"会话中", L"In session");
@@ -359,12 +430,14 @@ void Window::drawMacList() {
     if (targetPort && detail.size() < 16) detail += tr(L"  ·  端口 ", L"  ·  Port ") + std::to_wstring(targetPort);
     c.label(detail, box(452, 123, 216, 26), 13, ui.muted);
     link(SaveDevice, box(673, 88, 127, 33), saved ? tr(L"编辑设备", L"Edit device") : tr(L"保存为设备", L"Save as device"));
-    if (targetPort) link(TestConnection, box(673, 124, 127, 33), tr(L"测试连接", L"Test connection"));
+    if (targetPort) drawCheckButton(box(673, 124, 127, 33));
     drawSplitFields();
     drawPasswordChoice(splitLeft, 340, splitRight);
     c.fill(box(splitLeft, 377, 272, 38), ui.raised, 9);
-    drawChoice(ControlMac, box(347, 377, 133, 38), tr(L"远程控制", L"Control"));
-    drawChoice(WatchMac, box(480, 377, 133, 38), tr(L"仅查看屏幕", L"View only"));
+    drawChoices(permissionMark, {
+        {ControlMac, box(347, 377, 133, 38), tr(L"远程控制", L"Control")},
+        {WatchMac, box(480, 377, 133, 38), tr(L"仅查看屏幕", L"View only")}
+    });
     link(LoginOptions, box(633, 377, 167, 38), tr(L"连接选项  ›", L"Connection options  ›"));
     auto summary = std::wstring(virtualSession() ? tr(L"虚拟屏幕", L"Virtual display") :
                                                    tr(L"共享原屏", L"Mac screen"));
@@ -454,7 +527,7 @@ void Window::drawLoginFields() {
         if (id != Password || !useSaved) homeButton(id, bounds, 8);
     };
     if (targetPort) {
-        link(TestConnection, box(120, fieldTop - 29, 102, 26), tr(L"测试连接", L"Test connection"));
+        drawCheckButton(box(120, fieldTop - 29, 102, 26));
         link(ReviewTarget, box(224, fieldTop - 29, 88, 26), tr(L"核对目标", L"Check target"));
     }
     field(Address, address, 0, L'\uE7F4', tr(L"Mac 地址", L"Mac address"));
@@ -531,16 +604,25 @@ void Window::drawLogin() {
     else drawPasswordChoice(left, 434, 278);
 }
 
-void Window::drawChoice(Id id, Rect r, const wchar_t* name) {
-    const bool selected = selectedChoice(id) == id;
-    auto inset = Rect{r.left, r.top + 3, r.right, r.bottom - 3};
-    if (selected) {
-        bool preset = id >= Balanced && id <= Local;
-        canvas.fill(inset, ui.highContrast ? ui.primary : preset ? ui.selected : ui.dark ? ui.border : ui.surface, 6);
-        if (!ui.highContrast) canvas.outline(inset, preset ? ui.accent : ui.border, 6);
-    } else if (hover == id) canvas.fill(inset, pressed == id ? ui.pressed : ui.hover, 6);
-    canvas.center(name, inset, 13, !selected ? ui.muted : ui.highContrast ? ui.primaryInk : ui.ink, selected);
-    homeButton(id, r, 6, name);
+void Window::drawChoices(Marker& marker, std::initializer_list<Choice> choices) {
+    if (!choices.size()) return;
+    const auto selected = selectedChoice(choices.begin()->id);
+    const auto current = std::ranges::find(choices, selected, &Choice::id);
+    if (current == choices.end()) return;
+    for (const auto& [id, r, name] : choices) {
+        if (hover == id && id != selected)
+            canvas.fill({r.left, r.top + 3, r.right, r.bottom - 3}, pressed == id ? ui.pressed : ui.hover, 6);
+    }
+    const auto r = current->bounds;
+    const Rect inset{follow(marker.left, r.left), r.top + 3, follow(marker.right, r.right), r.bottom - 3};
+    const bool preset = selected >= Balanced && selected <= Local;
+    canvas.fill(inset, ui.highContrast ? ui.primary : preset ? ui.selected : ui.dark ? ui.border : ui.surface, 6);
+    if (!ui.highContrast) canvas.outline(inset, preset ? ui.accent : ui.border, 6);
+    for (const auto& [id, bounds, name] : choices) {
+        const auto color = id != selected ? ui.muted : ui.highContrast ? ui.primaryInk : ui.ink;
+        canvas.center(name, bounds, 13, color, id == selected);
+        homeButton(id, bounds, 6, name);
+    }
 }
 
 void Window::drawUseRecommendation(float y) {
@@ -615,8 +697,10 @@ void Window::drawConnectionModes() {
         if (ui.highContrast) c.outline(bounds, ui.border, 8);
     };
     group(side, 128);
-    drawChoice(StandardMode, box(side + 3, 128, 168, 36), tr(L"共享原屏", L"Share Mac screen"));
-    drawChoice(VirtualDisplay, box(side + 171, 128, 168, 36), tr(L"虚拟屏幕", L"Virtual display"));
+    drawChoices(displayMark, {
+        {StandardMode, box(side + 3, 128, 168, 36), tr(L"共享原屏", L"Share Mac screen")},
+        {VirtualDisplay, box(side + 171, 128, 168, 36), tr(L"虚拟屏幕", L"Virtual display")}
+    });
 
     auto toggle = box(side + 240, 92, 102, 34);
     const auto toggleName = customizeModes ? tr(L"收起", L"Collapse") : tr(L"自定义", L"Customize");
@@ -632,8 +716,10 @@ void Window::drawConnectionModes() {
     if (virtualSession()) {
         c.label(tr(L"传输方式", L"Transport"), box(side, 171, 74, 36), 14, ui.ink);
         group(start, 171);
-        drawChoice(TcpVirtual, box(start + 3, 171, 130, 36), tr(L"兼容 TCP", L"Compatible TCP"));
-        drawChoice(HighPerformance, box(start + 133, 171, 130, 36), tr(L"高性能 UDP", L"High perf. UDP"));
+        drawChoices(transportMark, {
+            {TcpVirtual, box(start + 3, 171, 130, 36), tr(L"兼容 TCP", L"Compatible TCP")},
+            {HighPerformance, box(start + 133, 171, 130, 36), tr(L"高性能 UDP", L"High perf. UDP")}
+        });
     } else {
         c.label(tr(L"查看 Mac 现有桌面，使用 TCP，无声音。", L"Current Mac desktop over TCP, without audio."),
                 box(side, 171, sideWidth, 36), 13, ui.muted);
@@ -642,9 +728,11 @@ void Window::drawConnectionModes() {
     c.label(tr(L"画面预设", L"Picture"), box(side, 214, 74, 36), 14, ui.ink);
     group(start, 214);
     const float first = chinese ? 86.f : 76.f, last = chinese ? 86.f : 64.f;
-    drawChoice(Balanced, box(start + 3, 214, first, 36), tr(L"均衡", L"Balanced"));
-    drawChoice(Bandwidth, box(start + 3 + first, 214, 260 - first - last, 36), tr(L"省流量", L"Low bandwidth"));
-    drawChoice(Local, box(side + sideWidth - 3 - last, 214, last, 36), tr(L"局域网", L"LAN"));
+    drawChoices(qualityMark, {
+        {Balanced, box(start + 3, 214, first, 36), tr(L"均衡", L"Balanced")},
+        {Bandwidth, box(start + 3 + first, 214, 260 - first - last, 36), tr(L"省流量", L"Low bandwidth")},
+        {Local, box(side + sideWidth - 3 - last, 214, last, 36), tr(L"局域网", L"LAN")}
+    });
     auto detail = choice == Profile::Bandwidth ? tr(L"自动调整分辨率，上传最高约 4 Mb/s。", L"Adaptive. Upload up to ~4 Mb/s.") :
                   choice == Profile::Local ? tr(L"优先无损画质，适合高速网络。", L"Prefer lossless on a fast network.") :
                   tr(L"自动调整画质，适合日常办公。", L"Adaptive quality for everyday work.");

@@ -4,7 +4,18 @@
 
 ## 简体中文
 
-截至 2026 年 12 月 30 日，以下测试使用同一台 M6 Mac mini。系统更新前后的记录分开列出。欢迎[反馈其他机型或连接问题](https://github.com/chenhm26/CorgiDesk/discussions/2)。请注明应用版本、电脑系统、Mac 机型、连接方式和实际结果。经同意后匿名整理，社区反馈与项目实测分开列出。
+截至 2026 年 12 月 30 日，以下真机测试使用同一台 M6 Mac mini。系统更新前后的记录分开列出。欢迎[反馈其他机型或连接问题](https://github.com/chenhm26/CorgiDesk/discussions/2)。请注明应用版本、电脑系统、Mac 机型、连接方式和实际结果。经同意后匿名整理，社区反馈与项目实测分开列出。
+
+### Linux 实测
+
+2026 年 12 月 31 日，在隔离环境中测试了 Linux x86_64 beta.34。**公开 beta.33 的 AppImage 在 Ubuntu 22.04 上仍会因缺少 GLIBC_2.36 而退出。**
+
+| 测试 | beta.34 结果 |
+| --- | --- |
+| 断网启动 | 同一份 AppImage 在 Ubuntu 22.04、Ubuntu 24.04 和 Debian 12 上均显示了完整的连接页。使用普通用户和 `--appimage-extract-and-run` 解包运行，没有测试 FUSE 挂载。 |
+| 副屏传输 | 在模拟的 100% 主屏与 150% 副屏上，会话留在副屏时，即使访达选区未变化，文件管理器也会正常关闭。本机剪贴板的图片保留，随后传图和中文文件往返通过。 |
+
+[首页动图](README.zh-CN.md)取自 beta.34 的 Windows 和 Linux 客户端。两段操作分别连接模拟 Mac。Windows 片段用输入法测试事件输入「湖边集合」，左 Ctrl + S 发出 Command + S，模拟端保存的文稿包含这四个字。Linux 片段取回照片并粘贴到 Inkscape 海报中，保存后读出的照片与原图逐像素一致。分屏、按键提示和照片移动用于说明操作。以上测试未覆盖真实 Mac、实体双屏、硬件解码、音频设备或真机帧率。
 
 ### 公开版连接记录
 
@@ -110,6 +121,17 @@ beta.31 的帧率取「连接详情 → Windows 已绘制」增量除以时间�
 ## English
 
 As of 30 December 2026, we have tested one M6 Mac mini. We list each macOS version separately. [Report another setup or a failed connection](https://github.com/chenhm26/CorgiDesk/discussions/2). Include the app version, operating systems, Mac model, connection type and outcome. With permission, we'll summarize reports anonymously and separate them from our own tests.
+
+### Linux tests
+
+On 31 December 2026 we tested Linux x86_64 beta.34 in isolation. **The public beta.33 AppImage still fails on Ubuntu 22.04 because it requires GLIBC_2.36.**
+
+| Check | beta.34 result |
+| --- | --- |
+| Offline startup | The same AppImage displayed the connection screen on Ubuntu 22.04, Ubuntu 24.04 and Debian 12. We ran it as a regular user with `--appimage-extract-and-run`. FUSE mounting was untested. |
+| File transfers on a second display | We used virtual displays at 100% and 150% scaling. With the session on the second display, the file manager closed when the Finder selection stayed the same. The local clipboard kept its image. We then transferred an image and sent and retrieved a file with a Chinese name. |
+
+The [homepage demo](README.md) shows the beta.34 Windows and Linux clients in separate sessions with a simulated Mac. Simulated Windows input method events entered four Chinese characters. Left Ctrl + S sent Command + S, and the saved document contained the four characters. On Linux, we retrieved a photo and pasted it into an Inkscape poster. The embedded photo matched the original pixel for pixel after saving. The split view, key prompts and moving photo illustrate the steps. These tests did not cover a physical Mac, dual-monitor hardware, hardware decoding, audio devices or real-world frame rates.
 
 ### Public build connection checks
 

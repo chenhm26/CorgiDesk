@@ -29,9 +29,11 @@ static void exercise(int port, const std::string& mode, const std::function<void
                                 mode == "display_paste" || resizing;
     config.highPerformance = mode.starts_with("media");
     config.tcpVirtual = mode.starts_with("tcp_");
+    if (mode == "tcp_virtual" || mode == "media_resize") config.monitorHz = 120;
+    if (mode == "tcp_resize_timeout" || mode == "media_compact") config.monitorHz = 30;
     if (config.highPerformance) config.endpoint.host = L"127.0.0.2";
     config.profile = mode == "full" ? Profile::Local : Profile::Bandwidth;
-    if (mode == "tcp_pacing") config.profile = Profile::Balanced;
+    if (mode == "tcp_pacing" || mode == "display_mirror") config.profile = Profile::Balanced;
     Session session(std::move(config), [] {});
     if (mode.starts_with("media")) {
         CHECK(session.muted);
@@ -195,6 +197,7 @@ static void exercise(int port, const std::string& mode, const std::function<void
         waitFor(updates + 2);
         auto single = session.picture();
         CHECK(!single.selected && !single.canSelect && single.screens.size() == 1);
+        CHECK(!single.canScale); // This peer did not advertise remote scaling.
         session.presented(session.frames.read([](int w, int h, const uint32_t* pixels, const auto&) {
             CHECK(w == 16 && h == 8);
             CHECK(std::all_of(pixels, pixels + w * h, [](auto pixel) { return pixel == 0xff0000; }));
@@ -639,6 +642,21 @@ static void exercise(int port, const std::string& mode, const std::function<void
         while (!session.done() && std::chrono::steady_clock::now() < limit)
             std::this_thread::sleep_for(1ms);
         CHECK(session.done());
+        session.stop();
+        return;
+    }
+    if (mode == "display_mirror") {
+        auto menu = session.picture();
+        CHECK(!menu.canSelect && menu.screens.size() == 1 && !menu.selected);
+        CHECK(menu.canScale);
+        session.limitPicture(1280);
+        waitFor(2);
+        CHECK(session.picture().scaled);
+        paint();
+        session.pointer({100, 100}, 0);
+        session.limitPicture(0);
+        waitFor(3);
+        CHECK(!session.picture().scaled);
         session.stop();
         return;
     }

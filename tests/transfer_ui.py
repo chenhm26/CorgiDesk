@@ -467,6 +467,9 @@ def exercise(proc, server, folder):
         # idle probe may precede the next file and must get its own reply.
         assert packet(10) == pack(">BB4H", 3, 0, 0, 0, 1, 1)
         picture()
+        pending = snapshot(window, "transfer-waiting")
+        blue, _, red = pending(width // 2, height - round(38 * scale))
+        assert red > blue, "A full progress bar must still indicate that the Mac has not confirmed"
         acknowledge(first)
         tx, destination = message(2)
         assert tx != first
@@ -479,6 +482,19 @@ def exercise(proc, server, folder):
         assert message(104) == (tx, bytes(4))
         acknowledge(tx)
         picture()
+        wait_for(lambda: snapshot(window, None)(*meter) == idle)
+        time.sleep(.2)
+        completed = snapshot(window, "transfer-confirmed")
+        # The peer paints black. The check mark appears only after the last receipt.
+        def has_check(pixel):
+            for y in range(height - round(59 * scale), height - round(33 * scale)):
+                for x in range(width // 2 - round(355 * scale), width // 2):
+                    blue, green, red = pixel(x, y)
+                    if green > max(blue, red) + 20:
+                        return True
+            return False
+
+        assert not has_check(pending) and has_check(completed)
         menu_items(window, "transfer", select=65)
         browse(transfer_dialog(window))
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(window, 101)))

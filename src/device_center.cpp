@@ -102,6 +102,7 @@ void Window::leaveDevices() {
 }
 
 void Window::showDevices(Id page, bool restore) {
+    cancelCheck();
     leaveDevices();
     macList = userHelp = filteredOut = false;
     if (restore && workspace.lastDevicePage) page = Id(workspace.lastDevicePage);
@@ -167,8 +168,22 @@ Window* Window::deviceSession(std::wstring_view endpoint) const {
     return match;
 }
 
+const wchar_t* Window::checkTitle(ScreenCheck result) const {
+    switch (result) {
+    case ScreenCheck::Pending: return tr(L"正在检查地址、端口和屏幕共享…", L"Checking address, port and Screen Sharing…");
+    case ScreenCheck::Ready: return tr(L"收到 Mac 屏幕共享响应", L"Mac Screen Sharing responded");
+    case ScreenCheck::UnknownHost: return tr(L"找不到主机", L"Host not found");
+    case ScreenCheck::Unreachable: return tr(L"无法连接到这个端口", L"Could not reach this port");
+    case ScreenCheck::TimedOut: return tr(L"响应超时", L"Response timed out");
+    case ScreenCheck::Incompatible: return tr(L"服务不兼容", L"Incompatible service");
+    case ScreenCheck::Closed: return tr(L"对方提前断开", L"Connection closed early");
+    default: return tr(L"无法完成测试", L"Check unavailable");
+    }
+}
+
 void Window::showCheck(HWND d, const std::wstring& target, ScreenCheck result) const {
-    auto show = [&](const wchar_t* title, const wchar_t* next) {
+    const auto title = checkTitle(result);
+    auto show = [&](const wchar_t* next) {
         if (target.empty()) {
             SetDlgItemTextW(d, 402, (std::wstring(title) + L"\r\n" + next).c_str());
             return;
@@ -178,8 +193,7 @@ void Window::showCheck(HWND d, const std::wstring& target, ScreenCheck result) c
     };
     switch (result) {
     case ScreenCheck::Pending:
-        return show(tr(L"正在检查地址、端口和屏幕共享…", L"Checking address, port and Screen Sharing…"),
-                    tr(L"可随时取消。", L"You can cancel at any time."));
+        return show(tr(L"可随时取消。", L"You can cancel at any time."));
     case ScreenCheck::Ready:
         if (!target.empty() && hasAdvice()) {
             auto summary = std::wstring(tr(L"服务响应 ", L"Service response ")) + std::to_wstring(*advice.responseMs) + L" ms";
@@ -193,38 +207,45 @@ void Window::showCheck(HWND d, const std::wstring& target, ScreenCheck result) c
                           L"\r\n\r\n本次未测试带宽、账号权限或 UDP。",
                           L"\r\n\r\nCheck the address, then enter your Mac short name and password. Run whoami in Terminal to find your short name."
                           L"\r\n\r\nBandwidth, account access and UDP were not tested.");
-            return show(tr(L"收到 Mac 屏幕共享响应", L"Mac Screen Sharing responded"), summary.c_str());
+            return show(summary.c_str());
         }
-        return show(tr(L"收到 Mac 屏幕共享响应", L"Mac Screen Sharing responded"),
-                    tr(L"核对地址后，返回填写短用户名和 Mac 登录密码。在 Mac 终端运行 whoami 可查看短用户名。\r\n\r\n本次未检查账号权限或高性能模式的 UDP 连接。",
-                       L"Check the address, then go back and enter your Mac short name and login password. Run whoami in Terminal on the Mac to see the short name.\r\n\r\nAccount access and High Performance UDP were not tested."));
+        return show(tr(L"核对地址后，返回填写短用户名和 Mac 登录密码。在 Mac 终端运行 whoami 可查看短用户名。\r\n\r\n本次未检查账号权限或高性能模式的 UDP 连接。",
+                        L"Check the address, then go back and enter your Mac short name and login password. Run whoami in Terminal on the Mac to see the short name.\r\n\r\nAccount access and High Performance UDP were not tested."));
     case ScreenCheck::UnknownHost:
-        return show(tr(L"找不到主机", L"Host not found"),
-                    tr(L"检查主机名，或填入 Mac 当前的 IP 地址。跨网时请先连上可信 VPN。",
-                       L"Check the name or use the Mac’s current IP address. If you are away, connect to a trusted VPN first."));
+        return show(tr(L"检查主机名，或填入 Mac 当前的 IP 地址。跨网时请先连上可信 VPN。",
+                        L"Check the name or use the Mac’s current IP address. If you are away, connect to a trusted VPN first."));
     case ScreenCheck::Unreachable:
-        return show(tr(L"无法连接到这个端口", L"Could not reach this port"),
-                    tr(L"核对地址和端口（默认 5900）。请唤醒 Mac，在「系统设置 → 通用 → 共享」检查屏幕共享。",
-                       L"Check the address and port (default 5900). Wake the Mac and check Screen Sharing in System Settings → General → Sharing."));
+        return show(tr(L"核对地址和端口（默认 5900）。请唤醒 Mac，在「系统设置 → 通用 → 共享」检查屏幕共享。",
+                        L"Check the address and port (default 5900). Wake the Mac and check Screen Sharing in System Settings → General → Sharing."));
     case ScreenCheck::TimedOut:
-        return show(tr(L"响应超时", L"Response timed out"),
-                    tr(L"请唤醒 Mac，检查两台电脑能否互访。访客 Wi-Fi 可能禁止设备互访。也请检查屏幕共享和防火墙。",
-                       L"Wake the Mac. Guest Wi-Fi can isolate devices. Check network access, Screen Sharing and the firewall."));
+        return show(tr(L"请唤醒 Mac，检查两台电脑能否互访。访客 Wi-Fi 可能禁止设备互访。也请检查屏幕共享和防火墙。",
+                        L"Wake the Mac. Guest Wi-Fi can isolate devices. Check network access, Screen Sharing and the firewall."));
     case ScreenCheck::Incompatible:
-        return show(tr(L"服务不兼容", L"Incompatible service"),
-                    tr(L"端口可达，收到的响应与 Mac 原生屏幕共享不符。请核对设备及端口，切勿在此地址输入密码。",
-                       L"The port responded with a different protocol. Check the Mac and port before entering a password."));
+        return show(tr(L"端口可达，收到的响应与 Mac 原生屏幕共享不符。请核对设备及端口，切勿在此地址输入密码。",
+                        L"The port responded with a different protocol. Check the Mac and port before entering a password."));
     case ScreenCheck::Closed:
-        return show(tr(L"对方提前断开", L"Connection closed early"),
-                    tr(L"没有收到完整的屏幕共享响应。请核对端口、共享设置和 VPN 连接后重试。",
-                       L"No complete Screen Sharing response. Check the port, sharing settings and VPN before retrying."));
+        return show(tr(L"没有收到完整的屏幕共享响应。请核对端口、共享设置和 VPN 连接后重试。",
+                        L"No complete Screen Sharing response. Check the port, sharing settings and VPN before retrying."));
     case ScreenCheck::Error:
-        return show(tr(L"无法完成测试", L"Check unavailable"),
-                    tr(L"请检查本机网络状态，稍后重试。", L"Check this PC’s network and try again later."));
+        return show(tr(L"请检查本机网络状态，稍后重试。", L"Check this PC’s network and try again later."));
     }
 }
 
+void Window::cancelCheck() {
+    if (!probe) return;
+    KillTimer(hwnd, checkTimer);
+    probe.reset();
+    if (focus == CheckDetails || focus == CancelTest) focus = TestConnection;
+    nameFields();
+    redraw();
+}
+
 void Window::testConnection() {
+    if (session || devicePage || filteredOut) return;
+    if (checkingService()) return cancelCheck();
+    if (historyOpen) setHistory(false);
+    error.clear();
+    invalidField = Empty;
     const auto hostText = getText(address);
     const auto endpoint = parseEndpoint(hostText);
     if (!endpoint) {
@@ -233,69 +254,90 @@ void Window::testConnection() {
         SetFocus(address);
         return;
     }
-    const auto network = workspace.network.current();
-    const auto target = fullAddress(hostText);
-    uint64_t elapsed{};
-    std::atomic<ScreenCheck> result{ScreenCheck::Pending};
-    std::jthread worker;
-    Dialog panel{Dialog::Target, chinese, tr(L"测试连接", L"Test connection")};
+    auto& check = probe.emplace();
+    check.network = workspace.network.current();
+    check.address = hostText;
+    advice.responseMs.reset();
+    focus = TestConnection;
+    SetFocus(hwnd);
+    revealHome(TestConnection);
+    nameFields();
+    redraw();
+    if (!SetTimer(hwnd, checkTimer, 50, nullptr)) {
+        cancelCheck();
+        error = tr(L"无法启动连接测试。", L"Could not start the connection check.");
+        return;
+    }
+    try {
+        check.worker = std::jthread([&check, peer = *endpoint](std::stop_token stop) {
+            check.reply = checkScreenSharing(peer, stop, &check.elapsed);
+        });
+    } catch (const std::system_error&) {
+        check.reply = ScreenCheck::Error;
+        pollCheck();
+    }
+}
+
+void Window::pollCheck() {
+    if (!checkingService()) return;
+    if (workspace.network.current() != probe->network || getText(address) != probe->address) {
+        cancelCheck();
+        error = tr(L"目标或网络已变化，请重新测试。", L"Target or network changed. Test again.");
+        return;
+    }
+    const auto status = probe->reply.load();
+    if (status == ScreenCheck::Pending) {
+        if (motion) redraw();
+        return;
+    }
+    KillTimer(hwnd, checkTimer);
+    probe->status = status;
+    if (focus == CancelTest) focus = TestConnection;
+    nameFields();
+    if (status == ScreenCheck::Ready) {
+        advice = {probe->network, probe->elapsed, advice.network == probe->network && advice.slowUpdates};
+        playIcon(TestConnection);
+        // Never redirect typing if the user already moved to another field.
+        if (focus == TestConnection && current() && GetFocus() == hwnd) focusNextLoginField();
+    }
+    redraw();
+}
+
+void Window::checkDetails() {
+    if (!probe || checkingService()) return;
+    const auto target = fullAddress(probe->address);
+    const auto status = probe->status;
+    const bool ready = status == ScreenCheck::Ready;
     auto changed = [&] {
-        return getText(address) != hostText || network != workspace.network.current();
+        return !probe || probe->network != workspace.network.current() || fullAddress(getText(address)) != target;
     };
-    auto start = [&](HWND d) {
-        EnableWindow(GetDlgItem(d, IDOK), FALSE);
-        SetDlgItemTextW(d, IDOK, tr(L"重新测试", L"Test again"));
-        SetDlgItemTextW(d, IDCANCEL, tr(L"取消", L"Cancel"));
-        showCheck(d, target, ScreenCheck::Pending);
-        advice.responseMs.reset();
-        result = ScreenCheck::Pending;
-        try {
-            worker = std::jthread([&result, &elapsed, peer = *endpoint](std::stop_token stop) {
-                result = checkScreenSharing(peer, stop, &elapsed);
-            });
-        } catch (const std::system_error&) {
-            result = ScreenCheck::Error;
-        }
-    };
+    if (changed()) return cancelCheck();
+    Dialog panel{Dialog::Target, chinese, tr(L"测试连接", L"Test connection")};
     panel.initialize = [&](HWND d) {
+        showCheck(d, target, status);
         SetDlgItemTextW(d, 405, tr(L"仅检查服务响应，不发送账号或密码。无法核验 Mac 身份。",
             L"This check sends no credentials. It cannot verify the Mac’s identity."));
-        start(d);
+        if (ready) {
+            SetDlgItemTextW(d, IDOK, !GetWindowTextLengthW(username) ? tr(L"返回填写账号", L"Enter user") :
+                !useSaved && !GetWindowTextLengthW(password) ? tr(L"返回填写密码", L"Enter password") :
+                tr(L"返回连接页", L"Continue"));
+            ShowWindow(GetDlgItem(d, IDCANCEL), SW_HIDE);
+            SendMessageW(d, DM_SETDEFID, IDOK, 0);
+        } else {
+            SetDlgItemTextW(d, IDOK, tr(L"重新测试", L"Test again"));
+            SetDlgItemTextW(d, IDCANCEL, tr(L"返回", L"Back"));
+        }
     };
     panel.tick = [&](HWND d) {
-        if (changed()) {
-            EndDialog(d, IDCANCEL);
-            return;
-        }
-        const auto status = result.load();
-        if (status == ScreenCheck::Pending || IsWindowEnabled(GetDlgItem(d, IDOK))) return;
-        if (status == ScreenCheck::Ready) {
-            advice = {network, elapsed, advice.network == network && advice.slowUpdates};
-            SetDlgItemTextW(d, IDOK, !GetWindowTextLengthW(username) ? tr(L"返回填写账号", L"Enter user") :
-                !GetWindowTextLengthW(password) ? tr(L"返回填写密码", L"Enter password") : tr(L"返回连接页", L"Continue"));
-        }
-        showCheck(d, target, status);
-        EnableWindow(GetDlgItem(d, IDOK), TRUE);
-        if (status == ScreenCheck::Ready) {
-            // Both buttons would return to the next field. Keep a single action
-            // and support Enter without starting a login.
-            auto cancel = GetDlgItem(d, IDCANCEL);
-            if (GetFocus() == cancel) SetFocus(GetDlgItem(d, IDOK));
-            SendMessageW(d, DM_SETDEFID, IDOK, 0);
-            ShowWindow(cancel, SW_HIDE);
-        } else SetDlgItemTextW(d, IDCANCEL, tr(L"返回", L"Back"));
+        if (changed()) EndDialog(d, IDCANCEL);
     };
-    panel.command = [&](HWND d, int id, int) {
-        if (id != IDOK) return false;
-        if (IsWindowEnabled(GetDlgItem(d, IDOK)) && !changed()) {
-            if (result == ScreenCheck::Ready) EndDialog(d, IDOK);
-            else start(d);
-        }
-        return true;
-    };
-    if (panel.show(hwnd) == -1) error = tr(L"无法打开连接测试。", L"Cannot open the connection check.");
-    if (changed()) error = tr(L"目标或网络已变化，请重新测试。", L"Target or network changed. Test again.");
-    else if (result == ScreenCheck::Ready) focusNextLoginField();
+    auto choice = panel.show(hwnd);
+    if (changed()) cancelCheck();
+    else if (choice == -1) error = tr(L"无法打开测试详情。", L"Cannot open test details.");
+    else if (choice == IDOK) {
+        if (ready) focusNextLoginField();
+        else testConnection();
+    }
 }
 
 void Window::checkDevices() {
@@ -453,6 +495,8 @@ void Window::focusNextLoginField() {
 }
 
 void Window::filterHome() {
+    if (checkingService()) cancelCheck();
+    selectedRow = {};
     cancelLookup();
     rows = devices.homeRows(history);
     auto query = getText(homeSearch);
@@ -485,6 +529,7 @@ void Window::listMacs(bool preselect, bool refresh) {
     auto index = preselect ? size_t{} : size_t(chosen - items.begin());
     leaveDevices();
     rows = std::move(items);
+    selectedRow = {};
     rowOffset = index / 4 * 4;
     macList = true;
     if (preselect) SetWindowTextW(homeSearch, L"");

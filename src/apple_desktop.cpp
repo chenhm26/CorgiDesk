@@ -110,6 +110,7 @@ Result Desktop::layout(Buffer& in) {
     picture.selected = selected == UINT32_MAX ? 0 : selected;
     singleDisplay = count == 1;
     scale = 1;
+    double mainScale = 0;
     for (int i = 0; i < count; ++i) {
         in.skip(8);
         uint64_t value = uint64_t(in.readU32()) << 32;
@@ -126,6 +127,7 @@ Result Desktop::layout(Buffer& in) {
             if (factor >= 0.0625 && factor <= 1.0) scale = factor;
         }
         if ((flags & 2) && !(flags & 1)) continue; // Mirror of an existing display.
+        if (flags & 1) mainScale = factor;
         if (!id || id == UINT32_MAX || bottom <= top || right <= left ||
             std::ranges::any_of(picture.screens, [id](auto& s) { return s.id == id; })) {
             valid = false;
@@ -135,6 +137,13 @@ Result Desktop::layout(Buffer& in) {
     }
     valid = valid && (!picture.selected ||
         std::ranges::find(picture.screens, picture.selected, &Picture::Screen::id) != picture.screens.end());
+    // A primary with only mirrors still has one coordinate space. A
+    // mirror's own scale must not affect input or the next scale request.
+    if (!virtualDisplay && valid && !singleDisplay && !picture.selected &&
+        picture.screens.size() == 1 && mainScale >= 0.0625 && mainScale <= 1.0) {
+        singleDisplay = true;
+        scale = mainScale;
+    }
     if (!identifiable || !valid || previous != picture.screens) ++layoutRevision;
     identifiable = valid && !virtualDisplay && picture.screens.size() >= 2;
     return Result::Layout;

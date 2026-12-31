@@ -5,12 +5,13 @@ import tempfile
 import time
 
 from apple_desktop import pushing, read, rect, update, virtual_display
+from connection_ui import check_details, wait_for_check
 from device_states_ui import no_checks
 from devices_ui import button, click
 from history_ui import endpoint, viewer
 from loopback import listener
 from reuse_ui import review
-from ui_smoke import (WM_LBUTTONDOWN, WM_LBUTTONUP, fill, home_click, menu_items, owned_dialog, paint_controls,
+from ui_smoke import (WM_LBUTTONDOWN, WM_LBUTTONUP, fill, home_click, menu_items, paint_controls,
                       send, size, snapshot, user, value_of, wait_for, wait_for_desktop)
 
 
@@ -27,7 +28,8 @@ def check(win, server, delay=.22, low=True, capture="recommend-probe"):
         time.sleep(delay)
         sock.sendall(b"RFB 003.889\n")
         assert not sock.recv(1), "A service check must send no application data"
-    panel = owned_dialog(win, 402)
+    wait_for_check(win, "收到 Mac 屏幕共享响应", "Mac Screen Sharing responded")
+    panel = check_details(win)
     wait_for(lambda: user.IsWindowEnabled(user.GetDlgItem(panel, 1)))
     text = value_of(user.GetDlgItem(panel, 402))
     expected = ("省流量", "Low bandwidth") if low else ("均衡", "Balanced")
@@ -89,12 +91,12 @@ def selection(folder, server, other):
         verify(win, True)
         # An incompatible response on retest must invalidate the old advice.
         click(win, 166, 151)
-        panel = owned_dialog(win, 402)
         with closing(other.accept()[0]) as sock:
             sock.settimeout(3)
             sock.sendall(b"RFB 003.008\n")
             assert not sock.recv(1)
-        wait_for(lambda: user.IsWindowEnabled(user.GetDlgItem(panel, 1)))
+        wait_for_check(win, "服务不兼容", "Incompatible service")
+        panel = check_details(win)
         assert user.IsWindowVisible(user.GetDlgItem(panel, 2)), "A failed check still offers Back"
         button(panel, 2)
         verify(win, False)

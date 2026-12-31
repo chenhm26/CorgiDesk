@@ -4,6 +4,15 @@
 
 namespace fit {
 
+inline constexpr unsigned minimumVirtualHz = 60;
+
+// Use the local monitor at connection time. Unknown rates and 59.94 Hz
+// displays still request the 60 Hz baseline.
+inline unsigned virtualDisplayHz(double monitorHz) {
+    if (!(monitorHz >= minimumVirtualHz && monitorHz <= UINT16_MAX)) return minimumVirtualHz;
+    return static_cast<unsigned>(std::round(monitorHz));
+}
+
 struct DisplayMode {
     Point pixels{}, logical{};
     bool operator==(const DisplayMode&) const = default;

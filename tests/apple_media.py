@@ -108,7 +108,7 @@ def reordered_video(video, peer, key):
         return
 
 
-def display_request(rfb, dynamic=True):
+def display_request(rfb, dynamic=True, expected_hz=None):
     kind, n = unpack(">HH", read(rfb, 4))
     assert (kind, n) == (0x1d00, 192), (kind, n)
     body = read(rfb, n)
@@ -116,7 +116,9 @@ def display_request(rfb, dynamic=True):
     assert body[130:138] == pack(">II", int(dynamic), 4)
     assert body[146:164] == pack(">IIIIH", 3840, 2160, 0, 0, 1)
     w, h, lw, lh, fps, flags = unpack(">IIIIdI", body[164:])
-    assert fps == 30 and not flags
+    assert fps >= 60 and not flags, (fps, flags)
+    if expected_hz is not None:
+        assert fps == expected_hz, (fps, expected_hz)
     return w, h, lw, lh
 
 
@@ -148,7 +150,7 @@ def renegotiate(rfb, layout_message, previous, reply, encodings):
     return key
 
 
-def resize_video(rfb, video, peer, key, reply, encodings, compact):
+def resize_video(rfb, video, peer, key, reply, encodings, compact, hz):
     # One synthetic red x264 IDR at 800x600, including SPS/PPS. Height has
     # macroblock padding. No FFmpeg installation is needed by the viewer or tests.
     red = b64decode("eAAXZ2QQH6y4GQJvy4CIAAADAAgAAAMB4CAABmjuDxMhMACQZYiEBXOf/uzPfgU2aOYvw/FFc458deOY06aG"
@@ -156,7 +158,7 @@ def resize_video(rfb, video, peer, key, reply, encodings, compact):
                     "wAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwGz")
     for request, actual in [((800, 600, 400, 300), (800, 600, 400, 300)),
                             ((640, 480, 640, 480), (64, 48, 64, 48))]:
-        assert display_request(rfb) == request
+        assert display_request(rfb, expected_hz=hz) == request
         message = compact_layout(*actual) if compact else display_layout(*actual)
         previous, key = key, renegotiate(rfb, message, key, reply, encodings)
         send(video, peer, previous, 123, 1, red)
@@ -179,7 +181,7 @@ def resize_video(rfb, video, peer, key, reply, encodings, compact):
         else:
             for index, unit in enumerate(picture(True)):
                 send(video, peer, key, 123, index + 1, unit, index == 2)
-    assert display_request(rfb) == (960, 540, 960, 540)
+    assert display_request(rfb, expected_hz=hz) == (960, 540, 960, 540)
     # A missing layout leaves the old desktop usable without automatic retries.
     assert read(rfb, 6) == pack(">BBHH", 5, 0, 63, 47)
 
@@ -204,7 +206,10 @@ def exercise(conn, mode, displayed=None):
     assert config[130:138] == pack(">II", 1, 4) and len(config) == 192
     w, h, lw, lh, fps, flags = unpack(">IIIIdI", config[164:])
     assert (w, h) in [(1280, 720), (1600, 900), (1920, 1080)]
-    assert (w, h, 30, 0) == (lw, lh, fps, flags)
+    assert (w, h, 0) == (lw, lh, flags)
+    assert fps >= 60, fps
+    if resizing:
+        assert fps == (120 if mode == "media_resize" else 60), fps
 
     def encodings():
         kind, count = unpack(">HH", read(rfb, 4))
@@ -294,7 +299,7 @@ def exercise(conn, mode, displayed=None):
             send(video, video_peer, key, pt, 65534 + index, units[index], index == 2)
         if resizing:
             conn.settimeout(9)
-            resize_video(rfb, video, video_peer, key, reply, encodings, mode == "media_compact")
+            resize_video(rfb, video, video_peer, key, reply, encodings, mode == "media_compact", fps)
             return
         if mode == "media_retina":
             # Synthetic blue 1600x900 IDR. Change the logical dimensions

@@ -7,80 +7,117 @@ import sys
 import tempfile
 import time
 
+from access_ui import accessible
 from apple_desktop import encodings, pushing
 from apple_peer import FRAME, message
 from devices_ui import button, click
 from loopback import handshake, listener, read, secure_desktop
 from ui_smoke import (WM_LBUTTONDOWN, WM_LBUTTONUP, check_dialog, fill, find_viewer,
-                      home_click, key, menu_items, owned_dialog, quiet_environment, send,
+                      home_click, key, menu_items, owned_dialog, paint_controls, quiet_environment, send,
                       size, snapshot, user, value_of, wait_for, wait_for_desktop, wait_for_keyboard)
 from ui_viewer import launch_viewer
+
+
+def wait_for_check(window, zh, en):
+    field = user.GetDlgItem(window, 101)
+
+    def result():
+        name = accessible(field)[0]
+        return name if zh in name or en in name else None
+
+    name = wait_for(result)
+    assert user.IsWindowEnabled(window), "A check must leave the connection form usable"
+    assert "private-" not in name and "secret" not in name
+    paint_controls(window)
+
+
+def check_details(window):
+    click(window, 528, 500)
+    return owned_dialog(window, 402)
 
 
 def check_before_login(window, field, server, target):
     # The only peer in this test is the local listener. No account is needed.
     fill(field(101), target)
+    paint_controls(window)
     click(window, 166, 151)
-    panel = owned_dialog(window, 402)
 
     def text(item):
         return value_of(user.GetDlgItem(panel, item))
 
     def finished(zh, en):
-        wait_for(lambda: user.IsWindowEnabled(user.GetDlgItem(panel, 1)))
-        assert zh in text(401) or en in text(401), text(401)
-        assert target in text(402)
-        assert "身份" in text(405) or "identity" in text(405)
+        wait_for_check(window, zh, en)
+        dialog = check_details(window)
+        heading = value_of(user.GetDlgItem(dialog, 401))
+        assert zh in heading or en in heading, heading
+        assert target in value_of(user.GetDlgItem(dialog, 402))
+        hint = value_of(user.GetDlgItem(dialog, 405))
+        assert "身份" in hint or "identity" in hint
+        return dialog
 
     with closing(server.accept()[0]) as sock:
         sock.settimeout(5)
         sock.sendall(b"RFB 003.")
-        time.sleep(0.15)
-        assert not user.IsWindowEnabled(user.GetDlgItem(panel, 1))
+        wait_for_check(window, "正在检查", "Checking")
+        snapshot(window, "preflight-pending")
         sock.sendall(b"889\n")
         assert not sock.recv(1), "A connection check sent data to the server"
-        finished("收到 Mac 屏幕共享响应", "Mac Screen Sharing responded")
+        wait_for_keyboard(field(102))
+        snapshot(window, "preflight-ok")
+        panel = finished("收到 Mac 屏幕共享响应", "Mac Screen Sharing responded")
         assert text(1) in ("返回填写账号", "Enter user")
-        wait_for(lambda: not user.IsWindowVisible(user.GetDlgItem(panel, 2)))
+        assert not user.IsWindowVisible(user.GetDlgItem(panel, 2))
         wait_for_keyboard(user.GetDlgItem(panel, 1))
-        snapshot(panel, "preflight-ok")
-    # Exercise the modal default through its message loop. Enter must not submit the login form.
+        snapshot(panel, "preflight-details")
+    # Enter in the optional details window must never submit a login.
     assert user.PostMessageW(user.GetDlgItem(panel, 1), 0x100, 0x0d, 1)
     wait_for(lambda: not user.IsWindow(panel))
     wait_for_keyboard(field(102))
     click(window, 166, 151)
-    panel = owned_dialog(window, 402)
     with closing(server.accept()[0]) as sock:
         sock.sendall(b"RFB 003.008\n")
-        finished("服务不兼容", "Incompatible service")
+        wait_for_check(window, "服务不兼容", "Incompatible service")
+        snapshot(window, "preflight-incompatible")
+        panel = finished("服务不兼容", "Incompatible service")
         assert user.IsWindowVisible(user.GetDlgItem(panel, 2))
         assert text(1) in ("重新测试", "Test again")
         assert not sock.recv(1)
     button(panel, 1)
     with closing(server.accept()[0]) as sock:
         sock.sendall(b"RFB ")
-    finished("对方提前断开", "Connection closed early")
+    panel = finished("对方提前断开", "Connection closed early")
     button(panel, 1)
     with closing(server.accept()[0]) as sock:
-        finished("响应超时", "Response timed out")
+        panel = finished("响应超时", "Response timed out")
         assert not sock.recv(1)
     button(panel, 2)
     fill(field(102), "private-user")
     fill(field(103), "private-password")
+    # Hold the cancel button across the response. Its release must not become a login.
     click(window, 166, 151)
-    panel = owned_dialog(window, 402)
     with closing(server.accept()[0]) as sock:
-        sock.settimeout(2)
-        assert all("private-" not in text(i) for i in (401, 402, 405))
-        button(panel, 2)
-        assert not sock.recv(1), "Closing the check must cancel it promptly"
-    click(window, 166, 151)
-    panel = owned_dialog(window, 402)
-    with closing(server.accept()[0]) as sock:
-        # The disabled parent can still receive a programmatic edit.
-        fill(field(101), "127.0.0.1:5901" if target != "127.0.0.1:5901" else "127.0.0.1:5902")
-        wait_for(lambda: not user.IsWindow(panel))
+        wait_for_check(window, "正在检查", "Checking")
+        scale = size(window)[0] / 840
+        point = (round(514 * scale) << 16) | round(702 * scale)
+        send(window, WM_LBUTTONDOWN, 1, point)
+        sock.sendall(b"RFB 003.889\n")
         assert not sock.recv(1)
+        wait_for_check(window, "收到 Mac 屏幕共享响应", "Mac Screen Sharing responded")
+        send(window, WM_LBUTTONUP, 0, point)
+        assert not select.select([server], [], [], .2)[0], "Releasing cancel must never submit credentials"
+    for cancel in ("button", "escape", "edit"):
+        click(window, 166, 151)
+        with closing(server.accept()[0]) as sock:
+            sock.settimeout(2)
+            wait_for_check(window, "正在检查", "Checking")
+            if cancel == "button":
+                click(window, 166, 151)
+            elif cancel == "escape":
+                key(window, 0x1b)
+            else:
+                fill(field(101), "127.0.0.1:5901" if target != "127.0.0.1:5901" else "127.0.0.1:5902")
+            assert not sock.recv(1), "Cancellation or editing must close the check promptly"
+            assert " · " not in accessible(field(101))[0]
     assert not value_of(field(103))
     fill(field(101), "")
     fill(field(102), "")

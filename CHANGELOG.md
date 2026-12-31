@@ -1,5 +1,17 @@
 # 更新记录 / Changelog
 
+## 0.14.0-beta.34 · Linux 启动与副屏传输 / Linux startup and file transfers
+
+- Ubuntu 22.04 可以用 AppImage 打开连接页。Ubuntu 24.04 也请使用 AppImage，Debian 12 可选 AppImage 或 DEB。
+- 修复 Linux 在 150% 缩放的副屏上读取访达选区时文件管理器可能卡住的问题。没有新选区时，本机先前复制的内容会保留。
+- Windows 和 Linux 的兼容 TCP 与高性能 UDP 虚拟屏在连接时按本机显示器的刷新率申请，最低申请 60 Hz。实际帧率取决于 Mac、网络和解码能力。共享原屏沿用 Mac 的显示设置。
+- Windows 发送文件时会区分已传完数据和已收到 Mac 的确认。
+
+- The AppImage opens on Ubuntu 22.04. Use it on Ubuntu 24.04 too. Debian 12 supports both the AppImage and the DEB.
+- On Linux, the file manager could get stuck reading a Finder selection on a second display at 150% scale. It now closes when the selection is unchanged and preserves the local clipboard.
+- On Windows and Linux, Compatible TCP and High Performance UDP virtual displays request the local monitor’s refresh rate at connection time, with a minimum request of 60 Hz. Actual frame rates depend on the Mac, network and decoder. Screen sharing keeps the Mac’s display settings.
+- Windows distinguishes uploading the last byte from receiving confirmation from the Mac.
+
 ## 0.14.0-beta.33 · 切屏、复制与 Linux 文件传输 / Display switching, clipboard and Linux file transfers
 
 - Linux 可以收发文件和文件夹、查看各批传输、按项取消或重试。切换标签或把标签移到另一窗口时，原连接和授权会保留。

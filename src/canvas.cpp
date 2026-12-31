@@ -16,25 +16,32 @@ Canvas::Canvas() {
 
 void Canvas::forgetDesktop() {
     bitmap.Reset();
+    labels.clear();
+    missed.clear();
     dimensions = {};
 }
 
 void Canvas::reset() {
     bitmap.Reset();
+    missed.clear();
     appIcon.Reset();
     for (auto& image : homeImages) image.Reset();
     brush.Reset();
     target.Reset();
     screen.Reset();
+    print.Reset();
 }
 
 void Canvas::preparePrint(HDC dc, const RECT& area) {
     // RDP may omit a window's GPU surface from PrintWindow. Render the same
     // scene to the supplied device context without reading the desktop.
-    reset();
+    if (print) {
+        require(print->BindDC(dc, &area));
+        return;
+    }
+    if (screen) reset();
     auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
-    ComPtr<ID2D1DCRenderTarget> print;
     require(factory->CreateDCRenderTarget(&props, print.GetAddressOf()));
     require(print->BindDC(dc, &area));
     target = print;
@@ -43,6 +50,7 @@ void Canvas::preparePrint(HDC dc, const RECT& area) {
 }
 
 void Canvas::prepare(HWND window, unsigned w, unsigned h) {
+    if (print) reset();
     auto size = D2D1::SizeU(w, h);
     if (screen) {
         auto old = target->GetPixelSize();
@@ -65,14 +73,20 @@ void Canvas::prepare(HWND window, unsigned w, unsigned h) {
     require(target->CreateSolidColorBrush(D2D1::ColorF(0u), brush.GetAddressOf()));
 }
 
-bool Canvas::upload(Frames& frames, Viewport& view, uint32_t& generation) {
+bool Canvas::upload(Frames& frames, Viewport& view, uint32_t& generation, Canvas* preview) {
     bool updated = false;
     generation = frames.readDisplay([&](int w, int h, const uint32_t* pixels, const auto& dirty, DisplayKey display) {
         updated = !dirty.empty();
         view.present(w, h, display);
+        if (preview && preview->bitmap) {
+            if (preview->dimensions != Point{w, h}) preview->forgetDesktop();
+            else {
+                for (auto r : dirty) addPatch(preview->missed, r);
+            }
+        }
         if (dimensions != Point{w, h}) {
+            forgetDesktop();
             dimensions = {w, h};
-            bitmap.Reset();
         }
         if (!bitmap) {
             auto props = D2D1::BitmapProperties(
@@ -80,10 +94,14 @@ bool Canvas::upload(Frames& frames, Viewport& view, uint32_t& generation) {
             require(target->CreateBitmap(D2D1::SizeU(w, h), pixels, w * 4, props, bitmap.GetAddressOf()));
             return;
         }
-        for (auto& r : dirty) {
+        if (!missed.empty()) {
+            for (auto r : dirty) addPatch(missed, r);
+        }
+        for (auto& r : missed.empty() ? dirty : missed) {
             auto area = D2D1::RectU(r.x, r.y, r.x + r.width, r.y + r.height);
             require(bitmap->CopyFromMemory(&area, pixels + r.y * w + r.x, w * 4));
         }
+        missed.clear();
     }, screen ? Frames::Present : Frames::Snapshot);
     return updated;
 }
@@ -182,7 +200,13 @@ void Canvas::symbol(wchar_t glyph, Rect r, int size, Color color, float amount, 
         fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     icon(r, amount, degrees, [&] {
-        target->DrawText(&glyph, 1, fmt.Get(), r, ink(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        if (!bitmap) {
+            target->DrawText(&glyph, 1, fmt.Get(), r, ink(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            return;
+        }
+        auto line = layout({&glyph, 1}, fmt.Get(), r.right - r.left, r.bottom - r.top,
+                           DWRITE_TEXT_ALIGNMENT_CENTER);
+        target->DrawTextLayout({r.left, r.top}, line.Get(), ink(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     });
 }
 
@@ -216,12 +240,32 @@ IDWriteTextFormat* Canvas::textFormat(std::wstring_view text, int size, bool bol
     return fmt.Get();
 }
 
+ComPtr<IDWriteTextLayout> Canvas::layout(std::wstring_view text, IDWriteTextFormat* format,
+                                       float width, float height, DWRITE_TEXT_ALIGNMENT alignment) {
+    // Video updates repaint the toolbar at the frame rate. Placement and
+    // colour can change without remeasuring or reshaping the same label.
+    const bool cache = bitmap && text.size() <= 96;
+    if (cache) {
+        for (const auto& item : labels) {
+            if (item.format == format && item.width == width && item.height == height &&
+                item.alignment == alignment && item.text == text) return item.layout;
+        }
+    }
+    ComPtr<IDWriteTextLayout> line;
+    require(fonts->CreateTextLayout(text.data(), UINT32(text.size()), format, width, height,
+                                    line.GetAddressOf()));
+    require(line->SetTextAlignment(alignment));
+    if (cache) {
+        if (labels.size() >= 64) labels.clear();
+        labels.push_back({std::wstring(text), format, width, height, alignment, line});
+    }
+    return line;
+}
+
 float Canvas::textWidth(std::wstring_view text, int size, bool bold) {
-    ComPtr<IDWriteTextLayout> layout;
-    require(fonts->CreateTextLayout(text.data(), UINT32(text.size()), textFormat(text, size, bold),
-                                    4096, 80, layout.GetAddressOf()));
+    auto line = layout(text, textFormat(text, size, bold), 4096, 80, DWRITE_TEXT_ALIGNMENT_LEADING);
     DWRITE_TEXT_METRICS metrics{};
-    require(layout->GetMetrics(&metrics));
+    require(line->GetMetrics(&metrics));
     return std::ceil(metrics.width);
 }
 
@@ -237,8 +281,13 @@ void Canvas::paragraph(std::wstring_view text, Rect r, int size, Color color, bo
 void Canvas::label(std::wstring_view text, Rect r, int size, Color c, bool bold,
                    DWRITE_TEXT_ALIGNMENT align) {
     auto fmt = textFormat(text, size, bold);
-    fmt->SetTextAlignment(align);
-    target->DrawText(text.data(), UINT32(text.size()), fmt, r, ink(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    if (!bitmap || r.right <= r.left || r.bottom <= r.top) {
+        fmt->SetTextAlignment(align);
+        target->DrawText(text.data(), UINT32(text.size()), fmt, r, ink(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        return;
+    }
+    auto line = layout(text, fmt, r.right - r.left, r.bottom - r.top, align);
+    target->DrawTextLayout({r.left, r.top}, line.Get(), ink(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 } // namespace fit

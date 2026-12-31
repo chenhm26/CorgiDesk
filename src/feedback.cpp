@@ -68,8 +68,11 @@ void Window::updateAppearance() {
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
     motion = enabled && !ui.highContrast;
     if (!motion) {
-        movingUntil = hoverEnd = noticeEnd = 0;
+        movingUntil = hoverEnd = noticeEnd = deviceEntryEnd = 0;
         readOnlySwitch = {};
+        displayMark = transportMark = qualityMark = permissionMark = {};
+        selectedRow = tabPosition = transferFill = sideReveal = {};
+        paintedPanel = 0;
         for (auto& icon : icons) icon = {};
     }
     tickMotion();
@@ -165,6 +168,12 @@ void Window::animateUntil(uint64_t end) {
     if (!motion || end <= movingUntil) return;
     movingUntil = end;
     tickMotion();
+}
+
+float Window::follow(MotionValue& value, float target, uint64_t duration) {
+    value.move(target, frameTime, motion ? duration : 0);
+    if (value.end > frameTime) animateUntil(value.end);
+    return value.at(frameTime);
 }
 
 void Window::playIcon(Id id) {

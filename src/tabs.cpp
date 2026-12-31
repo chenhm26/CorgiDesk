@@ -54,10 +54,13 @@ void Window::activateTab() {
     for (auto w : tabs()) {
         if (w == this || !w->selected) continue;
         if (!IsWindowEnabled(w->hwnd)) return;
+        tabPosition = w->tabPosition;
         if (w->fullscreen) w->setFullscreen(false);
         if (viewing && w->viewing) {
             focus = w->focus != Empty ? Sidebar : Empty;
             sideOpen = w->sideOpen;
+            sideReveal = {};
+            paintedPanel = 0;
             sideFocus = sideOpen && w->sideFocus != Empty ? SideClose : Empty;
             sideScroll = sideWheel = 0;
             setSize(width, height);
@@ -73,6 +76,7 @@ void Window::activateTab() {
             if (w->devicePage == Nearby) w->devicePage = MyDevices;
         }
         w->leaveDesktop();
+        if (w->checkingService()) w->cancelCheck();
         w->selected = false;
         ShowWindow(w->hwnd, SW_HIDE);
     }
@@ -194,6 +198,7 @@ void Window::drawTabs() {
 
     drawDeviceButton(float(strip()));
     if (!tabbed) {
+        tabPosition = {};
         drawnTabs.clear();
         drawSingleTitle(w - captions - 16, true);
         return;
@@ -219,7 +224,10 @@ void Window::drawTabs() {
         auto bounds = box(x, 3, span - 6, 38);
         const bool current = item == this;
         if (current || hover == id) canvas.fill(bounds, current ? ui.raised : ui.hover, 6);
-        if (current) canvas.fill(box(x, 41, span - 6, 3), ui.primary, 1);
+        if (current) {
+            const float index = follow(tabPosition, float(i));
+            canvas.fill(box(52 + std::min(index, float(shown - 1)) * span, 41, span - 6, 3), ui.primary, 1);
+        }
         else if (i + 1 < shown) canvas.line(x + span - 3, 11, x + span - 3, 33, ui.border);
         tabButton(id, bounds);
 

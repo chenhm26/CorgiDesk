@@ -1052,7 +1052,7 @@ private:
         requestedDisplay = mode;
         resizeDeadline = ticks() + 4000;
         desktop.picture.resizeStatus = ResizeStatus::Pending;
-        auto request = apple::media::display(mode, !opening);
+        auto request = apple::media::display(mode, session.virtualRefreshHz(), !opening);
         channel.output().writeBytes(reinterpret_cast<const uint8_t*>(request.data()), request.size());
 #else
         (void)mode;

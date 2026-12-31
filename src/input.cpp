@@ -375,6 +375,10 @@ void Window::action(Id id) {
         case MyMacs: listMacs(!devices.find(getText(address)) && !history.find(getText(address)), true); break;
         case LoginOptions: expandLogin(); break;
         case TestConnection: testConnection(); break;
+        case CancelTest:
+            if (checkingService()) cancelCheck();
+            break;
+        case CheckDetails: checkDetails(); break;
         case ReviewTarget: reviewTarget(false); break;
         case Reveal: showPassword(!reveal); break;
         case CustomizeModes:
@@ -626,6 +630,7 @@ void Window::pointer(UINT msg, Point p, WPARAM flags) {
         resetInput();
         return;
     }
+    if (!sideOpen && inSidebar(p) && pressed == Empty) return;
     if (panning) {
         if (msg == WM_MOUSEMOVE) {
             view.pan(p.x - last.x, p.y - last.y);
@@ -739,7 +744,7 @@ bool Workspace::touchpadInput() const {
 void Window::wheel(UINT msg, Point p, WPARAM flags) {
     bool touchpad = workspace.touchpadInput();
     if (inSidebar(p)) {
-        if (msg == WM_MOUSEWHEEL) {
+        if (sideOpen && msg == WM_MOUSEWHEEL) {
             sideWheel += 64 * GET_WHEEL_DELTA_WPARAM(flags);
             scrollSidebar(sideScroll - sideWheel / WHEEL_DELTA);
             sideWheel %= WHEEL_DELTA;
@@ -876,6 +881,10 @@ bool Window::keyboard(MSG& msg) {
         if (runShortcut(binding, !down || repeat, {})) return true;
     }
     if (!viewing) {
+        if (key == VK_ESCAPE && checkingService()) {
+            if (down && !repeat) cancelCheck();
+            return true;
+        }
         if (macList && !session && !userHelp && mods == MOD_CONTROL && key == 'K') {
             if (down && !repeat) {
                 SetFocus(homeSearch);

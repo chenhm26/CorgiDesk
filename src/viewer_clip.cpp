@@ -168,7 +168,7 @@ void Window::clipNotice(const wchar_t* text, NoticeKind kind) {
     if (kind != NoticeKind::DownloadSaved) savedDownload.reset();
     noticeKind = kind;
     notice = text;
-    noticeWidth = canvas.textWidth(notice, 14, true) + 40;
+    noticeWidth = canvas.textWidth(notice, 14, true) + (kind == NoticeKind::Success ? 64 : 40);
     showNotice();
 }
 
@@ -182,12 +182,23 @@ void Window::showNotice() {
     redraw();
 }
 
+void Window::drawSuccessMark(Rect bounds) {
+    const float shown = easeOut(frameTime, noticeEnd, 160);
+    const float x = bounds.left + 9, y = (bounds.top + bounds.bottom) / 2;
+    const float first = std::min(1.f, shown * 3);
+    canvas.line(x - 7, y, x - 7 + 5 * first, y + 5 * first, ui.secure, 2);
+    if (shown > 1.f / 3) {
+        const float second = (shown * 3 - 1) / 2;
+        canvas.line(x - 2, y + 5, x - 2 + 10 * second, y + 5 - 10 * second, ui.secure, 2);
+    }
+}
+
 void Window::clipStatus(ClipCode code) {
     switch (code) {
     case ClipCode::Text:
-        return clipNotice(tr(L"文字已复制到 Windows", L"Text copied to Windows"));
+        return clipNotice(tr(L"文字已复制到 Windows", L"Text copied to Windows"), NoticeKind::Success);
     case ClipCode::Sent:
-        return clipNotice(tr(L"文字已发送到 Mac", L"Text sent to Mac"));
+        return clipNotice(tr(L"文字已发送到 Mac", L"Text sent to Mac"), NoticeKind::Success);
     case ClipCode::Empty:
         return clipNotice(tr(L"没有可用的纯文本，请重新复制", L"No plain text available. Copy again."));
     case ClipCode::Invalid:

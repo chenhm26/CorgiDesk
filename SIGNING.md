@@ -18,9 +18,9 @@ Windows 可能显示「Windows 已保护你的电脑」。先选择不运行，�
 
 也可把已公开的 EXE 的 SHA-256 粘贴到 [VirusTotal 搜索框](https://www.virustotal.com/gui/home/search)，[按哈希查已有报告](https://docs.virustotal.com/docs/searching)。不需要上传文件。没有报告或未检出威胁都无法保证安全。
 
-[公开预览版 v0.14.0-beta.33](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) 使用 `CorgiDesk Release` 签署 SHA-256 清单，EXE 暂无 Windows 数字签名。发布公钥指纹为 `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F`。使用前请通过独立渠道确认指纹。
+下载 [v0.14.0-beta.34](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.34) 后，请确认 SHA-256 清单带有 `CorgiDesk Release` 的有效签名。EXE 暂无 Windows 数字签名。发布公钥指纹为 `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F`。使用前请通过独立渠道确认指纹。
 
-下载便携包时，同时下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。仅下载便携包时，下面示例的最后一项换成 `CorgiDesk-v0.14.0-beta.33-windows-x64.zip`。
+下载便携包时，同时下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.asc` 和 `CorgiDesk-release-key.asc`。仅下载便携包时，下面示例的最后一项换成 `CorgiDesk-v0.14.0-beta.34-windows-x64.zip`。
 
 ### 核对 GPG 签名和 SHA-256
 
@@ -47,7 +47,7 @@ python tools/verify_release.py "$folder" --fingerprint "$fp" --only CorgiDesk.ex
 下载所选的 DEB 或 AppImage、`SHA256SUMS-linux.txt`、`SHA256SUMS-linux.txt.asc` 和同一份发布公钥。请在可信的源码目录执行命令。在终端把独立核对的 40 位主密钥指纹赋给变量 `fp`。下例验证 DEB，验证 AppImage 时将文件名末尾的 `.deb` 改成 `.AppImage`。
 
 ```sh
-python3 tools/verify_release.py ~/Downloads --fingerprint "$fp" --linux --only CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb
+python3 tools/verify_release.py ~/Downloads --fingerprint "$fp" --linux --only CorgiDesk-v0.14.0-beta.34-linux-x86_64.deb
 ```
 
 Linux 清单还包含 `SHA256SUMS.txt` 的摘要，将两个平台关联到同一份源码。若要一次核对两个 Linux 包，同时下载 `SHA256SUMS.txt`，省略 `--only` 和文件名。
@@ -82,9 +82,9 @@ You can also paste the published EXE’s SHA-256 into [VirusTotal Search](https:
 
 Use `--public-only` instead of `--only CorgiDesk.exe` to verify both Windows downloads. For updater compatibility the signed Windows manifest retains two local source archive entries. Clone the repository at the matching tag for source. Publication reconstructs the repository snapshot and checks its signed digest.
 
-[Public preview v0.14.0-beta.33](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.33) ships with a checksum manifest signed by `CorgiDesk Release`. The EXE has no Windows Authenticode signature. Confirm the primary fingerprint `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F` through an independent channel.
+After downloading [v0.14.0-beta.34](https://github.com/chenhm26/CorgiDesk/releases/tag/v0.14.0-beta.34), verify that the checksum manifest has a valid signature from `CorgiDesk Release`. The EXE has no Windows Authenticode signature. Confirm the primary fingerprint `0EAE F453 DB88 BA45 E152  3C50 A86D 7B42 D372 114F` through an independent channel.
 
-For the portable ZIP, download `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `CorgiDesk-release-key.asc` alongside it. Use `--only CorgiDesk-v0.14.0-beta.33-windows-x64.zip` in the example below.
+For the portable ZIP, download `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `CorgiDesk-release-key.asc` alongside it. Use `--only CorgiDesk-v0.14.0-beta.34-windows-x64.zip` in the example below.
 
 ### Verify the GPG signature and SHA-256 checksums
 
@@ -105,7 +105,7 @@ For releases after beta.33, the catalog name `CorgiDesk-v<version>-x86_64.AppIma
 Download `SHA256SUMS-linux.txt`, `SHA256SUMS-linux.txt.asc` and the same release public key alongside the DEB or AppImage. From a trusted checkout, set the shell variable `fp` to the independently confirmed fingerprint. Replace `.deb` with `.AppImage` for that package.
 
 ```sh
-python3 tools/verify_release.py ~/Downloads --fingerprint "$fp" --linux --only CorgiDesk-v0.14.0-beta.33-linux-x86_64.deb
+python3 tools/verify_release.py ~/Downloads --fingerprint "$fp" --linux --only CorgiDesk-v0.14.0-beta.34-linux-x86_64.deb
 ```
 
 The Linux manifest includes a digest of `SHA256SUMS.txt` to bind both platforms to the same source snapshot. To verify both Linux packages together, also download `SHA256SUMS.txt` and omit `--only` and the filename.

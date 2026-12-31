@@ -143,6 +143,11 @@ def check(win, server, dpi, language, theme):
             x = width - round(((10 if compact else 3 * button + 12) + 208) * dpi)
             mouse(win, x, y)
             paint_controls(win)
+            # A reduced-motion/high-contrast panel must be in place on the first paint.
+            # Otherwise wait until its left edge reaches the final position.
+            if theme in ("light", "dark"):
+                panel_width = round(max(300, min(span * .28, 380)) * dpi)
+                wait_for(lambda: snapshot(win, None)(width - panel_width + round(5 * dpi), height // 2) == expected)
             frame = snapshot(win, f"panel-{tag}-{span}")
             assert frame(width - round(7 * dpi), height - round(24 * dpi)) == expected, (tag, span)
             assert frame(round(130 * dpi), height // 2) == bytes.fromhex("ce6430"), "Remote pixels must not be recolored"

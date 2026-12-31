@@ -215,7 +215,8 @@ struct VideoDecoder::Impl {
     Format format;
     Point size{};
     int codec{};
-    LONGLONG pts{};
+    unsigned refreshHz{};
+    int64_t frameIndex{};
     std::vector<uint32_t> pixels;
 
     ~Impl() { reset(); }
@@ -235,7 +236,7 @@ struct VideoDecoder::Impl {
         gpu.reset();
         hardwareActive = false;
         codec = 0;
-        pts = 0;
+        frameIndex = 0;
     }
 
     bool configureOutput() {
@@ -275,7 +276,7 @@ struct VideoDecoder::Impl {
         if (FAILED(mf.mediaType(&input)) || FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
             FAILED(input->SetGUID(MF_MT_SUBTYPE, type == 100 ? MFVideoFormat_HEVC : MFVideoFormat_H264)) ||
             FAILED(input->SetUINT64(MF_MT_FRAME_SIZE, (UINT64(size.x) << 32) | size.y)) ||
-            FAILED(input->SetUINT64(MF_MT_FRAME_RATE, (UINT64(30) << 32) | 1)) ||
+            FAILED(input->SetUINT64(MF_MT_FRAME_RATE, (UINT64(refreshHz) << 32) | 1)) ||
             FAILED(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) ||
             FAILED(transform->SetInputType(0, input.Get(), 0)) || !configureOutput()) return false;
         transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
@@ -293,10 +294,12 @@ struct VideoDecoder::Impl {
             if (!dest.buffer) return false;
             std::memcpy(dest.data, unit.data(), unit.size());
         }
+        const auto pts = videoSampleTime(frameIndex, refreshHz);
+        const auto duration = videoSampleTime(frameIndex + 1, refreshHz) - pts;
         if (FAILED(buffer->SetCurrentLength(DWORD(unit.size()))) || FAILED(input->AddBuffer(buffer.Get())) ||
-            FAILED(input->SetSampleTime(pts)) || FAILED(input->SetSampleDuration(333333))) return false;
-        const bool first = pts == 0;
-        pts += 333333;
+            FAILED(input->SetSampleTime(pts)) || FAILED(input->SetSampleDuration(duration))) return false;
+        const bool first = frameIndex == 0;
+        ++frameIndex;
         auto hr = transform->ProcessInput(0, input.Get(), 0);
         if (hr == MF_E_NOTACCEPTING && readPictures(produced))
             hr = transform->ProcessInput(0, input.Get(), 0);
@@ -364,7 +367,8 @@ struct VideoDecoder::Impl {
     }
 };
 
-VideoDecoder::VideoDecoder(bool allowHardware) : impl(std::make_unique<Impl>()) {
+VideoDecoder::VideoDecoder(bool allowHardware, unsigned refreshHz) : impl(std::make_unique<Impl>()) {
+    impl->refreshHz = std::max(minimumVirtualHz, refreshHz);
     impl->allowHardware = allowHardware;
     impl->mf.start();
     impl->select(100, {320, 180});

@@ -755,15 +755,18 @@ def compact_toolbar(window, normal, peer):
         side_row(window, "view")
         time.sleep(0.15)
         key(window, 0x1b)
+        # Wait for the closing panel to uncover the desktop under the tooltip.
+        x, y = toolbar_point(window, "full")
+        sample_y = round((bar + 12) * scale)
+        wait_for(lambda: snapshot(window, None)(x, sample_y) == pixel(x, sample_y))
         locked = snapshot(window, "readonly-" + mode)
         assert secure(locked, toolbar_point(window, "details")), "Test peer stopped updating"
         assert any(locked(x, y) != pixel(x, y) for x in range(round(88 * scale), round(275 * scale))
                    for y in range(round(6 * scale), round(26 * scale))), "View only must be visible"
-        x, y = toolbar_point(window, "full")
         send(window, 0x2a1, 0, (y << 16) | x)  # WM_MOUSEHOVER
         time.sleep(0.1)
         tip = snapshot(window, "tooltip-" + mode)
-        assert tip(x, round((bar + 12) * scale)) != locked(x, round((bar + 12) * scale))
+        assert tip(x, sample_y) != locked(x, sample_y)
         send(window, 0x2a3, 0, 0)  # WM_MOUSELEAVE
         peer.sendall(corner)
         key(window, 0x79)

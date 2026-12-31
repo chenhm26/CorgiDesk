@@ -109,8 +109,19 @@ def exercise(proc, server):
             assert send(win, 0x84, 0, screen_point(win, *point)) == 1, "Session settings must be reachable"
             mouse(win, *point)
             paint_controls(win)
+            # The desktop changes size only once, even while the settings panel slides in.
+            opening = snapshot(win, None)
+            assert opening(viewport // 2 - 4, cy - 5) == bytes.fromhex("ce6430")
+            assert opening(viewport // 2 + 4, cy - 5) == bytes.fromhex("889916")
+            # Compare the background between the scrollbar (4–8 DIPs from the
+            # edge) and the content (20 DIPs), at any monitor scale.
+            sample_x = width - round(12 * dpi)
+            def panel_in_place():
+                frame = snapshot(win, None)
+                return frame(visible + 4, cy - 5) == frame(sample_x, cy - 5) != before(sample_x, cy - 5)
+            wait_for(panel_in_place)
             after = snapshot(win, f"sidebar-{span}")
-            assert after(width - 15, cy) != before(width - 15, cy), "Missing session panel"
+            assert after(sample_x, cy) != before(sample_x, cy), "Missing session panel"
             y = cy - 5
             right, left = min(visible - 10, viewport // 2 + 4), viewport // 2 - 4
             assert after(left, y) == bytes.fromhex("ce6430"), "Fit shifted outside the desktop"
@@ -133,14 +144,20 @@ def exercise(proc, server):
             assert first[:2] == ("pointer", 1) and abs(first[2] - 1920) < 7 and abs(first[3] - 1080) < 7, first
             mouse(win, *point)
             paint_controls(win)
+            # If motion is enabled, the painted part of the closing panel still owns input.
+            if snapshot(win, None)(width - 3, cy) != before(width - 3, cy):
+                mouse(win, width - 3, cy)
+                send(win, 0x20a, -120 << 16, screen_point(win, width - 3, cy))
+            wait_for(lambda: snapshot(win, None)(sample_x, cy) == before(sample_x, cy))
             closed = snapshot(win, None)
-            assert closed(width - 15, cy) == before(width - 15, cy)
+            assert closed(sample_x, cy) == before(sample_x, cy)
             mouse(win, *point)
             key(win, 0x1b)
             paint_controls(win)
-            assert snapshot(win, None)(width - 15, cy) == before(width - 15, cy), "Escape must restore the viewport"
+            wait_for(lambda: snapshot(win, None)(sample_x, cy) == before(sample_x, cy))
+            assert snapshot(win, None)(sample_x, cy) == before(sample_x, cy), "Escape must restore the viewport"
             key(win, 0x25)
-            sent = [next(e for e in received if e[0] == "key") for _ in range(2)]
+            sent = [next(e for e in received if e[0] == "key" or e[0] == "pointer" and e[1]) for _ in range(2)]
             assert sent == [("key", 1, 0xff51), ("key", 0, 0xff51)], sent
     wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(win, 101)))
 

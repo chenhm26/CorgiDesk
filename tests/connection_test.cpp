@@ -170,6 +170,56 @@ static void checkSparseFrames() {
     }
 }
 
+static void checkLargeFrameMargins() {
+    constexpr int w = 1283, h = 527, stride = w + 7;
+    Frames frames;
+    std::vector<uint32_t> source(stride * h), painted(w * h);
+    auto consume = [&](int maxArea) {
+        int area = 0;
+        frames.read([&](int width, int height, const uint32_t* data, const Patches& dirty) {
+            CHECK(width == w && height == h);
+            for (auto r : dirty) {
+                CHECK(r.x >= 0 && r.y >= 0 && r.x + r.width <= w && r.y + r.height <= h);
+                area += r.width * r.height;
+                for (int y = r.y; y < r.y + r.height; ++y)
+                    std::copy_n(data + y * w + r.x, r.width, painted.data() + y * w + r.x);
+            }
+            for (int y = 0; y < h; ++y)
+                CHECK(std::equal(painted.data() + y * w, painted.data() + (y + 1) * w, source.data() + y * stride));
+        });
+        CHECK(area > 0 && area <= maxArea);
+        return area;
+    };
+    CHECK(frames.publish(w, h, source.data(), stride, {}, {1, 1}));
+    CHECK(consume(w * h) == w * h);
+    const Box region{13, 7, 1153, 511};
+    for (int y = 7; y < 518; ++y) std::fill_n(source.data() + y * stride + 518, 128, 0x123456);
+    CHECK(frames.publish(w, h, source.data(), stride, {region}, {1, 1}));
+    consume(256 * 511);
+    // One side of the changed area can grow independently of the other.
+    source[15 * stride + 512] = 1;
+    source[16 * stride + 304] = 2;
+    source[17 * stride + 911] = 3;
+    CHECK(frames.publish(w, h, source.data(), stride, {region}, {1, 1}));
+    consume(736 * 511);
+    // Overlapping publications and the last pixel on an odd-width row.
+    source[7 * stride + 13] = 1;
+    CHECK(frames.publish(w, h, source.data(), stride, {region}, {1, 1}));
+    source[517 * stride + 1165] = 2;
+    CHECK(!frames.publish(w, h, source.data(), stride, {region}, {1, 1}));
+    consume(region.width * region.height);
+    // A refresh with identical pixels must still wake the presentation path.
+    CHECK(frames.publish(w, h, source.data(), stride, {region}, {1, 1}));
+    consume(w * h);
+    std::fill(source.begin(), source.end(), 0xabcdef);
+    CHECK(frames.publish(w, h, source.data(), stride, {{0, 0, w, h}}, {1, 1}));
+    CHECK(consume(w * h) == w * h);
+    CHECK(frames.publish(w, h, source.data(), stride, {region}, {1, 2}));
+    CHECK(consume(w * h) == w * h);
+    CHECK(frames.publish(w, h, source.data(), stride, {region}, {1, 2}, 2));
+    CHECK(consume(w * h) == region.width * region.height);
+}
+
 static void checkWire() {
     apple::Buffer data;
     data.writeU8(0x12);
@@ -350,6 +400,7 @@ int main(int argc, char** argv) {
             checkCoverage();
             checkFrames();
             checkSparseFrames();
+            checkLargeFrameMargins();
             checkWire();
 #ifdef _WIN32
             checkKeyboard();

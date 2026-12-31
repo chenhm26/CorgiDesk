@@ -671,6 +671,35 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(illustration, package.COMMON)
             self.assertIn(illustration, signing)
 
+    def test_first_connection_reports_go_to_the_existing_trial(self):
+        trial = "https://github.com/chenhm26/CorgiDesk/discussions/2"
+        for name in ("README.md", "README.zh-CN.md", "COMPATIBILITY.md"):
+            with self.subTest(page=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                if name.startswith("README"):
+                    text = text.partition("docs/first-session.gif")[0]
+                self.assertIn(f"({trial})", text)
+
+    def test_public_measurements_are_traceable_in_both_languages(self):
+        matrix = (ROOT / "COMPATIBILITY.md").read_text(encoding="utf-8")
+        chinese, sep, english = matrix.partition("\n## English\n")
+        self.assertTrue(sep)
+        for section in (chinese, english):
+            with self.subTest(heading=section.splitlines()[1]):
+                self.assertIn("0.14.0-beta.33", section)
+                self.assertIn("331bcbb4", section)
+                self.assertIn("27.3.1", section)
+                self.assertIn("P95", section)
+                self.assertIn("897", section)
+                self.assertIn("3590.8 ms", section)
+
+    def test_tailnet_results_distinguish_media_from_route(self):
+        for name in ("TAILSCALE.md", "TAILSCALE.en.md"):
+            with self.subTest(guide=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                for term in ("beta.33", "DERP", "H.264", "AAC", "29.9 fps", "MEDIA_NO_UDP"):
+                    self.assertIn(term, text)
+
     def test_english_homepage_and_chinese_translation_link_to_matching_guides(self):
         for name, other, suffix in (("README.md", "README.zh-CN.md", ".en"),
                                     ("README.zh-CN.md", "README.md", "")):

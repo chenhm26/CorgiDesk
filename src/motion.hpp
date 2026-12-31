@@ -11,6 +11,30 @@ inline float easeOut(uint64_t now, uint64_t end, uint64_t duration) {
     return 1.f - remaining * remaining * remaining;
 }
 
+// Only the paint position moves. Selection and input always use the new target.
+struct MotionValue {
+    float from{}, target{};
+    uint64_t end{}, duration{};
+    bool initialized{};
+
+    float at(uint64_t now) const {
+        if (now >= end) return target;
+        return from + (target - from) * easeOut(now, end, duration);
+    }
+    void move(float next, uint64_t now, uint64_t ms) {
+        if (!initialized || !ms) {
+            initialized = true;
+            target = next;
+            end = 0;
+        } else if (target != next) {
+            from = at(now);
+            target = next;
+            duration = ms;
+            end = now + ms;
+        }
+    }
+};
+
 struct Slide {
     static constexpr uint64_t duration = 150;
     uint64_t end{};

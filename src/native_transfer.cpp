@@ -73,6 +73,10 @@ std::wstring saveAs(HWND hwnd, const std::wstring& title, const std::wstring& na
     return path;
 }
 
+bool waitingForMac(const FileProgress& p) {
+    return p.ready && p.bytes == p.total && p.items == p.itemCount;
+}
+
 std::wstring fileSize(uint64_t bytes) {
     if (bytes < 1024) return std::to_wstring(bytes) + L" B";
     wchar_t value[48]{};
@@ -852,6 +856,7 @@ void Window::nextFile() {
     richTransfer = true;
     auto now = GetTickCount64();
     fileMeter = FileMeter(now);
+    transferFill.move(0, now, 0);
     if (pendingFiles) fileTitle = tr(L"正在复制到 Windows ", L"Copying to Windows ");
     else fileTitle = item.remote.empty() ? tr(L"发送 ", L"Sending ") : tr(L"接收 ", L"Receiving ");
     fileTitle += std::to_wstring(fileIndex + 1) + L"/" + std::to_wstring(fileQueue.size()) +
@@ -882,7 +887,10 @@ void Window::advanceQueue() {
         message = tr(L"部分项目未完成，请查看任务", L"Some items remain. See View tasks.");
     else if (last == fileQueue.rend())
         message = tr(L"没有新完成的项目", L"No new items completed.");
-    else if (!savedNames.empty()) message = tr(L"Mac 已改名为 ", L"Renamed by Mac to ") + savedNames;
+    else if (!savedNames.empty()) {
+        message = tr(L"Mac 已改名为 ", L"Renamed by Mac to ") + savedNames;
+        if (!skipped) kind = NoticeKind::Success;
+    }
     else {
         const auto count = activeBatch ? activeBatch->count(TaskState::Complete) : 1;
         if (count > 1) message = tr(L"已完成 ", L"Completed ") + std::to_wstring(count) + L"   ·   ";
@@ -893,6 +901,7 @@ void Window::advanceQueue() {
         } else {
             message += tr(L"已发送 ", L"Sent ") + (*last)->savedName() +
                        tr(L" 到 ", L" to ") + toWindows(uploadDirectory);
+            if (!skipped) kind = NoticeKind::Success;
         }
     }
     if (skipped) message += tr(L"   ·   已跳过 ", L"   ·   Skipped ") + std::to_wstring(skipped);
@@ -923,8 +932,8 @@ void Window::updateFileMeter(uint64_t now) {
         auto percent = p.total ? 100 * p.bytes / p.total : 100 * p.items / std::max<size_t>(1, p.itemCount);
         fileDetails = !percent && p.bytes ? L"<1%" : std::to_wstring(percent) + L"%";
         fileDetails += L"    " + fileSize(p.bytes) + L" / " + fileSize(p.total);
-        if (p.bytes == p.total && p.items == p.itemCount)
-            fileDetails += tr(L"    等待 Mac 确认…", L"    Waiting for Mac…");
+        if (waitingForMac(p))
+            fileDetails = tr(L"等待 Mac 确认…    ", L"Waiting for Mac…    ") + fileSize(p.bytes);
         else if (auto speed = fileMeter.rate(now)) {
             auto seconds = fileMeter.remaining(now);
             fileDetails += L"    " + fileSize(speed) + L"/s" + tr(L"    约剩 ", L"    ETA ");
@@ -971,7 +980,8 @@ void Window::drawSavedDownload() {
     canvas.fill(panel, ui.surface, 9);
     canvas.outline(panel, ui.border, 9);
     buttons.push_back({FilePanel, panel});
-    canvas.label(notice, box(x + 16, y, w - 178, 54), 14, ui.ink, true);
+    drawSuccessMark(box(x + 14, y, 20, 54));
+    canvas.label(notice, box(x + 42, y, w - 204, 54), 14, ui.ink, true);
     auto open = box(x + w - 150, y + 9, 138, 36);
     bool hot = pressed == OpenFolder || hover == OpenFolder;
     canvas.fill(open, hot ? ui.primaryHot : ui.primary, 7);
@@ -991,17 +1001,19 @@ void Window::drawFileMeter() {
     auto title = stopDownloadOnInput.stop_possible()
         ? tr(L"操作即停 · ", L"Stop on input · ") + fileTitle : fileTitle;
     canvas.label(title, box(x + 16, y + 8, w - 120, 24), 14, ui.ink, true);
-    canvas.label(fileDetails, box(x + 16, y + 33, w - 120, 22), 13, ui.muted);
+    const auto& p = fileMeter.progress;
+    const bool waiting = waitingForMac(p);
+    canvas.label(fileDetails, box(x + 16, y + 33, w - 120, 22), 13, waiting ? ui.warning : ui.muted, waiting);
     auto button = box(x + w - 96, y + 20, 80, 32);
     canvas.fill(button, pressed == CancelFiles || hover == CancelFiles ? ui.dangerBorder : ui.dangerFill, 7);
     canvas.outline(button, ui.dangerBorder, 7);
     canvas.center(tr(L"取消", L"Cancel"), button, 13, ui.danger, true);
     buttons.push_back({CancelFiles, button});
-    auto p = fileMeter.progress;
     canvas.fill(box(x + 16, y + 65, w - 32, 5), ui.raised, 2.5f);
     if (p.ready && (p.bytes || (!p.total && p.itemCount))) {
         float fraction = p.total ? float(p.bytes) / p.total : float(p.items) / p.itemCount;
-        canvas.fill(box(x + 16, y + 65, (w - 32) * fraction, 5), ui.accent, 2.5f);
+        const float fill = (w - 32) * follow(transferFill, fraction, 180);
+        if (fill > 0) canvas.fill(box(x + 16, y + 65, fill, 5), waiting ? ui.warning : ui.accent, 2.5f);
     }
 }
 
@@ -1060,9 +1072,9 @@ void Window::nativeResult(ClipResult result, bool toClipboard) {
             return advanceQueue();
         case ClipCode::Image:
             copyImage(hwnd, clipSequence, result.text);
-            return clipNotice(tr(L"图片已复制到 Windows", L"Image copied to Windows"));
+            return clipNotice(tr(L"图片已复制到 Windows", L"Image copied to Windows"), NoticeKind::Success);
         case ClipCode::ImageSent:
-            return clipNotice(tr(L"图片已复制到 Mac", L"Image copied to Mac"));
+            return clipNotice(tr(L"图片已复制到 Mac", L"Image copied to Mac"), NoticeKind::Success);
         default: throw result.code;
         }
     } catch (ClipCode error) {
