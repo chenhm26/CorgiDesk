@@ -36,7 +36,11 @@ if(BUILD_TESTING)
     add_test(NAME linux_files COMMAND linux_files_test)
 endif()
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg Concurrent Network)
+set(qt_min 6.4)
+if(CORGIDESK_JAMMY_APPIMAGE)
+    set(qt_min 6.2.4)
+endif()
+find_package(Qt6 ${qt_min} REQUIRED COMPONENTS Widgets Svg Concurrent Network)
 pkg_check_modules(SECRET REQUIRED IMPORTED_TARGET libsecret-1)
 add_library(linux_viewer OBJECT src/linux/window.cpp src/linux/login.cpp src/linux/style.cpp
             src/linux/screen.cpp src/linux/history.cpp src/linux/recent.cpp src/linux/clipboard.cpp

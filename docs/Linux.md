@@ -98,11 +98,25 @@ QT_QPA_PLATFORM=xcb xvfb-run -a /usr/bin/python3 tests/linux_ui.py build/linux_u
 ./build/CorgiDesk
 ```
 
-打包使用 Debian 12 amd64，另装 `dpkg-dev desktop-file-utils squashfs-tools librsvg2-bin`，运行 `python3 tools/package_linux.py build /path/to/runtime-x86_64`。脚本核验 [AppImage type2-runtime](https://github.com/AppImage/type2-runtime/releases) 的 SHA-256，使用 fedfad5 对应的 x86_64 运行时。若上游更新需先复核版本及许可。输出目录在 dist 下，已有版本不覆盖。
+### 制作可移植预览包
+
+已发布的 beta.33 AppImage 在 Ubuntu 22.04 上缺少所需的 GLIBC_2.36 符号。以下步骤面向修复后的源码，不改变现有下载。需要 Linux amd64、普通用户可用的 Docker、Python 3.10+ 和已审核的完整源码。新增文件须纳入 Git 跟踪。下载 [type2-runtime](https://github.com/AppImage/type2-runtime/releases) 的 runtime-x86_64 后运行以下命令。
+
+```sh
+python3 tools/package_linux.py --portable /path/to/runtime-x86_64
+```
+
+脚本核验 fedfad5 对应的运行时 SHA-256。若上游 continuous 已更换文件，请复核来源、许可证和哈希后再更新固定值。保留宿主 glibc 和加载器。使用同一源码快照，在 Ubuntu 22.04 中编译 AppImage（GCC 12、Qt 6.2.4、FFmpeg 4.4），在 Debian 12 中单独编译 DEB。普通开发构建继续使用 Qt 6.4+。两种包都必须报告 VERSION 指定的版本，二进制内容会有差异。
+
+AppImage 目标为 x86_64、glibc 2.35，支持范围以实测为准。先检查所有 ELF 和解包结果，再在三个无外网的容器中用 X11 启动实际 AppImage。查看 build-evidence 内的截图，核对连接页文字和控件。所有步骤通过后才将未签名的文件放入 dist 下的版本目录，不覆盖已有目录。交给签名流程前核对源码、构建日志和校验和。CI 不持有发布私钥。
+
+首次打开时中文系统使用中文，其余语言默认使用英文。手动选择的语言优先。安装指南中的 beta.33 文件名仍适用于原版本。
 
 如需为当前发行版单独制作 DEB，安装 `dpkg-dev desktop-file-utils` 后，运行 `python3 tools/package_linux.py build --native-deb`。这会按系统版本命名安装包。密钥环自动化测试只使用临时主目录和独立 D-Bus，会生成模拟账号，不读取个人密钥环。
 
 ## English
+
+The published beta.33 AppImage cannot start with glibc 2.35. The revised packaging targets Ubuntu 22.04 x86_64 and builds the DEB separately on Debian 12. Run `python3 tools/package_linux.py --portable /path/to/runtime-x86_64` as a non-root user with Docker on Linux amd64. Inspect the offline screenshots in `build-evidence` before signing. On first use, the revised client selects Chinese for Chinese locales and English otherwise. A saved choice takes precedence.
 
 Linux beta.33 adds file and folder transfers, virtual displays, audio, optional keyring password storage, tabs and multiple windows. Sharing and password storage are off by default. [Verify the signed Linux manifest](https://github.com/chenhm26/CorgiDesk/blob/v0.14.0-beta.33/SIGNING.md#verify-a-linux-download) before running a download.
 

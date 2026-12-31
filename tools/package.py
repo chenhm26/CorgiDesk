@@ -149,7 +149,7 @@ COMMON = ["VERSION", "LICENSE", "SECURITY.md", "SIGNING.md", "CHANGELOG.md", "BR
 
 SOURCE_ONLY = [".gitattributes", ".gitignore", "CMakeLists.txt", "CONTRIBUTING.md",
                "assets/corgidesk.desktop", ".github/workflows/linux.yml",
-               "tools/package_linux.py",
+               "tools/package_linux.py", "tools/appimage_abi.py", "tools/linux.Dockerfile",
                "cmake/Dependencies.cmake", "cmake/Linux.cmake", "cmake/ProtocolTests.cmake",
                ".github/workflows/windows.yml", ".github/workflows/dependencies.yml",
                ".github/dependabot.yml", ".github/pull_request_template.md",
@@ -251,6 +251,10 @@ def stage_linux(folder, linux_dir):
             raise ValueError(f"Unexpected symbolic link: {name}")
         shutil.copyfile(linux_dir / name, folder / name)
     verify_release.check_hashes(folder, hashes, names)
+    alias = verify_release.catalog_alias(TAG)
+    if alias:
+        shutil.copyfile(folder / names[1], folder / alias)
+        verify_release.check_hashes(folder, {alias: hashes[names[1]]}, [alias])
     # Older Windows updaters require exactly four entries in SHA256SUMS.txt.
     # Binding that manifest also binds Linux to the same canonical Git snapshot.
     lines = "".join(f"{digest(folder / name)}  {name}\n" for name in [*names, verify_release.MANIFEST])

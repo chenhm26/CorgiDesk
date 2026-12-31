@@ -17,3 +17,13 @@ jobs:
         with:
           persist-credentials: false
       - run: python tools/check_dependencies.py
+
+  preview-audit:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python tools/check_dependencies.py --npm
+        if: hashFiles('docs/产品后续开发规划/新版界面设计/分栏版/package-lock.json') != ''

@@ -164,9 +164,14 @@ def publish(folder, fingerprint, commit, notes):
         git("push", "--no-follow-tags", "origin", f"{commit}:refs/tags/{TAG}")
     if not any(item["tagName"] == TAG for item in existing):
         platforms = "Windows x64 & Linux x86_64" if package.LINUX_RELEASE else "Windows x64"
+        alias = verify_release.catalog_alias(package.TAG) if package.LINUX_RELEASE else None
         gh("release", "create", TAG, "--draft", "--verify-tag", "--target", commit,
            "--title", f"CorgiDesk {TAG} · {platforms}", "--notes-file", str(notes),
-           *(["--prerelease"] if BETA else []), *(str(folder / name) for name in hashes))
+           *(["--prerelease"] if BETA else []), *(str(folder / name) for name in hashes if name != alias))
+        # The catalog prefers the last upload when only the Linux token differs.
+        # Serialize it after gh's parallel uploads. Never overwrite an existing asset.
+        if alias:
+            gh("release", "upload", TAG, str(folder / alias))
     release = view()
     check_release(release, hashes)
     if release["isDraft"]:

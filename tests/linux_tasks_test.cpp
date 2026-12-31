@@ -1,6 +1,7 @@
 #include "linux/tabs.hpp"
 #include "linux/appimage.hpp"
 #include <QApplication>
+#include <QLocale>
 #include <QClipboard>
 #include <QFile>
 #include <QDir>
@@ -33,6 +34,7 @@ void tasks(QMenu* menu, Check inspect) {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    QLocale::setDefault(QLocale(QLocale::Chinese));
     try {
         CHECK(argc == 2);
         auto workspace = std::make_shared<fit::LinuxWorkspace>();

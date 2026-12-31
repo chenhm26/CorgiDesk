@@ -1,4 +1,4 @@
-"""Create unsigned Linux previews from a tested Debian x86_64 build."""
+"""Create unsigned Linux previews from a single source snapshot in isolated amd64 builds."""
 import argparse
 import hashlib
 import os
@@ -6,10 +6,11 @@ import platform
 from pathlib import Path
 import re
 import shutil
-from subprocess import check_call, check_output
+from subprocess import DEVNULL, check_call, check_output
 import tarfile
 from tempfile import TemporaryDirectory
 
+import appimage_abi
 from package import ROOT, TAG, VERSION, source_files
 
 NAME = TAG + "-linux-x86_64"
@@ -24,13 +25,18 @@ def output(*args, **options):
     return check_output(args, text=True, **options).strip()
 
 
-def debian(build, tmp, folder):
-    base = tmp / "debian/corgidesk"
+def install(build, base):
     check_call(["cmake", "--install", build, "--prefix", "/usr", "--strip"],
                env={**os.environ, "DESTDIR": str(base)})
     if output(base / "usr/bin/CorgiDesk", "--version") != VERSION:
         raise ValueError("Binary and source version differ")
     check_call(["desktop-file-validate", base / "usr/share/applications/corgidesk.desktop"])
+    return base / "usr"
+
+
+def debian(build, tmp, folder):
+    base = tmp / "debian/corgidesk"
+    install(build, base)
     (tmp / "debian/control").write_text("Source: corgidesk\n")
     meta = base / "DEBIAN"
     meta.mkdir()
@@ -52,11 +58,10 @@ Description: Native macOS Screen Sharing client for Linux
  file transfer and remote audio on X11 and Wayland.
 """)
     check_call(["dpkg-deb", "--root-owner-group", "--build", base, folder / (NAME + ".deb")])
-    return base / "usr"
 
 
 def plugins(usr):
-    root = Path(output("qtpaths6", "--query", "QT_INSTALL_PLUGINS"))
+    root = Path(output(shutil.which("qtpaths6") or "/usr/lib/qt6/bin/qtpaths6", "--query", "QT_INSTALL_PLUGINS"))
     patterns = ("platforms/libqxcb.so", "platforms/libqwayland-*.so", "platforms/libqoffscreen.so",
                 "tls/libqopensslbackend.so", "iconengines/libqsvgicon.so", "imageformats/libqsvg.so", "imageformats/libqjpeg.so",
                 "imageformats/libqtiff.so", "platforminputcontexts/*.so", "wayland-decoration-client/*.so",
@@ -73,17 +78,15 @@ def plugins(usr):
 
 
 def libraries(binaries):
-    # Keep glibc and graphics driver interfaces on the host.
-    system = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1",
-              "libresolv.so.2", "libutil.so.1", "libanl.so.1", "libGLdispatch.so.0", "libGLX.so.0",
-              "libGL.so.1"}
     found = {}
     for file in binaries:
-        report = output("ldd", file)
+        report = appimage_abi.command("ldd", file)
         if "not found" in report:
             raise ValueError(report)
         for name, path in re.findall(r"(\S+) => (/\S+) \(", report):
-            if name not in system:
+            if name not in appimage_abi.HOST:
+                if name in found and found[name].resolve() != Path(path).resolve():
+                    raise ValueError(f"Conflicting library: {name}")
                 found[name] = Path(path)
     return found
 
@@ -92,12 +95,15 @@ def notices(usr, files):
     dest = usr / "share/doc/corgidesk/licenses"
     shutil.copy2(ROOT / "licenses/appimage-runtime.txt", dest)
     shutil.copytree("/usr/share/common-licenses", dest / "common-licenses")
-    names = {str(p.resolve()) for p in files}
+
+    def canonical(path):
+        return "/usr" + path if path.startswith("/lib/") else path
+
+    names = {canonical(str(p.resolve())) for p in files}
     packages = set()
     for listing in Path("/var/lib/dpkg/info").glob("*.list"):
         for path in listing.read_text(errors="replace").splitlines():
-            if path.startswith("/lib/"):
-                path = "/usr" + path
+            path = canonical(path)
             if path in names:
                 packages.add(listing.stem.split(":")[0])
                 names.remove(path)
@@ -115,7 +121,10 @@ def appimage(usr, runtime, tmp, folder):
     root.mkdir()
     usr = shutil.copytree(usr, root / "usr")
     extras = list(plugins(usr))
-    libs = libraries([usr / "bin/CorgiDesk", *extras])
+    # Qt can load OpenSSL dynamically, outside its DT_NEEDED list.
+    ssl = Path("/usr/lib/x86_64-linux-gnu/libssl.so.3")
+    libs = libraries([usr / "bin/CorgiDesk", *extras, ssl])
+    libs.setdefault(ssl.name, ssl)
     (usr / "lib").mkdir()
     for name, file in libs.items():
         shutil.copy2(file, usr / "lib" / name)
@@ -140,6 +149,8 @@ export QT_QPA_PLATFORM_PLUGIN_PATH="$base/usr/plugins/platforms"
 exec "$base/usr/bin/CorgiDesk" "$@"
 """)
     launcher.chmod(0o755)
+    appimage_abi.inspect(runtime)
+    appimage_abi.audit(root)
     blob = tmp / "payload"
     check_call(["mksquashfs", root, blob, "-noappend", "-all-root", "-no-xattrs", "-no-progress",
                 "-comp", "zstd", "-processors", "4"])
@@ -149,6 +160,10 @@ exec "$base/usr/bin/CorgiDesk" "$@"
             with part.open("rb") as f:
                 shutil.copyfileobj(f, image)
     result.chmod(0o755)
+    if result.stat().st_size > 512 * 1024 * 1024:
+        raise ValueError("AppImage exceeds the updater limit")
+    check_call([result, "--appimage-extract"], cwd=tmp, stdout=DEVNULL)
+    appimage_abi.audit(tmp / "squashfs-root")
 
 
 def native_deb(build, dist):
@@ -175,44 +190,115 @@ def native_deb(build, dist):
     print(target)
 
 
-def release(build, runtime, dist):
-    if output("dpkg", "--print-architecture") != "amd64":
-        raise ValueError("The pinned AppImage runtime requires amd64")
+def component(kind, folder):
+    """Internal worker. No network or host build tree is mounted."""
+    system = platform.freedesktop_os_release()
+    portable = kind == "appimage"
+    expected = ("ubuntu", "22.04") if portable else ("debian", "12")
+    if ((system["ID"], system["VERSION_ID"]) != expected or output("dpkg", "--print-architecture") != "amd64"
+            or (portable and output("getconf", "GNU_LIBC_VERSION") != "glibc 2.35")):
+        raise ValueError(f"Expected amd64 {expected}")
+    with TemporaryDirectory() as work:
+        tmp = Path(work)
+        build = tmp / "build"
+        options = ["-DCORGIDESK_JAMMY_APPIMAGE=ON", "-DCMAKE_CXX_COMPILER=g++-12"] if portable else []
+        check_call(["cmake", "-S", ROOT, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *options])
+        check_call(["cmake", "--build", build, "--target", "CorgiDesk", "linux_update_test",
+                    "linux_ui_test", "linux_tasks_test", "-j", "3"])
+        check_call(["ctest", "--test-dir", build, "-R", "^linux_(version|update|desktop|tasks)$",
+                    "--output-on-failure", "--no-tests=error"])
+        if portable:
+            # Exercise the Qt 6.2 dialog path in the actual AppImage builder.
+            check_call(["timeout", "30", "xvfb-run", "-a", "-s",
+                        "-screen 0 1920x1080x24 -screen 1 2560x1600x24 -extension RANDR -nolisten tcp",
+                        "python3", ROOT / "tests/linux_ui.py", build / "linux_ui_test"],
+                       cwd=tmp, env={**os.environ, "QT_QPA_PLATFORM": "xcb", "QT_SCREEN_SCALE_FACTORS": "1;1.5",
+                                     "CORGIDESK_TEST_MIXED_DPI": "transfer"})
+            print("Secondary-screen Finder and transfer checks passed.", flush=True)
+            runtime = Path("/runtime-x86_64")
+            if digest(runtime) != RUNTIME_SHA256:
+                raise ValueError("Unexpected AppImage runtime SHA-256")
+            appimage(install(build, tmp / "installed"), runtime, tmp, folder)
+        else:
+            debian(build, tmp, folder)
+
+
+def container(base, stage, source, folder, command, mounts=()):
+    image = "corgidesk-" + base.replace(":", "-") + "-" + stage
+    access = "ro" if stage == "smoke" else "rw"
+    print(f"Container: {base} {stage} {command}", flush=True)
+    with (source / "tools/linux.Dockerfile").open("rb") as recipe:
+        check_call(["docker", "build", "--pull", "--platform=linux/amd64", "--build-arg", "BASE=" + base,
+                    "--target", stage, "-t", image, "-"], stdin=recipe)
+    check_call(["docker", "run", "--rm", "--platform=linux/amd64", "--network=none",
+                "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-w", "/tmp",
+                "-v", f"{source}:/src:ro", "-v", f"{folder}:/out:{access}",
+                *mounts, image, *command])
+
+
+def bundle_sources(source, files, folder):
+    """Ship the exact source snapshot used by both builders and hash all artifacts."""
+    with tarfile.open(folder / (NAME + "-source.tar.gz"), "w:gz") as archive:
+        for name in files:
+            archive.add(source / name, arcname=NAME + "/" + name)
+    for guide in ("Linux.md", "linux-connect.png", "linux-dark.png"):
+        shutil.copy2(source / "docs" / guide, folder)
+    hashes = [f"{digest(p)}  {p.name}\n" for p in sorted(folder.iterdir())]
+    (folder / "SHA256SUMS").write_bytes("".join(hashes).encode("ascii"))
+
+
+def release(runtime, dist, evidence):
     if digest(runtime) != RUNTIME_SHA256:
         raise ValueError("Unexpected AppImage runtime SHA-256")
+    if os.getuid() == 0:
+        raise ValueError("Run the portable build as a non-root user with Docker access")
     target = dist / NAME
     if target.exists():
         raise FileExistsError(target)
     files = source_files()
     dist.mkdir(parents=True, exist_ok=True)
+    evidence.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dist) as work:
         tmp = Path(work).resolve()
         folder = tmp / NAME
         folder.mkdir()
-        usr = debian(build.resolve(), tmp, folder)
-        appimage(usr, runtime, tmp, folder)
-        with tarfile.open(folder / (NAME + "-source.tar.gz"), "w:gz") as archive:
-            for name in files:
-                archive.add(ROOT / name, arcname=NAME + "/" + name)
-        for guide in ("Linux.md", "linux-connect.png", "linux-dark.png"):
-            shutil.copy2(ROOT / "docs" / guide, folder)
-        hashes = [f"{digest(p)}  {p.name}\n" for p in sorted(folder.iterdir())]
-        (folder / "SHA256SUMS").write_text("".join(hashes))
-        check_call(["python3", ROOT / "tests/linux_package_test.py", folder])
+        source = tmp / "snapshot"
+        for name in files:
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, source / name)
+        worker = ["python3", "/src/tools/package_linux.py", "--component"]
+        container("ubuntu:22.04", "builder", source, folder, worker + ["appimage"],
+                  ["-v", f"{runtime}:/runtime-x86_64:ro"])
+        container("debian:12", "builder", source, folder, worker + ["deb"])
+        bundle_sources(source, files, folder)
+        container("debian:12", "builder", source, folder,
+                  ["python3", "/src/tests/linux_package_test.py", "/out"])
+        for base in ("ubuntu:22.04", "debian:12", "ubuntu:24.04"):
+            container(base, "smoke", source, folder,
+                      ["timeout", "65", "xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -nolisten tcp",
+                       "python3", "/src/tests/appimage_offline.py", "/out/" + NAME + ".AppImage",
+                       "/evidence/" + base.replace(":", "-") + ".png"],
+                      ["-v", f"{evidence}:/evidence:rw"])
         folder.rename(target)
     print(target)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("build", type=Path)
-    parser.add_argument("runtime", type=Path, nargs="?")
-    parser.add_argument("--native-deb", action="store_true", help="Only build a distribution-specific DEB")
+    parser.add_argument("build", type=Path, nargs="?", help="Build directory for --native-deb only")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--native-deb", action="store_true", help="Only build a distribution-specific DEB")
+    mode.add_argument("--portable", type=Path, metavar="RUNTIME", help="Build and test both packages using Docker")
+    mode.add_argument("--component", choices=["appimage", "deb"], help=argparse.SUPPRESS)
     parser.add_argument("--dist", type=Path, default=ROOT / "dist")
+    parser.add_argument("--evidence", type=Path, default=ROOT / "build-evidence")
     args = parser.parse_args()
-    if args.native_deb and not args.runtime:
+    if bool(args.build) != args.native_deb:
+        parser.error("Use BUILD --native-deb or --portable RUNTIME for the split build")
+    if args.native_deb:
         native_deb(args.build, args.dist)
-    elif args.runtime and not args.native_deb:
-        release(args.build, args.runtime, args.dist)
+    elif args.component:
+        component(args.component, Path("/out"))
     else:
-        parser.error("Provide either the pinned AppImage runtime or --native-deb")
+        release(args.portable.resolve(), args.dist.resolve(), args.evidence.resolve())

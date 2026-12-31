@@ -150,7 +150,13 @@ void Channel::encryptPending() {
         plainOut.readBytes(block + 2, body);
         std::fill(block + body + 2, block + n - 20, 0);
         cipher.digest(block + n - 20, block, n - 20);
+#if defined(__linux__) && !defined(cbc_aes128_encrypt)
+        // Ubuntu 22.04 ships Nettle 3.7 with the generic CBC entry point.
+        cbc_encrypt(&cipher.aes, reinterpret_cast<nettle_cipher_func*>(aes128_encrypt),
+                    AES_BLOCK_SIZE, cipher.iv, n, block, block);
+#else
         cbc_aes128_encrypt(&cipher.aes, cipher.iv, n, block, block);
+#endif
         wireOut.writeU16(n);
         wireOut.writeBytes(block, n);
     }

@@ -1,6 +1,9 @@
 #include "linux/window.hpp"
 
 #include <QApplication>
+#include <QLocale>
+#include <QScreen>
+#include <QWindow>
 #include <QLineEdit>
 #include <QClipboard>
 #include <QPushButton>
@@ -20,6 +23,16 @@ int main(int argc, char** argv) {
     try {
         CHECK(argc == 3);
         const auto folder = QString::fromLocal8Bit(argv[2]);
+        QLocale::setDefault(QLocale(QLocale::English));
+        {
+            fit::Window first;
+            CHECK(first.findChild<QPushButton*>("connect")->text().contains("Connect"));
+            auto language = first.findChild<QPushButton*>("language");
+            CHECK(language && language->accessibleName() == "Switch to Chinese");
+            CHECK(language->text() == "ZH" || (language->text() == "中文" &&
+                  language->fontMetrics().inFont(u'中') && language->fontMetrics().inFont(u'文')));
+        }
+        QLocale::setDefault(QLocale(QLocale::Chinese));
         fit::Window window;
         window.show();
         window.activateWindow();
@@ -45,9 +58,19 @@ int main(int argc, char** argv) {
         button("language")->click();
         QTest::qWait(80);
         CHECK(button("connect")->text().contains("Connect"));
+        {
+            fit::Window saved;
+            CHECK(saved.findChild<QPushButton*>("connect")->text().contains("Connect"));
+        }
         CHECK(window.grab().save(folder + "/linux-dark.png"));
         button("theme")->click();
         button("language")->click();
+        QLocale::setDefault(QLocale(QLocale::English));
+        {
+            fit::Window saved;
+            CHECK(saved.findChild<QPushButton*>("connect")->text().contains("连接"));
+        }
+        QLocale::setDefault(QLocale(QLocale::Chinese));
         button("connect")->click();
         CHECK(field("host")->isVisible());
         field("host")->setText(QString("127.0.0.1:") + argv[1]);
@@ -62,6 +85,27 @@ int main(int argc, char** argv) {
         CHECK(field("password")->text().isEmpty());
         QTest::qWait(100);
         CHECK(window.grab().save(folder + "/linux-desktop.png"));
+        const auto mixed = qgetenv("CORGIDESK_TEST_MIXED_DPI");
+        const bool transferOnSecondary = mixed == "transfer";
+        auto moveToScreen = [&](int index, qreal scale) {
+            // Distinct X roots recreate the native window. Qt 6.4 needs an
+            // explicit hide/show pair before the new surface accepts input.
+            window.hide();
+            window.windowHandle()->setScreen(app.screens().at(index));
+            window.show();
+            CHECK(QTest::qWaitForWindowExposed(&window, 2000));
+            window.activateWindow();
+            screen->setFocus();
+            CHECK(QTest::qWaitFor([&] {
+                return screen->devicePixelRatioF() == scale && screen->hasFocus();
+            }, 2500));
+        };
+        if (!mixed.isEmpty()) {
+            CHECK(app.screens().size() == 2);
+            CHECK(screen->devicePixelRatioF() == 1.0);
+            moveToScreen(1, 1.5);
+            CHECK(window.grab().save(folder + "/linux-mixed-dpi.png"));
+        }
         QPoint center(screen->width() / 2, screen->height() / 2);
         auto waitForColor = [&](QColor color) {
             return QTest::qWaitFor([&] {
@@ -137,6 +181,8 @@ int main(int argc, char** argv) {
         CHECK(QTest::qWaitFor([&] { return window.findChild<QLabel*>("clipboardTip")->text().contains("无法核对"); }, 1500));
         CHECK(clipboard->text() == "custom copy");
         view->keys[fit::Screen::Copy] = copy;
+        // Exercise both a round trip and a complete transfer on the second X root.
+        if (!mixed.isEmpty() && !transferOnSecondary) moveToScreen(0, 1.0);
         QImage red(16, 12, QImage::Format_RGB32);
         red.fill(Qt::red);
         clipboard->setImage(red);
@@ -165,16 +211,20 @@ int main(int argc, char** argv) {
         CHECK(QTest::qWaitFor([&] { return screen->hasFocus(); }, 2500));
         CHECK(action("fileManager")->isEnabled());
         bool manager = false;
+        bool visibleOnOwner = false;
         QTimer::singleShot(30, [&] {
             auto box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (box) {
+                visibleOnOwner = box->isVisible() && box->screen() == window.windowHandle()->screen();
                 manager = box->findChild<QPushButton*>("addFolder") && box->findChild<QPushButton*>("readFinder");
                 box->reject();
             }
         });
         action("fileManager")->trigger();
         CHECK(manager);
+        CHECK(visibleOnOwner);
         manager = false;
+        QPixmap reading;
         window.activateWindow();
         CHECK(QTest::qWaitFor([&] { return screen->hasFocus(); }, 2500));
         QTimer::singleShot(30, [&] {
@@ -183,6 +233,7 @@ int main(int argc, char** argv) {
             if (!QTest::qWaitFor([&] { return box->isActiveWindow(); }, 2500)) return box->reject();
             box->findChild<QPushButton*>("readFinder")->click();
             manager = box->isVisible() && !box->findChild<QPushButton*>("readFinder")->isEnabled();
+            if (transferOnSecondary) reading = box->grab();
         });
         action("fileManager")->trigger();
         window.activateWindow();
@@ -193,6 +244,9 @@ int main(int argc, char** argv) {
         }
         CHECK(manager);
         CHECK(QTest::qWaitFor([&] { return screen->hasFocus() && window.isActiveWindow(); }, 2500));
+        CHECK(!QApplication::activeModalWidget());
+        if (transferOnSecondary) CHECK(reading.save(folder + "/linux-finder-reading.png"));
+        CHECK(clipboard->image().size() == red.size() && clipboard->image().pixelColor(0, 0) == Qt::red);
         action("sendImage")->trigger();
         QTest::qWait(180);
         clipboard->setText("no image");
@@ -218,6 +272,7 @@ int main(int argc, char** argv) {
         QTest::qWait(80);
         QTest::keyClick(screen, Qt::Key_V, Qt::ControlModifier);
         CHECK(QTest::qWaitFor([&] { return button("sendFiles") && button("sendFiles")->isVisible(); }, 3000));
+        CHECK(button("sendFiles")->window()->screen() == window.windowHandle()->screen());
         CHECK(field("directory")->text() == "~/Downloads");
         field("directory")->setText("~/Documents");
         button("sendFiles")->click();
@@ -235,6 +290,7 @@ int main(int argc, char** argv) {
         received.close();
         clipboard->setText("end");
         CHECK(QTest::qWaitFor([&] { return !received.exists(); }, 1500));
+        if (transferOnSecondary) moveToScreen(0, 1.0);
         button("disconnect")->click();
         CHECK(!screen->isVisible() && field("host")->isVisible() && !sharing->isChecked());
     } catch (const std::exception& e) {

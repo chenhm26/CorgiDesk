@@ -29,3 +29,43 @@ jobs:
           cmake --build build -j 4
           ctest --test-dir build --output-on-failure --no-tests=error
           QT_QPA_PLATFORM=xcb xvfb-run -a /usr/bin/python3 tests/linux_ui.py build/linux_ui_test
+          QT_QPA_PLATFORM=xcb QT_SCREEN_SCALE_FACTORS='1;1.5' CORGIDESK_TEST_MIXED_DPI=1 \
+            xvfb-run -a -s "-screen 0 1920x1080x24 -screen 1 2560x1600x24 -extension RANDR -nolisten tcp" \
+            timeout 30s /usr/bin/python3 tests/linux_ui.py build/linux_ui_test
+
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the AppImage policy and release contracts
+        run: |
+          python3 tests/appimage_abi_test.py
+          python3 tests/package_test.py LinuxReleaseTests VerifyReleaseTests PublicationTests BinaryPublicationTests
+          python3 tests/linux_signing_test.py
+      - name: Build Jammy AppImage and Debian 12 DEB, then test offline
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/runtime-x86_64"
+          curl -fLsS --retry 3 --proto '=https' --proto-redir '=https' \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$runtime"
+          python3 tools/package_linux.py --portable "$runtime" 2>&1 | tee build-packages.log
+      - name: Save ABI log and offline window captures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CorgiDesk-linux-evidence
+          path: |
+            build-packages.log
+            build-evidence/*.png
+          retention-days: 7
+      - name: Save unsigned inputs for local verification and signing
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CorgiDesk-linux-x86_64-unsigned-ci
+          path: dist/CorgiDesk-v*-linux-x86_64/*
+          if-no-files-found: error
+          retention-days: 7

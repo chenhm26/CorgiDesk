@@ -136,6 +136,9 @@ void Window::fileMenu() {
 void Window::fileManager() {
     if (!filesAllowed() || transfer) return;
     QDialog dialog(this);
+    // On Qt 6.2, changing X roots during showEvent can leave a mapped
+    // dialog marked hidden, so Finder cancellation never closes it.
+    dialog.setScreen(window()->screen());
     dialog.setWindowTitle(text("文件管理器", "File manager"));
     auto layout = new QHBoxLayout(&dialog);
     auto local = new QVBoxLayout;
@@ -296,6 +299,7 @@ void Window::reviewFiles(QString directory) {
     auto job = transfer;
     progressRow->hide();
     auto dialog = new QDialog(this);
+    dialog->setScreen(window()->screen());
     review = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowModality(Qt::WindowModal);

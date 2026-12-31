@@ -33,7 +33,7 @@ def exercise(build, temp, gpg, env, linux_dir):
     subprocess.run(packaging(temp, fingerprint), env=env, check=True)
     assert (target / "CorgiDesk.exe").read_bytes() == (build / "CorgiDesk.exe").read_bytes()
     assert (target / verify_release.PUBLIC_KEY).read_bytes().startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----")
-    assert len(list(target.iterdir())) == (11 if linux_dir else 7)
+    assert len(list(target.iterdir())) == (11 + bool(verify_release.catalog_alias(package.TAG)) if linux_dir else 7)
 
     def check(pin, success, *options):
         command = [sys.executable, str(ROOT / "tools/verify_release.py"), str(target), "--fingerprint", pin]
@@ -46,7 +46,10 @@ def exercise(build, temp, gpg, env, linux_dir):
         check(fingerprint, True, "--linux")
         check(wrong, False, "--linux")
         deb, app = verify_release.linux_files(package.TAG)
-        for name in (deb, app, verify_release.LINUX_MANIFEST, verify_release.LINUX_SIGNATURE):
+        alias = verify_release.catalog_alias(package.TAG)
+        if alias:
+            check(fingerprint, True, "--linux", "--only", alias)
+        for name in filter(None, (deb, app, alias, verify_release.LINUX_MANIFEST, verify_release.LINUX_SIGNATURE)):
             file = target / name
             original = file.read_bytes()
             file.write_bytes(b"invalid")

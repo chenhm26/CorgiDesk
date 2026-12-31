@@ -123,6 +123,8 @@ class LinuxReleaseTests(unittest.TestCase):
         self.linux.mkdir()
         self.prefix = f"{package.TAG}-linux-x86_64"
         self.names = [self.prefix + suffix for suffix in (".deb", ".AppImage")]
+        self.alias = verify_release.catalog_alias(package.TAG)
+        self.downloads = self.names + ([self.alias] if self.alias else [])
         self.source = {"VERSION": package.VERSION.encode(), "src/example.cpp": b"// example\n"}
         (self.root / (package.TAG + "-repository.zip")).write_bytes(package.repository_bytes(self.source.items()))
         (self.root / "SHA256SUMS.txt").write_bytes(b"Windows manifest\r\n")
@@ -149,7 +151,7 @@ class LinuxReleaseTests(unittest.TestCase):
         package.stage_linux(self.root, self.linux)
         self.assertEqual((self.root / "SHA256SUMS.txt").read_bytes(), b"Windows manifest\r\n")
         sums = (self.root / "SHA256SUMS-linux.txt").read_bytes()
-        self.assertEqual(verify_release.check_linux(self.root, sums, package.TAG), self.names)
+        self.assertEqual(verify_release.check_linux(self.root, sums, package.TAG), self.downloads)
 
     def test_linux_requires_the_same_release_sources(self):
         for other in ({"VERSION": b"previous"}, dict(self.source, extra=b"unexpected")):
@@ -176,7 +178,8 @@ class LinuxReleaseTests(unittest.TestCase):
     def test_linux_rejects_wrong_versions_duplicates_and_missing_entries(self):
         package.stage_linux(self.root, self.linux)
         sums = (self.root / "SHA256SUMS-linux.txt").read_bytes()
-        for invalid in (sums + sums, sums.partition(b"\n")[2], sums.replace(b".deb", b".rpm"),
+        for invalid in (sums + sums, b"".join(reversed(sums.splitlines(True))),
+                        sums.partition(b"\n")[2], sums.replace(b".deb", b".rpm"),
                         sums.replace(package.TAG.encode(), b"CorgiDesk-v0.1.0")):
             with self.assertRaises(ValueError):
                 verify_release.check_linux(self.root, invalid, package.TAG)
@@ -196,7 +199,40 @@ class LinuxReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_release.check_linux(self.root, sums, None, "../" + self.names[0])
 
-    def test_publication_requires_all_nine_downloads_for_the_new_preview(self):
+    def test_linux_manifest_matches_legacy_client_line_endings(self):
+        package.stage_linux(self.root, self.linux)
+        data = (self.root / verify_release.LINUX_MANIFEST).read_bytes().replace(b"\r\n", b"\n")
+        self.assertEqual(verify_release.check_linux(self.root, data.replace(b"\n", b"\r\n")), self.downloads)
+        for broken in (data.rstrip(b"\n"), data.replace(b"\n", b"\r"), data.replace(b"\n", b"\v", 1)):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                verify_release.check_linux(self.root, broken)
+
+    def test_catalog_name_is_a_strict_alias_not_a_fourth_signed_line(self):
+        for version in ("0.14.0-beta.32", "0.14.0-beta.33"):
+            self.assertIsNone(verify_release.catalog_alias("CorgiDesk-v" + version))
+        tag = "CorgiDesk-v0.14.0-beta.34"
+        alias = tag + "-x86_64.AppImage"
+        self.assertEqual(verify_release.catalog_alias(tag), alias)
+        names = verify_release.linux_files(tag)
+        for name in names:
+            (self.root / name).write_bytes(name.encode())
+        (self.root / alias).write_bytes(names[1].encode())
+        sums = "".join(f"{package.digest(self.root / n)}  {n}\n" for n in names + ["SHA256SUMS.txt"]).encode()
+        self.assertEqual(verify_release.check_linux(self.root, sums, tag), names + [alias])
+        self.assertEqual(verify_release.check_linux(self.root, sums, only=alias), [alias])
+        with self.assertRaises(ValueError):
+            verify_release.check_linux(self.root, sums + b"0" * 64 + b"  " + alias.encode() + b"\n")
+        for bad in ("../" + alias, alias.lower(), alias.replace(".34-", ".35-")):
+            with self.assertRaises(ValueError):
+                verify_release.check_linux(self.root, sums, only=bad)
+        (self.root / alias).write_bytes(b"different")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            verify_release.check_linux(self.root, sums, only=alias)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            verify_release.check_linux(self.root, sums)
+        self.assertEqual(verify_release.check_linux(self.root, sums, only=names[1]), names[1:])
+
+    def test_publication_requires_all_downloads_for_the_preview(self):
         package.stage_linux(self.root, self.linux)
         windows = ["CorgiDesk.exe", package.TAG + "-windows-x64.zip"]
         for name in windows + ["CorgiDesk-release-key.asc", "SHA256SUMS.txt.asc", "SHA256SUMS-linux.txt.asc"]:
@@ -204,8 +240,8 @@ class LinuxReleaseTests(unittest.TestCase):
         with patch.object(package, "LINUX_RELEASE", True), patch.object(verify_release, "verify", return_value=windows), \
                 patch.object(verify_release, "signed_message", return_value=(self.root / "SHA256SUMS-linux.txt").read_bytes()):
             hashes = publish_release.signed_hashes(self.root, "A" * 40)
-            self.assertEqual(len(hashes), 9)
-            self.assertTrue(set(self.names) <= set(hashes))
+            self.assertEqual(len(hashes), 9 + bool(self.alias))
+            self.assertTrue(set(self.downloads) <= set(hashes))
             (self.root / self.names[1]).unlink()
             with self.assertRaises(FileNotFoundError):
                 publish_release.signed_hashes(self.root, "A" * 40)
@@ -317,6 +353,7 @@ class PublicationTests(unittest.TestCase):
         pushes = [call.args[-1] for call in command.call_args_list if call.args[0] == "push"]
         self.assertEqual(pushes, ["a" * 40 + ":refs/tags/v" + package.VERSION])
 
+    @patch.object(package, "LINUX_RELEASE", False)
     def test_local_publish_only_stages_a_signed_draft(self):
         commit = "a" * 40
         replies = {"remote": publish_release.URL + ".git", "ls-remote": "base\trefs/heads/main",
@@ -330,6 +367,25 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(pushes, [commit + ":refs/tags/" + publish_release.TAG])
         self.assertIn("--draft", gh.call_args.args)
         self.assertIn("--verify-tag", gh.call_args.args)
+
+    def test_catalog_alias_is_staged_last_and_only_in_the_draft(self):
+        replies = {"remote": publish_release.URL + ".git", "ls-remote": "base\trefs/heads/main",
+                   "show": "base", "diff": "", "push": ""}
+        tag = "CorgiDesk-v0.14.0-beta.34"
+        alias = verify_release.catalog_alias(tag)
+        legacy = verify_release.linux_files(tag)[1]
+        self.hashes[alias] = self.hashes[legacy] = "sha256:" + "a" * 64
+        with patch.object(package, "LINUX_RELEASE", True), patch.object(package, "TAG", tag), \
+                patch.object(publish_release, "git", side_effect=lambda *args: replies[args[0]]), \
+                patch.object(publish_release, "check_bundle", return_value=self.hashes), \
+                patch.object(publish_release, "view", return_value=self.release(True)), \
+                patch.object(publish_release, "gh", side_effect=["[]", "", ""]) as gh:
+            publish_release.publish(ROOT, "B" * 40, "a" * 40, ROOT / "CHANGELOG.md")
+        create, upload = [call.args for call in gh.call_args_list[1:]]
+        self.assertIn("--draft", create)
+        self.assertIn(str(ROOT / legacy), create)
+        self.assertNotIn(str(ROOT / alias), create)
+        self.assertEqual(upload, ("release", "upload", publish_release.TAG, str(ROOT / alias)))
 
     def test_unreviewed_release_code_stops_before_tag_push(self):
         replies = {"remote": publish_release.URL + ".git", "ls-remote": "base\trefs/heads/main",

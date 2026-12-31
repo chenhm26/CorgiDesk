@@ -75,7 +75,21 @@ def linux_files(tag):
     return [f"{tag}-linux-x86_64.{extension}" for extension in ("deb", "AppImage")]
 
 
+def catalog_alias(tag):
+    """Exact extra download name. The signed three-line protocol is immutable for old clients."""
+    match = re.fullmatch(r"CorgiDesk-v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-beta\.([1-9][0-9]*))?", tag)
+    if not match:
+        raise ValueError("Invalid version tag")
+    core = tuple(map(int, match.groups()[:3]))
+    if core < (0, 14, 0) or (core == (0, 14, 0) and match[4] and int(match[4]) <= 33):
+        return None
+    return tag + "-x86_64.AppImage"
+
+
 def check_linux(folder, manifest, tag=None, only=None):
+    # Match linuxDigest: three LF-terminated records, with optional CR before each LF.
+    if len(manifest) > 4096 or manifest.count(b"\n") != 3 or not manifest.endswith(b"\n"):
+        raise ValueError("Invalid Linux manifest size or line endings")
     hashes = checksums(manifest)
     if tag is None:
         suffix = "-linux-x86_64.deb"
@@ -83,8 +97,15 @@ def check_linux(folder, manifest, tag=None, only=None):
     if not re.fullmatch(r"CorgiDesk-v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?", tag):
         raise ValueError("Missing or invalid Linux release version")
     names = linux_files(tag)
-    if set(hashes) != {*names, MANIFEST} or (only is not None and only not in names):
+    if list(hashes) != [*names, MANIFEST]:
         raise ValueError("Expected the matching DEB, AppImage and Windows manifest")
+    alias = catalog_alias(tag)
+    if alias:
+        # Bind the one allowed alternate spelling to the authenticated legacy digest.
+        hashes[alias] = hashes[names[1]]
+        names.append(alias)
+    if only is not None and only not in names:
+        raise ValueError("Requested download is not a Linux release asset")
     check_hashes(folder, hashes, [only] if only is not None else [*names, MANIFEST])
     return [only] if only is not None else names
 

@@ -83,7 +83,8 @@ void Window::buildLogin() {
     top->addWidget(info);
     language = new QPushButton;
     language->setObjectName("language");
-    translate(language, "EN", "中文");
+    const auto metrics = language->fontMetrics();
+    translate(language, "EN", metrics.inFont(u'中') && metrics.inFont(u'文') ? "中文" : "ZH");
     top->addWidget(language);
     theme = new QPushButton;
     theme->setObjectName("theme");
@@ -354,6 +355,8 @@ void Window::appearance() {
 
 void Window::updateLabels() {
     for (auto& bind : labels) bind();
+    language->setToolTip(text("切换为英文", "Switch to Chinese"));
+    language->setAccessibleName(language->toolTip());
     passwordToggle();
     if (initialFiles) share->setText(text("共享文字、图片和文件", "Text, images and files"));
     if (identity.saved() && savePassword->isChecked())

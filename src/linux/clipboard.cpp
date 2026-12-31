@@ -18,7 +18,7 @@ QByteArray signature(const ClipResult& result) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     hash.addData(QByteArray(1, char(result.code)));
     auto add = [&](const std::string& value) {
-        hash.addData(QByteArrayView(value.data(), value.size()));
+        hash.addData(QByteArray::fromRawData(value.data(), value.size()));
         hash.addData(QByteArray(1, 0));
     };
     add(result.text);

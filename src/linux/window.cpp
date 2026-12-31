@@ -3,6 +3,7 @@
 #include <QBoxLayout>
 #include <QApplication>
 #include <QKeyEvent>
+#include <QLocale>
 #include <QMessageBox>
 #include <QTabWidget>
 
@@ -10,7 +11,7 @@ namespace fit {
 
 Window::Window(std::shared_ptr<LinuxWorkspace> shared)
     : settings("CorgiDesk", "CorgiDesk"), workspace(std::move(shared)) {
-    english = settings.value("english", false).toBool();
+    english = settings.value("english", QLocale().language() != QLocale::Chinese).toBool();
     dark = settings.value("dark", palette().color(QPalette::Window).lightness() < 128).toBool();
     setWindowIcon(QIcon(":/assets/icon.svg"));
     setWindowTitle("CorgiDesk");

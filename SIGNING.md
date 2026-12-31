@@ -42,6 +42,8 @@ python tools/verify_release.py "$folder" --fingerprint "$fp" --only CorgiDesk.ex
 
 ### 验证 Linux 下载
 
+从 beta.33 之后的版本起，目录下载名 `CorgiDesk-v<版本>-x86_64.AppImage` 是旧名 `CorgiDesk-v<版本>-linux-x86_64.AppImage` 的逐字节副本。签名清单保留旧名与原有三行顺序，旧客户端继续按旧名下载。新版验证工具的 `--linux --only` 接受该版本的准确别名，并按签名清单中的旧名核对哈希。全量验证需要两个文件。beta.33 及之前的下载不变。
+
 下载所选的 DEB 或 AppImage、`SHA256SUMS-linux.txt`、`SHA256SUMS-linux.txt.asc` 和同一份发布公钥。请在可信的源码目录执行命令。在终端把独立核对的 40 位主密钥指纹赋给变量 `fp`。下例验证 DEB，验证 AppImage 时将文件名末尾的 `.deb` 改成 `.AppImage`。
 
 ```sh
@@ -97,6 +99,8 @@ The verifier checks the signature offline in a temporary keyring before checking
 If a signed release lacks verification files or fails a check, stop and [contact the maintainer privately](SECURITY.md). GPG authenticates the checksum file. Windows shows Authenticode signatures separately.
 
 ### Verify a Linux download
+
+For releases after beta.33, the catalog name `CorgiDesk-v<version>-x86_64.AppImage` is a byte-for-byte copy of the legacy download. The three signed lines and updater URL keep the legacy spelling. Use the updated verifier with `--linux --only` and the exact filename to check either copy against that signed digest. Full verification requires both copies for these releases.
 
 Download `SHA256SUMS-linux.txt`, `SHA256SUMS-linux.txt.asc` and the same release public key alongside the DEB or AppImage. From a trusted checkout, set the shell variable `fp` to the independently confirmed fingerprint. Replace `.deb` with `.AppImage` for that package.
 

@@ -1,5 +1,6 @@
 #include "linux/tabs.hpp"
 #include <QApplication>
+#include <QLocale>
 #include <QMessageBox>
 #include <QTest>
 #include <iostream>
@@ -8,6 +9,7 @@
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    QLocale::setDefault(QLocale(QLocale::Chinese));
     try {
         CHECK(argc == 2 && qEnvironmentVariable("CORGIDESK_TEST_KEYRING") == "disposable");
         fit::Sessions tabs;

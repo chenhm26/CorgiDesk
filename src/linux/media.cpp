@@ -14,6 +14,14 @@ extern "C" {
 
 namespace fit::apple::media {
 namespace {
+int channels(const AVFrame* frame) {
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 24, 100)
+    return frame->ch_layout.nb_channels;
+#else
+    return frame->channels; // FFmpeg 4.4 on Jammy
+#endif
+}
+
 // FFmpeg requires padding beyond the encoded unit, even for a single packet.
 struct Decoder {
     AVCodecContext* context{};
@@ -239,7 +247,7 @@ struct RemoteAudio::Impl {
             auto f = audio.frame;
             if ((!audio.context && !open(audio)) || !audio.submit(packet) ||
                 avcodec_receive_frame(audio.context, f) < 0 || f->format != AV_SAMPLE_FMT_FLTP ||
-                f->sample_rate != 48000 || f->nb_samples != 480 || f->ch_layout.nb_channels != 2) {
+                f->sample_rate != 48000 || f->nb_samples != 480 || channels(f) != 2) {
                 audio.reset();
                 if (++failures <= 3) continue;
                 std::lock_guard done(lock);
